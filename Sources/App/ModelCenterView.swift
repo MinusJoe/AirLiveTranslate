@@ -39,9 +39,27 @@ struct ModelCenterView: View {
     var body: some View {
         List {
             Section {
+                ForEach(preferences.catalog.services) { service in
+                    NavigationLink { ModelServiceEditor(service: service) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(service.title)
+                            Text(service.config.model).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                        }
+                    }
+                }
+                NavigationLink { ModelServiceEditor(service: nil) } label: {
+                    Label("添加自定义服务", systemImage: "plus")
+                }
+                if !preferences.catalog.retiredKeys.isEmpty {
+                    Button("旧凭据待清理，解锁后重试") { preferences.retryKeyRemoval() }
+                }
+            } header: { AudioSectionTitle("我的自定义服务") } footer: {
+                Text("保存一次，下面三个用途都可以选择这个服务及它提供的模型。")
+            }.surfaceRow()
+            Section {
                 ForEach(ModelUse.allCases) { use in
                     NavigationLink {
-                        MeetingModelSettings(use: use)
+                        ModelUseSelection(use: use)
                     } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(use.title)
@@ -93,6 +111,7 @@ struct ModelCenterView: View {
     }
 
     private func refresh() async {
+        preferences.retryKeyRemoval()
         intelligenceStatus = MeetingSummary.unavailableReason ?? "系统模型可用"
         voices = Dictionary(uniqueKeysWithValues: AppLanguage.allCases.map {
             ($0, AVSpeechSynthesisVoice(language: $0.speechLocale)?.name ?? "需在系统设置中准备")

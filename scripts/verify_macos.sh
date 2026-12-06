@@ -8,13 +8,7 @@ if [[ "$(uname -s)" != "Darwin" ]]; then
 fi
 mkdir -p build
 xcodebuild -version | tee build/xcode-version.log
-SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
-python3 - "$SDK_VERSION" <<'PY'
-import sys
-version = tuple(int(x) for x in sys.argv[1].split('.')[:2])
-if version < (26, 2):
-    raise SystemExit('Requires an iOS 26.2+ SDK for far-field APIs; deployment remains iOS 26.0.')
-PY
+bash scripts/check_ios_sdk.sh
 swift test 2>&1 | tee build/core-tests.log
 python3 scripts/verify_project.py
 plutil -lint Resources/Info.plist Resources/PrivacyInfo.xcprivacy AirPodsTranslator.xcodeproj/project.pbxproj

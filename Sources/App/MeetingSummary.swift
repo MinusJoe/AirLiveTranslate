@@ -48,7 +48,7 @@ enum MeetingSummary {
                          progress: @MainActor (Int, Int) -> Void) async throws -> String {
         let client: CustomMeetingModel?
         if let remote {
-            let key = try MeetingKeychain.read(remote.endpoint())
+            let key = try MeetingKeychain.read(remote.endpoint(), slot: remote.credentialSlot ?? .legacy(.summary))
             client = CustomMeetingModel(connection: remote, key: key, session: CustomMeetingModel.makeSession())
         } else {
             if let reason = unavailableReason { throw PipelineError.message(reason) }

@@ -31,6 +31,7 @@ final class AudioController {
     private var expectedOutputUID: String?
     private var selectedSource: CaptureSource = .headset
     private var captureRequired = false
+    private var mixingSourcePlayback = false
     private var phoneInputOnly = false
     private var requiresFarField = false
     private var partnerSpeaker = false
@@ -185,14 +186,17 @@ final class AudioController {
         throw PipelineError.message("未能启用 iPhone 内置麦克风，请检查输入设备后重试。" + routeSummary())
     }
 
-    /// Replay never asks for microphone access, creates an input node, or starts a capture tap.
-    func configurePlayback(side: OutputSide, onRouteFailure: @escaping @MainActor (String) -> Void) async throws -> AudioSnapshot {
+    /// Output-only routing for replay or for translation over another app's audio.
+    func configurePlayback(side: OutputSide, mixWithSource: Bool = false,
+                           onRouteFailure: @escaping @MainActor (String) -> Void) async throws -> AudioSnapshot {
         try Task.checkCancellation()
         stop()
         snapshot = AudioSnapshot()
         captureRequired = false
+        mixingSourcePlayback = mixWithSource
         selectedSide = side
-        try session.setCategory(.playback, mode: .spokenAudio, options: [])
+        try session.setCategory(.playback, mode: mixWithSource ? .default : .spokenAudio,
+                                options: mixWithSource ? [.mixWithOthers] : [])
         try session.setActive(true)
         ownsActiveSession = true
         var triedStereo = false
@@ -214,9 +218,9 @@ final class AudioController {
         }
         try Task.checkCancellation()
         snapshot = inspectRoute()
-        snapshot.inputName = "未启用（仅播放译文）"
+        snapshot.inputName = mixWithSource ? "其他 App 播放声音" : "未启用（仅播放译文）"
         guard snapshot.output.permits(side) else {
-            throw PipelineError.message("当前输出不是耳机，或无法保证指定耳播放。重播已阻止，请检查耳机设置。")
+            throw PipelineError.message("当前输出无法向所选耳机或耳侧播放，请检查耳机设置。")
         }
         expectedOutputUID = session.currentRoute.outputs.first?.uid
         expectedInputUID = nil
@@ -226,7 +230,7 @@ final class AudioController {
         try engine.start()
         try validateRoute()
         observeRoute(onFailure: onRouteFailure)
-        snapshot.detail = "仅播放已生成译文，麦克风未启用"
+        snapshot.detail = mixWithSource ? "系统播放音频输入，译音与原声混合播放" : "仅播放已生成译文，麦克风未启用"
         return snapshot
     }
 
@@ -283,7 +287,7 @@ final class AudioController {
         playbackCompletionContinuation = completions.continuation
         synthesisContinuation = pair.continuation
         var completionIterator = completions.stream.makeAsyncIterator()
-        let producer = SpeechPCMProducer(format: playbackFormat, side: selectedSide, live: captureRequired,
+        let producer = SpeechPCMProducer(format: playbackFormat, side: selectedSide, live: captureRequired || mixingSourcePlayback,
                                          continuation: pair.continuation)
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = voice
@@ -408,6 +412,7 @@ final class AudioController {
         expectedInputUID = nil
         expectedOutputUID = nil
         captureRequired = false
+        mixingSourcePlayback = false
         phoneInputOnly = false
         engine = AVAudioEngine()
         player = AVAudioPlayerNode()
@@ -582,7 +587,7 @@ final class AudioController {
 }
 
 /// Used by one serial audio tap; throttles UI metering to roughly 10 Hz.
-private final class InputLevelMeter: @unchecked Sendable {
+final class InputLevelMeter: @unchecked Sendable {
     private var samplesSinceUpdate = 0
 
     func measure(_ buffer: AVAudioPCMBuffer) -> Float? {

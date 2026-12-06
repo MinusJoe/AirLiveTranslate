@@ -39,9 +39,17 @@ struct SettingsView: View {
             } header: { AudioSectionTitle("语言") }
             .surfaceRow()
             Section {
-                Picker("收音方式", selection: $model.captureSource) {
-                    ForEach(CaptureSource.allCases) { Text($0.name).tag($0) }
+                Picker("听译来源", selection: $model.liveInput) {
+                    Text("周围讲话").tag(LiveAudioInput.microphone)
+                    if LiveAudioInput.supportsAppPlayback {
+                        Text("其他 App 播放声音").tag(LiveAudioInput.appPlayback)
+                    }
                 }.disabled(!model.canConfigure)
+                if model.liveInput == .microphone {
+                    Picker("收音方式", selection: $model.captureSource) {
+                        ForEach(CaptureSource.allCases) { Text($0.name).tag($0) }
+                    }.disabled(!model.canConfigure)
+                }
                 Picker("译文播放", selection: $model.outputSide) {
                     Text("双耳").tag(OutputSide.both)
                     if model.snapshot.output.supportsSingleEar || model.outputSide == .left { Text("左耳").tag(OutputSide.left) }
@@ -52,8 +60,14 @@ struct SettingsView: View {
                     Spacer()
                     AudioRoutePicker().frame(width: 38, height: 38).accessibilityLabel("选择系统音频输出")
                 }
-            } header: { AudioSectionTitle("耳机") } footer: {
-                Text("单耳选项按实际声道能力开放。固定收音侧请在系统 AirPods 设置中调整，远场模式下的物理麦克风分工仍需实测。")
+            } header: { AudioSectionTitle("输入与耳机") } footer: {
+                if model.liveInput == .appPlayback {
+                    Text("开始时确认系统共享，切到播放器即可听译。只读取允许捕获的声音，不保存画面或原始音频。")
+                } else if !LiveAudioInput.supportsAppPlayback {
+                    Text("其他 App 播放声音需要 iOS 27 或更高版本。")
+                } else {
+                    Text("单耳选项取决于实际声道。固定收音侧请在系统 AirPods 设置中调整。")
+                }
             }
             .surfaceRow()
             Section {
@@ -75,16 +89,23 @@ struct SettingsView: View {
             .surfaceRow()
             Section {
                 DisclosureGroup("设备与处理状态") {
-                    LabeledContent("麦克风权限", value: model.microphonePermission)
+                    if model.liveInput == .microphone {
+                        LabeledContent("麦克风权限", value: model.microphonePermission)
+                    }
                     LabeledContent("输入", value: model.snapshot.inputName)
                     LabeledContent("输出", value: model.snapshot.outputName)
                     LabeledContent("实际识别地区", value: model.actualLocaleIdentifier)
-                    Text(model.microphoneActive ? "本次启动检测" : "上次检测结果，当前未收音")
+                    Text(model.inputActive ? "本次启动检测" : "上次检测结果，当前未收音")
                         .font(.caption).foregroundStyle(.secondary)
                     Text(model.snapshot.detail).font(.caption).foregroundStyle(.secondary)
                     Text(model.message).font(.footnote)
-                    if model.microphoneActive {
-                        ProgressView(value: Double(model.inputLevel)) { Text("输入电平").font(.caption) }
+                    if model.inputActive {
+                        TimelineView(.periodic(from: .now, by: 1)) { tick in
+                            let waiting = model.waitingForPlaybackSound(at: tick.date)
+                            ProgressView(value: waiting ? 0 : Double(model.inputLevel)) {
+                                Text(waiting ? "等待可捕获的播放声音" : "输入电平").font(.caption)
+                            }
+                        }
                     }
                     LabeledContent("等待翻译", value: "\(model.pendingCount) 段")
                     LabeledContent("等待播报", value: "\(model.pendingSpeechCount) 段")

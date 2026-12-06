@@ -6,7 +6,7 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 30
     environment:
-      xcode: latest
+      xcode: "27.1"
     scripts:
       - name: Build iPhone archive and package unsigned IPA
         script: bash scripts/build_unsigned_ipa.sh
@@ -20,7 +20,7 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      xcode: latest
+      xcode: "27.1"
     scripts:
       - name: Generate project
         script: python3 scripts/generate_project.py
@@ -36,7 +36,7 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      xcode: latest
+      xcode: "27.1"
       # Replace BOTH bundle IDs below with your own registered explicit App ID.
       # Upload matching distribution certificate/profile in Codemagic first.
       ios_signing:

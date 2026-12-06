@@ -11,6 +11,8 @@ struct MeetingConnection: Codable, Equatable, Sendable {
     var model = ""
     var api = MeetingAPI.responses
     var effort = ReasoningEffort.automatic
+    // A reference to the iPhone keychain entry. The wire protocol builds its payload explicitly.
+    var credentialSlot: ModelCredentialSlot?
 
     func endpoint() throws -> URL {
         let input = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)

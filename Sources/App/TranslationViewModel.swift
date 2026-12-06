@@ -33,6 +33,9 @@ final class TranslationViewModel: ObservableObject {
     @Published private(set) var actualLocaleIdentifier = "尚未启动"
     @Published var lowLatencyEnabled = true
     @Published var adaptiveRateEnabled = true
+    @Published var liveInput: LiveAudioInput = .microphone {
+        didSet { if oldValue != liveInput { snapshot = AudioSnapshot() } }
+    }
     @Published var captureSource: CaptureSource = .headset {
         didSet {
             if oldValue != captureSource { stopReplay(reason: "收音设置已变化，已停止重播。") }
@@ -66,6 +69,7 @@ final class TranslationViewModel: ObservableObject {
     @Published private(set) var latestMetrics = ProcessingMetrics()
     @Published private(set) var phase = ""
     @Published private(set) var inputLevel: Float = 0
+    private var lastPlaybackSound: Date?
     @Published private(set) var microphonePermission = "未请求"
     @Published private(set) var preparedKey: String?
     @Published var translationConfiguration: TranslationSession.Configuration?
@@ -75,6 +79,7 @@ final class TranslationViewModel: ObservableObject {
 
     private let audio = AudioController()
     private let speech = SpeechRecognizer()
+    private var playbackSharing: PlaybackSharingSession?
     private var epoch = SessionEpoch()
     private var preparationEpoch: UInt64?
     private var committer = StreamingCommitter()
@@ -103,7 +108,11 @@ final class TranslationViewModel: ObservableObject {
     var languageKey: String { "\(source.rawValue):\(sourceVariant.rawValue)>\(target.rawValue):\(modelPreferences.provider(for: .live).rawValue)" }
     var resourcesReady: Bool { preparedKey == languageKey }
     var isRunning: Bool { state == .listening }
-    var microphoneActive: Bool { state == .buffering || isRunning }
+    var inputActive: Bool { state == .buffering || isRunning }
+    func waitingForPlaybackSound(at date: Date) -> Bool {
+        guard liveInput == .appPlayback, inputActive, let lastPlaybackSound else { return false }
+        return date.timeIntervalSince(lastPlaybackSound) >= 5
+    }
     var isBusy: Bool { [.preparing, .checking, .starting, .buffering].contains(state) }
     var canConfigure: Bool { !dialogueOwnsAudio && !isBusy && !isRunning && !isReplaying }
     var unheardCaptions: [Caption] { captions.filter(ReplayPolicy.needsCatchUp) }
@@ -235,31 +244,28 @@ final class TranslationViewModel: ObservableObject {
         guard canConfigure else { return }
         let token = epoch.advance()
         let requestedSource = captureSource
+        let input = liveInput
         state = .checking
-        message = "检查实际麦克风、远场能力和输出声道…"
+        message = input == .appPlayback ? "正在检查耳机输出声道…" : "检查实际麦克风、远场能力和输出声道…"
         let cleanup = cleanupTask
         launchTask = Task { [weak self] in
             guard let self else { return }
             await cleanup?.value
             do {
                 try Task.checkCancellation()
-                let permitted = await AudioController.requestPermission()
-                try Task.checkCancellation()
-                guard self.epoch.accepts(token) else { return }
-                self.microphonePermission = permitted ? "已允许" : "未允许"
-                guard permitted else {
-                    throw PipelineError.message("麦克风权限未开启，请到系统设置允许访问。")
+                if input == .appPlayback {
+                    self.snapshot = try await self.audio.configurePlayback(side: .both, mixWithSource: true) { _ in }
+                } else {
+                    try await self.requireMicrophonePermission()
+                    self.snapshot = try await self.audio.configure(source: requestedSource, probeStereo: true)
                 }
-                try Task.checkCancellation()
-                guard self.epoch.accepts(token) else { return }
-                self.snapshot = try await self.audio.configure(source: requestedSource, probeStereo: true)
                 try Task.checkCancellation()
                 guard self.epoch.accepts(token) else { return }
                 self.audio.stop()
                 self.state = .idle
                 self.message = self.snapshot.output.supportsSingleEar
                     ? "检测到独立左右声道，可选择单耳。首次使用请确认实际听感。"
-                    : "输入与输出已检查；当前仅可使用双耳，不能保证单耳隔离。"
+                    : "耳机路由已检查，当前仅可使用双耳。"
             } catch {
                 guard self.epoch.accepts(token), !Task.isCancelled else { return }
                 self.snapshot = self.audio.snapshot
@@ -271,7 +277,7 @@ final class TranslationViewModel: ObservableObject {
     }
 
     func start() {
-        guard canConfigure, resourcesReady, source != target, awarenessConfirmed else { return }
+        guard canConfigure, resourcesReady, source != target, liveInput == .appPlayback || awarenessConfirmed else { return }
         replayMessage = ""
         let token = epoch.advance()
         let requestedSource = source
@@ -279,10 +285,11 @@ final class TranslationViewModel: ObservableObject {
         let requestedLowLatency = lowLatencyEnabled
         let requestedTarget = target
         let requestedCapture = captureSource
+        let requestedInput = liveInput
         let remote = modelPreferences.remote(for: .live)
         let requestedSide = outputSide
         state = .starting
-        message = "正在连接麦克风。看到“已收音”后即可讲话。"
+        message = requestedInput == .appPlayback ? "正在连接耳机，稍后请在系统窗口确认共享。" : "正在连接麦克风。看到“已收音”后即可讲话。"
         draft = ""
         committer = StreamingCommitter(lowLatencyEnabled: requestedLowLatency, language: requestedSource)
         latestSessionCaptionID = nil
@@ -301,30 +308,16 @@ final class TranslationViewModel: ObservableObject {
             await cleanup?.value
             do {
                 try Task.checkCancellation()
-                let permitted = await AudioController.requestPermission()
+                let capture = try await self.openLiveInput(requestedInput, microphone: requestedCapture,
+                                                           side: requestedSide, token: token)
                 try Task.checkCancellation()
                 guard self.epoch.accepts(token) else { return }
-                self.microphonePermission = permitted ? "已允许" : "未允许"
-                guard permitted else {
-                    throw PipelineError.message("麦克风权限未开启，请到系统设置允许访问。")
-                }
-                try Task.checkCancellation()
-                guard self.epoch.accepts(token) else { return }
-                self.snapshot = try await self.audio.configure(source: requestedCapture, side: requestedSide)
-                try Task.checkCancellation()
-                guard self.epoch.accepts(token) else { return }
-                self.audioOrigin = Date()
-                let capture = try self.audio.start(side: requestedSide, onLevel: { [weak self] level in
-                    guard let self, self.epoch.accepts(token) else { return }
-                    self.inputLevel = level
-                }, onRouteFailure: { [weak self] reason in
-                    guard let self, self.epoch.accepts(token) else { return }
-                    self.snapshot = self.audio.snapshot
-                    self.stop(reason: reason, failed: true)
-                })
+                self.audioOrigin = Date().addingTimeInterval(-capture.capturedSeconds)
                 self.state = .buffering
                 self.finishedMinutes = nil
-                self.message = "可以讲话了。开头语音已开始在内存中暂存，识别就绪后会从头处理。"
+                self.message = requestedInput == .appPlayback
+                    ? "共享已开启。现在可以切到播放器，识别预热期间会暂存开头的声音。"
+                    : "可以讲话了。开头语音已开始在内存中暂存，识别就绪后会从头处理。"
                 if remote == nil {
                     let status = await LanguageAvailability().status(from: Locale.Language(identifier: requestedSource.rawValue),
                                                                 to: Locale.Language(identifier: requestedTarget.rawValue))
@@ -353,12 +346,56 @@ final class TranslationViewModel: ObservableObject {
                 guard self.epoch.accepts(token) else { return }
                 self.state = .listening
                 self.phase = requestedLowLatency ? "正在听译，稳定的句子或分句可以先播。" : "正在听译，等待识别定稿。"
-                self.message = "开始听译后可以锁屏继续收听。来电中断或耳机断开后，请回到 App 恢复听译。"
+                self.message = requestedInput == .appPlayback
+                    ? "请在其他 App 播放内容，回到 AirLive 可查看字幕。如果播放器有声音但输入电平一直为零，内容可能限制捕获。"
+                    : "开始听译后可以锁屏继续收听。来电中断或耳机断开后，请回到 App 恢复听译。"
+            } catch PlaybackSelectionError.cancelled {
+                guard self.epoch.accepts(token), !Task.isCancelled else { return }
+                self.stop(reason: "已取消系统共享，听译已暂停。")
             } catch {
                 guard self.epoch.accepts(token), !Task.isCancelled else { return }
                 self.snapshot = self.audio.snapshot
                 self.stop(reason: error.localizedDescription, failed: true)
             }
+        }
+    }
+
+    private func requireMicrophonePermission() async throws {
+        let permitted = await AudioController.requestPermission()
+        try Task.checkCancellation()
+        microphonePermission = permitted ? "已允许" : "未允许"
+        guard permitted else { throw PipelineError.message("麦克风权限未开启，请到系统设置允许访问。") }
+    }
+
+    private func openLiveInput(_ input: LiveAudioInput, microphone: CaptureSource, side: OutputSide,
+                               token: UInt64) async throws -> BufferedMicrophoneAudio {
+        let level: @MainActor (Float) -> Void = { [weak self] value in
+            guard let self, self.epoch.accepts(token) else { return }
+            if input == .appPlayback, value > 0 { self.lastPlaybackSound = Date() }
+            self.inputLevel = value
+        }
+        let stopped: @MainActor (String, Bool) -> Void = { [weak self] reason, failed in
+            guard let self, self.epoch.accepts(token) else { return }
+            self.snapshot = self.audio.snapshot
+            self.stop(reason: reason, failed: failed)
+        }
+        switch input {
+        case .microphone:
+            try await requireMicrophonePermission()
+            snapshot = try await audio.configure(source: microphone, side: side)
+            try Task.checkCancellation()
+            return try audio.start(side: side, onLevel: level, onRouteFailure: { stopped($0, true) })
+        case .appPlayback:
+            guard #available(iOS 27, *) else { throw PipelineError.message("其他 App 播放声音需要 iOS 27 或更高版本。") }
+            snapshot = try await audio.configurePlayback(side: side, mixWithSource: true) { stopped($0, true) }
+            try Task.checkCancellation()
+            message = "请在系统窗口确认共享整个屏幕，AirLive 只读取播放声音。"
+            let sharing = try AppPlaybackCapture(onLevel: level, onStop: stopped)
+            playbackSharing = sharing
+            let capture = try await sharing.start()
+            try Task.checkCancellation()
+            lastPlaybackSound = Date()
+            return capture
         }
     }
 
@@ -377,8 +414,15 @@ final class TranslationViewModel: ObservableObject {
         translator?.cancel()
         minutes.discardUnconfirmed()
         translator = nil
+        let sharingStopped = playbackSharing?.stop()
+        playbackSharing = nil
         audio.stop()
-        cleanupTask = Task { [speech] in await speech.stop() }
+        let previousCleanup = cleanupTask
+        cleanupTask = Task { [speech] in
+            await previousCleanup?.value
+            await speech.stop()
+            await sharingStopped?.value
+        }
         queue.removeAll()
         _ = speechQueue.removeAll()
         activeTranslationID = nil
@@ -388,6 +432,7 @@ final class TranslationViewModel: ObservableObject {
         draft = ""
         phase = ""
         inputLevel = 0
+        lastPlaybackSound = nil
         for index in captions.indices where [.waiting, .translating, .readyToSpeak, .speaking].contains(captions[index].status) {
             captions[index].status = .interrupted
         }

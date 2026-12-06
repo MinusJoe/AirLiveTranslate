@@ -1,6 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/.."
+bash scripts/check_ios_sdk.sh
 mkdir -p build/ios/ipa
 python3 scripts/generate_project.py \
   --bundle-id "${BUNDLE_ID:-com.example.airpodstranslator}" \

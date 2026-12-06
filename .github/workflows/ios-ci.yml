@@ -25,7 +25,7 @@ jobs:
       - name: Run pure Swift streaming regression tests
         run: swift test
   verify:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 40
     steps:
       - name: Check out source

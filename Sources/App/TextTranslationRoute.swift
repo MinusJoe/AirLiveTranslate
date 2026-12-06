@@ -14,7 +14,7 @@ final class TextTranslationRoute {
         self.from = from
         self.to = to
         if let connection {
-            let key = try MeetingKeychain.read(connection.endpoint(), for: use)
+            let key = try MeetingKeychain.read(connection.endpoint(), slot: connection.credentialSlot ?? .legacy(use))
             remote = CustomMeetingModel(connection: connection, key: key, session: CustomMeetingModel.makeSession())
             local = nil
         } else {

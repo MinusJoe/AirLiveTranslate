@@ -36,7 +36,7 @@ def main():
     check(len(list(scheme.iter('TestableReference'))) == 1, 'unit test target enabled in shared scheme')
     with (ROOT / 'Resources/Info.plist').open('rb') as stream:
         info = plistlib.load(stream)
-    check('audio' in info.get('UIBackgroundModes', []), 'background audio declared')
+    check({'audio', 'screen-capture'} <= set(info.get('UIBackgroundModes', [])), 'background playback and display sharing declared')
     for key in ('NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'):
         check(bool(info.get(key)), key)
     check('NSAllowsArbitraryLoads' not in str(info), 'no arbitrary networking exception')

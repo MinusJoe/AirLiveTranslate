@@ -3,9 +3,9 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class ModelCenterTests: XCTestCase {
-    func testKeysAreScopedByUseAndOldSummaryKeysKeepTheirNamespace() {
-        XCTAssertEqual(MeetingKeychain.service(for: .summary), "AirLiveTranslate.MeetingAI")
-        XCTAssertEqual(Set(ModelUse.allCases.map { MeetingKeychain.service(for: $0) }).count, 3)
+    func testLegacyKeysRetainTheirNamespaceAndNewProfilesHaveSeparateCredentials() {
+        XCTAssertEqual(ModelCredentialSlot.legacy(.summary).service, "AirLiveTranslate.MeetingAI")
+        XCTAssertNotEqual(ModelCredentialSlot.profile(UUID()).service, ModelCredentialSlot.profile(UUID()).service)
     }
     @MainActor
     func testPreviousSummaryConfigurationDoesNotOptInOtherScenarios() throws {
@@ -16,18 +16,24 @@ final class ModelCenterTests: XCTestCase {
         defaults.set(try JSONEncoder().encode(old), forKey: "minutes.connection")
         defaults.set(SummaryProvider.custom.rawValue, forKey: "minutes.provider")
         let settings = MeetingModelPreferences(defaults: defaults)
-        XCTAssertEqual(settings.remote(for: .summary), old)
+        XCTAssertEqual(settings.remote(for: .summary)?.model, old.model)
+        XCTAssertEqual(settings.remote(for: .summary)?.credentialSlot, .legacy(.summary))
         XCTAssertNil(settings.remote(for: .live))
         XCTAssertNil(settings.remote(for: .dialogue))
         let fast = MeetingConnection(baseURL: "https://translation.example/v1", model: "fast", api: .chat, effort: .low)
-        try settings.save(.custom, fast, key: "", for: .live)
+        let id = UUID()
+        try settings.saveService(SavedModelService(id: id, name: "test", config: fast, models: ["fast","small"]), key: "")
+        try settings.select(ModelChoice(serviceID: id, model: nil), for: .live)
+        try settings.select(ModelChoice(serviceID: id, model: "small"), for: .dialogue)
         let restored = MeetingModelPreferences(defaults: defaults)
-        XCTAssertEqual(restored.remote(for: .live), fast)
-        XCTAssertEqual(restored.remote(for: .summary), old)
-        XCTAssertNil(restored.remote(for: .dialogue))
-        try restored.save(.apple, fast, key: "", for: .live)
+        XCTAssertEqual(restored.remote(for: .live)?.model, fast.model)
+        XCTAssertEqual(restored.remote(for: .summary)?.model, old.model)
+        XCTAssertEqual(restored.remote(for: .dialogue)?.model, "small")
+        XCTAssertNotNil(restored.remote(for: .live)?.credentialSlot)
+        XCTAssertEqual(restored.remote(for: .live)?.credentialSlot, restored.remote(for: .dialogue)?.credentialSlot)
+        try restored.select(nil, for: .live)
         XCTAssertNil(restored.remote(for: .live))
-        XCTAssertEqual(restored.connection(for: .live), fast)
+        XCTAssertEqual(restored.remote(for: .dialogue)?.model, "small")
     }
 
     func testProgressIsIndeterminateUntilReportedAndLateEventsCannotRegressIt() {

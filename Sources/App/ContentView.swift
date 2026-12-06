@@ -64,9 +64,9 @@ struct ContentView: View {
             } message: {
                 Text("重播只播放已有译文，收音会暂停。结束后由你手动继续听译。")
             }
-            .confirmationDialog("开始前，请让周围参与者知晓正在进行语音翻译。", isPresented: $askAwareness, titleVisibility: .visible) {
-                Button("已告知，开始听译") {
-                    model.awarenessConfirmed = true
+            .confirmationDialog(model.liveInput == .appPlayback ? "使用自定义服务翻译播放内容？" : "开始前，请让周围参与者知晓正在进行语音翻译。", isPresented: $askAwareness, titleVisibility: .visible) {
+                Button(model.liveInput == .appPlayback ? "继续" : "已告知，开始听译") {
+                    if model.liveInput == .microphone { model.awarenessConfirmed = true }
                     begin()
                 }
                 Button("取消", role: .cancel) {}
@@ -148,7 +148,11 @@ struct ContentView: View {
                 Image(systemName: "arrow.right").font(.caption.weight(.medium)).foregroundStyle(AudioTheme.secondary)
                 Text(model.target.name).font(.subheadline.weight(.semibold))
                 Spacer()
-                Label(model.microphoneActive || model.isReplaying ? model.outputSide.name : "开始时检查耳机", systemImage: "headphones")
+                if model.liveInput == .appPlayback {
+                    Label("App 音频", systemImage: "play.rectangle")
+                        .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                }
+                Label(model.inputActive || model.isReplaying ? model.outputSide.name : "开始时检查耳机", systemImage: "headphones")
                     .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
             }.padding(.horizontal, 2)
         }
@@ -206,13 +210,22 @@ struct ContentView: View {
         VStack(spacing: 10) {
             Image("ListeningBuds").resizable().scaledToFit()
                 .frame(width: 206, height: 136).accessibilityHidden(true)
-            Text(model.microphoneActive ? "正在听" : "准备听译")
+            Text(model.inputActive ? "正在听" : "准备听译")
                 .font(.title.weight(.bold)).foregroundStyle(AudioTheme.text)
-            Text(model.microphoneActive ? "对方开口后，字幕会显示在这里。" : "戴上耳机，轻点下方开始。")
+            Text(emptyStateHint)
                 .font(.subheadline).foregroundStyle(AudioTheme.secondary)
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, 22).padding(.vertical, 20).frame(maxWidth: .infinity)
+    }
+
+    private var emptyStateHint: String {
+        if model.liveInput == .appPlayback {
+            return model.inputActive
+                ? "切到其他 App 播放讲话。有声却没有字幕时，播放器可能限制了捕获。"
+                : "戴上耳机开始听译，确认系统共享后切到播放器。"
+        }
+        return model.inputActive ? "对方开口后，字幕会显示在这里。" : "戴上耳机，轻点下方开始。"
     }
 
     private func captionView(_ caption: Caption, latest: Bool) -> some View {
@@ -284,9 +297,15 @@ struct ContentView: View {
                 }
             }
             HStack(spacing: 7) {
-                Circle().fill(model.microphoneActive || model.isReplaying ? AudioTheme.accent : AudioTheme.secondary)
+                Circle().fill(model.inputActive || model.isReplaying ? AudioTheme.accent : AudioTheme.secondary)
                     .frame(width: 7, height: 7)
-                Text(model.dialogueOwnsAudio ? "面对面对话使用中" : model.isReplaying ? "重播译文 · 收音已暂停" : model.isRunning ? "正在听译" : model.state.rawValue)
+                if model.isRunning && model.liveInput == .appPlayback {
+                    TimelineView(.periodic(from: .now, by: 1)) { tick in
+                        Text(model.waitingForPlaybackSound(at: tick.date) ? "等待可捕获的播放声音" : "正在听译 App 音频")
+                    }
+                } else {
+                    Text(model.dialogueOwnsAudio ? "面对面对话使用中" : model.isReplaying ? "重播译文 · 收音已暂停" : model.isRunning ? "正在听译" : model.state.rawValue)
+                }
             }
             .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
             if !model.isRunning && !model.replayMessage.isEmpty {
@@ -302,12 +321,12 @@ struct ContentView: View {
                     } else if model.isRunning || model.isBusy {
                         startAfterPreparation = false
                         model.stop()
-                    } else if !model.awarenessConfirmed || model.modelPreferences.remote(for: .live) != nil {
+                    } else if (model.liveInput == .microphone && !model.awarenessConfirmed) || model.modelPreferences.remote(for: .live) != nil {
                         askAwareness = true
                     } else { begin() }
                 } label: {
                     AudioActionLabel(title: primaryTitle, symbol: model.dialogueOwnsAudio ? "bubble.left.and.bubble.right" : model.isReplaying ? "stop.fill" : model.isRunning || model.isBusy ? "pause.fill" : "play.fill",
-                             level: model.inputLevel, listening: model.microphoneActive)
+                             level: model.inputLevel, listening: model.inputActive)
                 }
                 .buttonStyle(.plain)
                 if !model.dialogueOwnsAudio && (model.isRunning || model.isBusy || model.isReplaying || !model.captions.isEmpty) {
