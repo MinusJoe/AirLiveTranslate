@@ -95,7 +95,7 @@ def generate(bundle_id: str, team: str, build_number: str):
                 settings = {"PRODUCT_NAME": "$(TARGET_NAME)", "CODE_SIGN_STYLE": "Automatic", "TARGETED_DEVICE_FAMILY": "1", "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator", "SUPPORTS_MACCATALYST": "NO", "SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD": "NO", "CURRENT_PROJECT_VERSION": build_number, "MARKETING_VERSION": "0.1.13", "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"]}
                 if team:
                     settings["DEVELOPMENT_TEAM"] = team
-                settings["OTHER_LDFLAGS"] = ["$(inherited)", "-weak_framework", "ScreenCaptureKit"]
+                settings["OTHER_LDFLAGS[sdk=iphoneos*]"] = ["$(inherited)", "-weak_framework", "ScreenCaptureKit"]
                 if kind == "app":
                     settings.update({"PRODUCT_BUNDLE_IDENTIFIER": bundle_id, "PRODUCT_MODULE_NAME": APP, "INFOPLIST_FILE": "Resources/Info.plist", "GENERATE_INFOPLIST_FILE": "NO", "INFOPLIST_KEY_UILaunchScreen_Generation": "YES"})
                     if (ROOT / "Resources/Assets.xcassets/AppIcon.appiconset").exists():

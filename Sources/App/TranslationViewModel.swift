@@ -386,6 +386,7 @@ final class TranslationViewModel: ObservableObject {
             try Task.checkCancellation()
             return try audio.start(side: side, onLevel: level, onRouteFailure: { stopped($0, true) })
         case .appPlayback:
+            #if canImport(ScreenCaptureKit)
             guard #available(iOS 27, *) else { throw PipelineError.message("其他 App 播放声音需要 iOS 27 或更高版本。") }
             snapshot = try await audio.configurePlayback(side: side, mixWithSource: true) { stopped($0, true) }
             try Task.checkCancellation()
@@ -396,6 +397,9 @@ final class TranslationViewModel: ObservableObject {
             try Task.checkCancellation()
             lastPlaybackSound = Date()
             return capture
+            #else
+            throw PipelineError.message("请在运行 iOS 27 或更高版本的 iPhone 上使用播放声音听译。")
+            #endif
         }
     }
 

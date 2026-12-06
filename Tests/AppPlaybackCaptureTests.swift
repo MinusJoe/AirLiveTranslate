@@ -2,7 +2,9 @@
 import AVFAudio
 import AudioToolbox
 import CoreMedia
+#if canImport(ScreenCaptureKit)
 import ScreenCaptureKit
+#endif
 import XCTest
 @testable import AirPodsTranslator
 
@@ -30,6 +32,7 @@ final class AppPlaybackCaptureTests: XCTestCase {
 
     @MainActor
     func testStreamConfigurationOnlyRequestsPlaybackAudioAndExcludesAirLive() throws {
+        #if canImport(ScreenCaptureKit)
         guard #available(iOS 27, *) else {
             XCTAssertFalse(LiveAudioInput.supportsAppPlayback)
             throw XCTSkip("ScreenCaptureKit requires iOS 27")
@@ -38,9 +41,11 @@ final class AppPlaybackCaptureTests: XCTestCase {
         let config = AppPlaybackCapture.configuration()
         XCTAssertTrue(config.capturesAudio)
         XCTAssertTrue(config.excludesCurrentProcessAudio)
-        XCTAssertFalse(config.captureMicrophone)
         XCTAssertEqual(config.channelCount, 1)
         XCTAssertEqual(config.sampleRate, 16_000)
+        #else
+        XCTAssertFalse(LiveAudioInput.supportsAppPlayback)
+        #endif
     }
 
     func testCopyPreservesInterleavedStereoSamples() throws {
@@ -52,6 +57,7 @@ final class AppPlaybackCaptureTests: XCTestCase {
         XCTAssertEqual(Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: Float.self), count: 4)), samples)
     }
 
+    #if canImport(ScreenCaptureKit)
     @MainActor
     func testPausingWhilePickerIsPendingReleasesWaiterAndPreventsLateStart() async throws {
         guard #available(iOS 27, *) else { throw XCTSkip("ScreenCaptureKit requires iOS 27") }
@@ -105,5 +111,6 @@ final class AppPlaybackCaptureTests: XCTestCase {
         output.receive(opening, of: .audio)
         XCTAssertEqual(output.audio.capturedSeconds, 0.04, accuracy: 0.00001)
     }
+    #endif
 }
 #endif

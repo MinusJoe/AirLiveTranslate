@@ -1,13 +1,19 @@
 import AVFAudio
 import AudioToolbox
 import CoreMedia
+#if canImport(ScreenCaptureKit)
 @preconcurrency import ScreenCaptureKit
+#elseif !targetEnvironment(simulator)
+#error("The iPhone build needs an SDK with iOS ScreenCaptureKit.")
+#endif
 
 enum LiveAudioInput: String {
     case microphone, appPlayback
 
     static var supportsAppPlayback: Bool {
+        #if canImport(ScreenCaptureKit)
         if #available(iOS 27, *) { return true }
+        #endif
         return false
     }
 }
@@ -21,6 +27,7 @@ enum PlaybackSelectionError: Error {
     case cancelled
 }
 
+#if canImport(ScreenCaptureKit)
 /// One instance per user-authorized share. The picker lives on the main actor,
 /// while the system delivers audio buffers in order on a dedicated queue.
 @available(iOS 27, *)
@@ -45,7 +52,6 @@ final class AppPlaybackCapture: NSObject, PlaybackSharingSession, SCContentShari
     static func configuration() -> SCStreamConfiguration {
         let config = SCStreamConfiguration()
         config.capturesAudio = true
-        config.captureMicrophone = false
         config.excludesCurrentProcessAudio = true
         config.sampleRate = PlaybackAudioOutput.sampleRate
         config.channelCount = 1
@@ -190,6 +196,8 @@ final class PlaybackAudioOutput: NSObject, SCStreamOutput {
         }
     }
 }
+
+#endif
 
 enum PlaybackPCM {
     static func copy(_ sample: CMSampleBuffer) throws -> AVAudioPCMBuffer {
