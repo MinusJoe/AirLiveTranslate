@@ -12,12 +12,13 @@ final class BufferedMicrophoneTests: XCTestCase {
     }
 
     func testDelayedAnalyzerConsumesTheOpeningAndConcurrentLiveSpeechInOrder() async throws {
-        let fmt = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1))
+        let fmt = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000,
+                                              channels: 1, interleaved: false))
         let queue = BufferedMicrophoneAudio(format: fmt)
         let reused = try block(fmt)
-        let samples = try XCTUnwrap(reused.floatChannelData)[0]
+        let samples = try XCTUnwrap(reused.int16ChannelData)[0]
         func capture(_ n: Int) {
-            for i in 0..<1024 { samples[i] = Float(n) }
+            for i in 0..<1024 { samples[i] = Int16(n) }
             XCTAssertNil(queue.append(reused))
         }
         // Simulate four seconds of model preparation, including reuse of the tap's memory.
@@ -29,8 +30,8 @@ final class BufferedMicrophoneTests: XCTestCase {
             let input = try await feed.next()
             let b = try XCTUnwrap(input).buffer
             XCTAssertEqual(b.frameLength, 1024)
-            XCTAssertEqual(b.floatChannelData?[0][0], Float(expected))
-            XCTAssertEqual(b.floatChannelData?[0][1023], Float(expected))
+            XCTAssertEqual(b.int16ChannelData?[0][0], Int16(expected))
+            XCTAssertEqual(b.int16ChannelData?[0][1023], Int16(expected))
         }
         XCTAssertEqual(queue.capturedSeconds, 224 * 1024.0 / 48_000, accuracy: 0.000001)
         queue.discard()
@@ -40,18 +41,25 @@ final class BufferedMicrophoneTests: XCTestCase {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
         let queue = BufferedMicrophoneAudio(format: format)
         let sample = try block(format, frames: 5)
-        for value in [Float(1), 2, 3] {
-            sample.floatChannelData?[0][0] = value
+        for value in [Float(0.25), 0.5, 0.75] {
+            let channel = try XCTUnwrap(sample.floatChannelData)[0]
+            for i in 0..<Int(sample.frameLength) { channel[i] = value }
             XCTAssertNil(queue.append(sample))
         }
         queue.finishInput()
         XCTAssertNil(queue.append(sample))
-        var source = CapturedSpeechInput(audio: queue, format: format).makeAsyncIterator()
-        var values: [Float] = []
+        let speechFormat = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000,
+                                                       channels: 1, interleaved: false))
+        var source = CapturedSpeechInput(audio: queue, format: speechFormat).makeAsyncIterator()
+        var values: [Int16] = []
         while let input = try await source.next() {
-            values.append(try XCTUnwrap(input.buffer.floatChannelData)[0][0])
+            let channel = try XCTUnwrap(input.buffer.int16ChannelData)[0]
+            values.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(input.buffer.frameLength)))
         }
-        XCTAssertEqual(values, [1, 2, 3])
+        XCTAssertEqual(values.count, 15)
+        for (i, sample) in values.enumerated() {
+            XCTAssertEqual(Double(sample), Double((i / 5 + 1) * 8192), accuracy: 2)
+        }
         XCTAssertEqual(queue.capturedSeconds, 15.0 / 16_000, accuracy: 0.000001)
     }
 
