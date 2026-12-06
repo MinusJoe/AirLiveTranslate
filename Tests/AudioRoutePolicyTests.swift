@@ -6,6 +6,15 @@ final class AudioRoutePolicyTests: XCTestCase {
     private let mic = RoutePortIdentity(uid: "in-hfp", name: "My headphones")
     private let other = RoutePortIdentity(uid: "other", name: "Other headset")
 
+    func testAutomaticInputFollowsTheRoutedHeadsetAndFallsBackToThePhone() {
+        XCTAssertEqual(preferredListeningMic(headsets: [other, mic], output: headphones, active: other), mic)
+        XCTAssertNil(preferredListeningMic(headsets: [other], output: headphones, active: other))
+        XCTAssertNil(preferredListeningMic(headsets: [], output: nil, active: nil))
+        XCTAssertEqual(preferredListeningMic(headsets: [mic], output: nil, active: nil), mic)
+        XCTAssertNil(preferredListeningMic(headsets: [other, mic], output: nil, active: nil))
+        XCTAssertEqual(preferredListeningMic(headsets: [other, mic], output: nil, active: mic), mic)
+    }
+
     func testSelectsSystemHeadphonesEvenIfAnotherMicrophoneIsListedFirst() {
         var policy = CaptureRouteNegotiation(selectedHeadphones: headphones)
         XCTAssertNil(policy.choose(available: [], active: nil, output: headphones))

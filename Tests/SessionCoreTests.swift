@@ -2,6 +2,19 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class SessionCoreTests: XCTestCase {
+    func testSettingsOfferEveryDistinctDirectionAndRestoreOnlySupportedPairs() {
+        let options = LiveLanguagePair.options
+        XCTAssertEqual(Set(options).count, AppLanguage.allCases.count * (AppLanguage.allCases.count - 1))
+        for pair in options {
+            XCTAssertNotEqual(pair.source, pair.target)
+            XCTAssertEqual(LiveLanguagePair.restore([pair.source.rawValue, pair.target.rawValue]), pair)
+        }
+        let invalid: [[String]?] = [nil, [], ["en"], ["ja", "ja"], ["unknown", "en"]]
+        for saved in invalid {
+            XCTAssertEqual(LiveLanguagePair.restore(saved), .standard)
+        }
+    }
+
     func testEndingSessionRejectsLateTranslation() {
         var epoch = SessionEpoch()
         let first = epoch.advance()

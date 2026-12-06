@@ -5,6 +5,20 @@ struct RoutePortIdentity: Equatable {
     let name: String
 }
 
+/// Prefer the microphone belonging to the routed headset. With several
+/// unselected headsets, leave the choice to the system and use the phone.
+func preferredListeningMic(headsets: [RoutePortIdentity], output: RoutePortIdentity?,
+                           active: RoutePortIdentity?) -> RoutePortIdentity? {
+    if let output {
+        if let exact = headsets.first(where: { $0.uid == output.uid }) { return exact }
+        let named = headsets.filter { $0.name == output.name }
+        if named.count == 1 { return named[0] }
+        return nil
+    }
+    if let active, headsets.contains(active) { return active }
+    return headsets.count == 1 ? headsets[0] : nil
+}
+
 /// The caller supplies only inputs of the requested kind. Once selected, never
 /// jump to another device simply because its microphone has become available.
 struct CaptureRouteNegotiation {

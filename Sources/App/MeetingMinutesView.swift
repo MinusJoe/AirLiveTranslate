@@ -48,13 +48,11 @@ struct MeetingMinutesView: View {
     var body: some View {
         NavigationStack {
             List {
-                VStack(alignment: .leading, spacing: 6) {
-                    if let date = minutes.lines.first?.time {
-                        Text(date, format: .dateTime.year().month().day())
-                            .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-                    }
-                    AudioPageTitle("会议纪要")
-                }.listRowSeparator(.hidden).surfaceRow()
+                if let date = minutes.lines.first?.time {
+                    Text(date, format: .dateTime.year().month().day())
+                        .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                        .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                }
                 if minutes.lines.isEmpty {
                     VStack(alignment: .leading, spacing: 9) {
                         Text("等待会议发言").font(.title3)
@@ -66,7 +64,11 @@ struct MeetingMinutesView: View {
                             NavigationLink("模型中心 · " + (preferences.remote(for: .summary)?.model ?? "Apple 智能")) { ModelCenterDestination() }
                                 .disabled(request != nil)
                         } else {
-                            LabeledContent("总结模型", value: preferences.remote(for: .summary)?.model ?? "Apple 智能")
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("总结模型").font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                                Text(verbatim: preferences.remote(for: .summary)?.model ?? "Apple 智能")
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
                         }
                         if let summary {
                             if let label = savedSummary?.provider { Text("生成来源 · " + label).font(.caption) }
@@ -78,7 +80,10 @@ struct MeetingMinutesView: View {
                         } else if listening {
                             Text("暂停或结束听译后可生成总结。").foregroundStyle(.secondary)
                         } else if request != nil {
-                            HStack { ProgressView(); Text(progress); Spacer(); Button("取消") { request = nil } }
+                            AdaptiveRow {
+                                HStack { ProgressView(); Text(progress) }
+                                Button("取消") { request = nil }.buttonStyle(.borderless)
+                            }
                         } else {
                             Button(summary == nil ? "生成 AI 总结" : "重新生成") {
                                 notice = ""
@@ -93,7 +98,7 @@ struct MeetingMinutesView: View {
                         Button {
                             document = MinutesTextFile(minutes.export(summary: summary))
                             exporting = true
-                        } label: { Label("导出到文件", systemImage: "square.and.arrow.up") }
+                        } label: { Label("导出到文件", systemImage: AirLiveSymbol.exportFile.rawValue) }
                         if !notice.isEmpty { Text(notice).font(.footnote) }
                     } footer: {
                         Text("当前所见为打开时的记录。导出后可在「文件」中保留。")
@@ -105,24 +110,27 @@ struct MeetingMinutesView: View {
                             HStack(alignment: .firstTextBaseline, spacing: 12) {
                                 Text("[\(index + 1)]").font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
                                 VStack(alignment: .leading, spacing: 6) {
-                                    HStack {
+                                    AdaptiveRow {
                                         if let participant = line.participant { Text(participant) }
                                         Text(line.time, format: .dateTime.hour().minute().second())
                                     }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
                                     Text(line.translated.isEmpty ? line.original : line.translated)
-                                        .font(.system(.title3, design: .default)).lineSpacing(3)
+                                        .captionLine()
                                     if !line.translated.isEmpty {
-                                        Text(line.original).font(.subheadline).foregroundStyle(AudioTheme.secondary)
+                                        Divider().accessibilityHidden(true)
+                                        Text(line.original).captionLine().foregroundStyle(AudioTheme.secondary)
                                     }
                                 }
-                            }.padding(.vertical, 6).textSelection(.enabled)
+                            }.textSelection(.enabled).captionCard()
+                                .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
+                                .listRowSeparator(.hidden).listRowBackground(Color.clear)
                         }
                     } header: { AudioSectionTitle("定稿记录 · \(minutes.lines.count) 段") }
                     .surfaceRow()
                 }
             }
             .audioList()
-            .navigationTitle("")
+            .navigationTitle("会议纪要")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }

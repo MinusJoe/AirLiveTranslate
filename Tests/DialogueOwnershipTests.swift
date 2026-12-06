@@ -17,7 +17,7 @@ final class DialogueOwnershipTests: XCTestCase {
     @MainActor
     func testLivePreparationBlocksGroupEvenIfThePageIsOpen() {
         let live = TranslationViewModel()
-        live.requestPreparation(forListening: true)
+        live.requestPreparation()
         let group = live.dialogue
         group.open()
         group.start()
@@ -31,7 +31,7 @@ final class DialogueOwnershipTests: XCTestCase {
     func testGroupLeaseBlocksRealtimePreparationAndCheckingAudioUntilReleased() {
         let live = TranslationViewModel()
         XCTAssertTrue(live.reserveDialogueAudio())
-        live.requestPreparation(forListening: true)
+        live.requestPreparation()
         live.checkAudio()
         live.start()
         XCTAssertFalse(live.isBusy)
@@ -41,8 +41,11 @@ final class DialogueOwnershipTests: XCTestCase {
     }
 
     @MainActor
-    func testSelectingPhoneModeChangesOnlyTheDialogueAndDoesNotTakeAudio() {
-        let live = TranslationViewModel()
+    func testSelectingPhoneModeChangesOnlyTheDialogueAndDoesNotTakeAudio() throws {
+        let suite = "DialogueOwnershipTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let live = TranslationViewModel(defaults: defaults)
         live.captureSource = .headset
         live.outputSide = .left
         let group = live.dialogue
@@ -52,7 +55,7 @@ final class DialogueOwnershipTests: XCTestCase {
         XCTAssertEqual(live.captureSource, .headset)
         XCTAssertEqual(live.outputSide, .left)
         XCTAssertFalse(live.dialogueOwnsAudio)
-        live.requestPreparation(forListening: true)
+        live.requestPreparation()
         group.selectDevice(.headphones)
         XCTAssertEqual(group.device, .phone)
         live.stop()

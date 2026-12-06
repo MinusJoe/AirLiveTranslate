@@ -1,47 +1,62 @@
 #!/usr/bin/env python3
-"""Render the blue sound-bar mark used in the app header."""
+"""Render AirLive's two overlapping caption bubbles for SpringBoard and the header."""
+from pathlib import Path
 import json
 import math
-from pathlib import Path
 import struct
 import zlib
 
-ROOT = Path(__file__).resolve().parents[1]
-SIZE = 1024
+ASSETS = Path(__file__).resolve().parents[1] / "Resources/Assets.xcassets"
 
 
-def main():
+def rounded_box(x, y, cx, cy, half_w, half_h, radius):
+    dx, dy = abs(x - cx) - half_w + radius, abs(y - cy) - half_h + radius
+    return math.hypot(max(0, dx), max(0, dy)) + min(max(dx, dy), 0) - radius
+
+
+def tail(x, y, cx, cy, mirrored=False):
+    # Signed distances to the three edges of a right isosceles triangle.
+    dx = (cx - x) if mirrored else (x - cx)
+    dy = y - cy
+    return max(-dx, -dy, (dx + dy - 14) / math.sqrt(2))
+
+
+def mix(a, b, amount):
+    return tuple(round(first + (last - first) * amount) for first, last in zip(a, b))
+
+
+def render(size):
+    def coverage(distance):
+        return min(1, max(0, .5 - distance * size / 100))
+
     rows = bytearray()
-    background = bytes((24, 84, 212))
-    bars = [(-6.5, 2, 10, (255, 255, 255)), (0, 0, 20, (255, 255, 255)), (6.5, -2, 13, (204, 217, 246))]
-    angle = math.radians(13)
-    cosine, sine = math.cos(angle), math.sin(angle)
-    unit = SIZE / 34
-    for y in range(SIZE):
-        line = bytearray(background * SIZE)
-        if abs(y - SIZE / 2) < 12 * unit:
-            for x in range(int(6 * unit), int(28 * unit)):
-                dx, dy = (x + .5 - SIZE/2) / unit, (y + .5 - SIZE/2) / unit
-                u, v = dx*cosine + dy*sine, -dx*sine + dy*cosine
-                for cx, cy, height, color in bars:
-                    end = max(abs(v-cy) - (height/2 - 2), 0)
-                    coverage = min(1, (2 - math.hypot(u-cx, end)) * unit + .5)
-                    if coverage > 0:
-                        line[x*3:x*3+3] = bytes(round(a + coverage*(b-a)) for a,b in zip(background,color))
-                        break
+    for row in range(size):
         rows.append(0)
-        rows.extend(line)
-    def chunk(kind, data):
-        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
-    png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', SIZE, SIZE, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(bytes(rows), 9)) + chunk(b'IEND', b'')
-    assets = ROOT / 'Resources/Assets.xcassets'
-    icon = assets / 'AppIcon.appiconset'
-    icon.mkdir(parents=True, exist_ok=True)
-    (assets / 'Contents.json').write_text(json.dumps({'info': {'author': 'xcode', 'version': 1}}, indent=2) + '\n')
-    (icon / 'AppIcon.png').write_bytes(png)
-    (icon / 'Contents.json').write_text(json.dumps({'images': [{'filename': 'AppIcon.png', 'idiom': 'universal', 'platform': 'ios', 'size': '1024x1024'}], 'info': {'author': 'xcode', 'version': 1}}, indent=2) + '\n')
-    print('Generated opaque 1024x1024 AppIcon.png')
+        y = (row + .5) * 100 / size
+        for col in range(size):
+            x = (col + .5) * 100 / size
+            color = mix((52, 131, 250), (17, 57, 158), (x + 2 * y) / 300)
+            back = min(rounded_box(x, y, 60, 38, 24, 16, 9), tail(x, y, 79, 50, mirrored=True))
+            front = min(rounded_box(x, y, 42, 56, 26, 17, 10), tail(x, y, 21, 68))
+            color = mix(color, (170, 216, 255), coverage(back))
+            if front < 2.5:
+                color = mix(color, (36, 100, 210), coverage(front - 2.0))
+                color = mix(color, (249, 253, 255), coverage(front))
+            strokes = min(rounded_box(x, y, 42, 53, 14, 1.9, 1.9),
+                          rounded_box(x, y, 37, 61, 9, 1.9, 1.9))
+            rows.extend(mix(color, (36, 100, 207), coverage(strokes)))
+    def chunk(name, data):
+        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
+    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
 
 
-if __name__ == '__main__':
-    main()
+if __name__ == "__main__":
+    (ASSETS / "AppIcon.appiconset/AppIcon.png").write_bytes(render(1024))
+    mark = ASSETS / "BrandMark.imageset"
+    mark.mkdir(exist_ok=True)
+    (mark / "BrandMark.png").write_bytes(render(128))
+    (mark / "Contents.json").write_text(json.dumps({
+        "images": [{"filename": "BrandMark.png", "idiom": "universal"}],
+        "info": {"author": "xcode", "version": 1}
+    }, indent=2) + "\n", encoding="utf8")

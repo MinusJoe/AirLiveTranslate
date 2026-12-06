@@ -35,7 +35,7 @@ final class MeetingModelPreferences: ObservableObject {
     var provider: SummaryProvider { provider(for: .summary) }
     var connection: MeetingConnection { remote(for: .summary) ?? MeetingConnection() }
 
-    func saveService(_ draft: SavedModelService, key: String) throws {
+    func saveService(_ draft: SavedModelService, key: String, useForAll: Bool = false) throws {
         let endpoint = try draft.config.endpoint()
         var service = draft
         service.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -56,6 +56,9 @@ final class MeetingModelPreferences: ObservableObject {
             next.choices = next.choices.filter { $0.value.serviceID != service.id }
             try next.retireKeys(of: old)
         }
+        if useForAll {
+            try next.select(ModelChoice(serviceID: service.id, model: nil), for: ModelUse.allCases)
+        }
         let encoded = try JSONEncoder().encode(next)
         if !key.isEmpty { try MeetingKeychain.write(key, to: endpoint, slot: slot) }
         // Do not remove the old address's credential until the new config is durable.
@@ -65,17 +68,16 @@ final class MeetingModelPreferences: ObservableObject {
     }
 
     func select(_ choice: ModelChoice?, for use: ModelUse) throws {
+        try select(choice, for: [use])
+    }
+
+    func selectForAll(_ choice: ModelChoice?) throws {
+        try select(choice, for: ModelUse.allCases)
+    }
+
+    private func select(_ choice: ModelChoice?, for uses: [ModelUse]) throws {
         var next = catalog
-        if let choice {
-            guard let index = next.services.firstIndex(where: { $0.id == choice.serviceID }) else {
-                throw PipelineError.message("服务已被删除，请重新选择。")
-            }
-            if let id = choice.model, !next.services[index].models.contains(id) {
-                guard !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw PipelineError.message("模型 ID 不能为空。") }
-                next.services[index].models.append(id)
-            }
-        }
-        next.choices[use] = choice
+        try next.select(choice, for: uses)
         defaults.set(try JSONEncoder().encode(next), forKey: Self.storage)
         catalog = next
     }

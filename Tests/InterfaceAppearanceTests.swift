@@ -1,0 +1,87 @@
+#if os(iOS)
+import SwiftUI
+import UIKit
+import XCTest
+@testable import AirPodsTranslator
+
+@MainActor
+final class InterfaceAppearanceTests: XCTestCase {
+    func testSettingsRelaunchRestoresPreferencesWithoutStartingAudio() throws {
+        let suite = "AirLiveSettingsTests." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let live = TranslationViewModel(defaults: defaults)
+        XCTAssertEqual(live.languagePair, .standard)
+        XCTAssertEqual(live.captureSource, .automatic)
+        XCTAssertEqual(live.outputSide, .both)
+        XCTAssertTrue(live.lowLatencyEnabled)
+        live.sourceVariant = .englishUK
+        let direction = LiveLanguagePair(source: .english, target: .japanese)
+        live.selectLanguagePair(direction)
+        live.adaptiveRateEnabled = false
+        live.speakingRate = 0.42
+        live.selectMicrophone(.phone)
+        live.liveInput = .appPlayback
+
+        let restored = TranslationViewModel(defaults: defaults)
+        XCTAssertEqual(restored.languagePair, direction)
+        XCTAssertEqual(restored.sourceVariant, .englishUK)
+        XCTAssertEqual(restored.captureSource, .phone)
+        XCTAssertEqual(restored.liveInput, LiveAudioInput.supportsAppPlayback ? .appPlayback : .microphone)
+        XCTAssertEqual(restored.speakingRate, 0.42, accuracy: 0.001)
+        XCTAssertFalse(restored.adaptiveRateEnabled)
+        XCTAssertEqual(restored.state, .idle)
+        XCTAssertFalse(restored.awarenessConfirmed)
+    }
+
+    func testAllInterfaceSymbolsAndHeaderMarkExistOnTheRunningOS() {
+        for symbol in AirLiveSymbol.allCases {
+            XCTAssertNotNil(UIImage(systemName: symbol.rawValue), symbol.rawValue)
+        }
+        XCTAssertNotNil(UIImage(named: "BrandMark", in: .main, compatibleWith: nil))
+    }
+
+    func testAdaptiveRowStacksWholeLabelsWhenSpaceRunsOut() {
+        let view = AdaptiveRow {
+            Text("English").frame(width: 100, height: 44)
+            Text("日本語").frame(width: 100, height: 44)
+        }
+        let host = UIHostingController(rootView: view)
+        let wide = host.sizeThatFits(in: CGSize(width: 320, height: 500))
+        let narrow = host.sizeThatFits(in: CGSize(width: 160, height: 500))
+        XCTAssertLessThanOrEqual(wide.height, 45)
+        XCTAssertGreaterThanOrEqual(narrow.height, 88)
+        XCTAssertLessThanOrEqual(narrow.width, 160)
+    }
+
+    func testDeviceLensFitsCompactWidthWithEachDeviceSelected() {
+        let choices: [GlassChoice<DialogueDevice?>] = [
+            GlassChoice(id: nil, title: "自动"), GlassChoice(id: .phone, title: "仅用手机"),
+            GlassChoice(id: .headphones, title: "使用耳机")
+        ]
+        for choice in choices {
+            let bar = GlassChoiceBar("对话设备", selection: .constant(choice.id), choices: choices)
+            let host = UIHostingController(rootView: bar.environment(\.dynamicTypeSize, .xxxLarge))
+            let size = host.sizeThatFits(in: CGSize(width: 280, height: 240))
+            XCTAssertLessThanOrEqual(size.width, 280)
+            XCTAssertGreaterThanOrEqual(size.height, 50)
+        }
+    }
+
+    func testDeviceLensTracksContinuouslyAndSelectsOnlyInsideTheTrack() {
+        let bounds = CGRect(x: 0, y: 0, width: 300, height: 44)
+        var touch = LensContact(at: CGPoint(x: 50, y: 22))
+        XCTAssertEqual(touch.position(at: touch.start, in: bounds, count: 3), 0)
+        XCTAssertEqual(touch.position(at: CGPoint(x: 175, y: 22), in: bounds, count: 3), 1.25)
+        XCTAssertEqual(touch.position(at: CGPoint(x: 280, y: 22), in: bounds, count: 3), 2)
+        XCTAssertNil(touch.position(at: CGPoint(x: 305, y: 22), in: bounds, count: 3))
+    }
+
+    func testVerticalScrollDoesNotBecomeADeviceChoiceAfterReentry() {
+        let bounds = CGRect(x: 0, y: 0, width: 300, height: 44)
+        var touch = LensContact(at: CGPoint(x: 145, y: 22))
+        XCTAssertNil(touch.position(at: CGPoint(x: 146, y: 32), in: bounds, count: 3))
+        XCTAssertNil(touch.position(at: CGPoint(x: 250, y: 22), in: bounds, count: 3))
+    }
+}
+#endif

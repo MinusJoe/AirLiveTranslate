@@ -20,7 +20,7 @@ struct ModelUseSelection: View {
     var body: some View {
         List {
             Section {
-                Picker("使用服务", selection: Binding<UUID?>(get: { choice?.serviceID }, set: { id in
+                Picker("提供商", selection: Binding<UUID?>(get: { choice?.serviceID }, set: { id in
                     choice = id.map { ModelChoice(serviceID: $0, model: nil) }
                     typingID = false; manual = ""; status = ""
                 })) {
@@ -36,24 +36,31 @@ struct ModelUseSelection: View {
                             Button(id) { choice = ModelChoice(serviceID: service.id, model: id); typingID = false }
                         }
                         Button("手填其他模型 ID") { manual = choice?.model ?? ""; typingID = true }
-                    } label: { LabeledContent("模型", value: typingID ? "手动填写" : choice?.model ?? "默认 · " + service.config.model) }
+                    } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("模型").font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                            Text(verbatim: typingID ? "手动填写" : choice?.model ?? "默认 · " + service.config.model)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+                    }
                     if typingID {
                         TextField("模型 ID", text: $manual).textInputAutocapitalization(.never).autocorrectionDisabled()
                     }
                 }
             } footer: {
                 if let service { Text(service.config.baseURL) }
-                else if preferences.catalog.services.isEmpty { Text("在模型中心添加一个自定义服务后，三个用途都可在此选用。") }
+                else if preferences.catalog.services.isEmpty { Text("先在模型中心添加提供商，即可选择它的模型。") }
             }.surfaceRow()
             if locked { Text("结束当前会话后可以更换模型。").font(.footnote).surfaceRow() }
             if !status.isEmpty { Text(status).font(.footnote).surfaceRow() }
             Button {
                 if service != nil && use != .summary { confirm = true } else { apply() }
-            } label: { AudioActionLabel(title: "使用此模型", symbol: "checkmark") }
+            } label: { AudioActionLabel(title: "使用此模型", symbol: .confirm) }
             .buttonStyle(.plain).surfaceRow()
             .disabled(locked || (typingID && manual.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
         }
-        .audioList().navigationTitle(use.title + "模型").toolbar(.visible, for: .navigationBar)
+        .scrollDismissesKeyboard(.interactively)
+        .audioList().navigationTitle(use.title + "模型").navigationBarTitleDisplayMode(.inline).toolbar(.visible, for: .navigationBar)
         .onAppear {
             if !loaded { choice = preferences.catalog.choices[use]; loaded = true }
         }

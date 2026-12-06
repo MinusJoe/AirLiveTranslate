@@ -33,51 +33,65 @@ struct CounterDisplayView: View {
         let extra = supplement?.key == selection ? supplement : nil
         let allowed = selection.connection == nil || coordinator.phase == .capturing || approvedSupplement == selection
         let partner = key?.partner ?? coordinator.language
-        VStack(spacing: 0) {
-            panel(language: partner, value: key?.foreign ?? extra?.foreign, key: key, finished: !allowed || extra?.finished == true)
-                .rotationEffect(.degrees(180))
-            VStack(spacing: 3) {
-                HStack {
-                    Button("退出展示", action: returnToList)
-                    Spacer()
-                    if let row { DialogueSpeakerLabel(entry: row, coordinator: coordinator) }
-                    Spacer()
-                    Button(coordinator.phase == .idle ? "开始对话" : (coordinator.phase == .capturing ? "结束对话" : "取消"),
-                           action: toggleCapture)
-                }.font(.subheadline.weight(.medium))
-                HStack {
-                    Button { if let index, index > 0 { pinnedID = rows[index - 1].id } } label: {
-                        Image(systemName: "chevron.left").frame(width: 44, height: 44)
-                    }.disabled((index ?? 0) == 0).accessibilityLabel("上一句")
-                    Spacer()
-                    Button {
-                        pinnedID = pinnedID == nil ? row?.id : nil
-                    } label: {
-                        Label(pinnedID == nil ? "锁定这句" : "跟随最新", systemImage: pinnedID == nil ? "pin" : "arrow.down.to.line")
-                    }.disabled(row == nil)
-                    Spacer()
-                    if let row, let route = row.playback(in: coordinator.device) {
-                        Button { coordinator.play(row) } label: {
-                            Image(systemName: routeIcon(route)).frame(width: 44, height: 44)
-                        }
-                        .disabled(!coordinator.canAct || coordinator.pendingSpeakers[row.id] != nil)
-                        .accessibilityLabel(playLabel(route))
+        let controls = VStack(spacing: 4) {
+            AdaptiveRow {
+                Button(action: returnToList) { Text("退出展示").frame(minHeight: 44) }
+                if let row { DialogueSpeakerLabel(entry: row, coordinator: coordinator) }
+                Button(action: toggleCapture) {
+                    Text(coordinator.phase == .idle ? "开始对话" : (coordinator.phase == .capturing ? "结束对话" : "取消"))
+                        .frame(minHeight: 44)
+                }
+            }.font(.subheadline.weight(.medium))
+            HStack {
+                Button { if let index, index > 0 { pinnedID = rows[index - 1].id } } label: {
+                    Image(airLive: .previous).frame(width: 44, height: 44)
+                }.disabled((index ?? 0) == 0).accessibilityLabel("上一句")
+                Spacer()
+                Button {
+                    pinnedID = pinnedID == nil ? row?.id : nil
+                } label: {
+                    Label(pinnedID == nil ? "锁定这句" : "跟随最新", systemImage: pinnedID == nil ? AirLiveSymbol.pin.rawValue : AirLiveSymbol.follow.rawValue)
+                        .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }.disabled(row == nil)
+                Spacer()
+                if let row, let route = row.playback(in: coordinator.device) {
+                    Button { coordinator.play(row) } label: {
+                        Image(airLive: route.symbol).frame(width: 44, height: 44)
                     }
-                    Button {
-                        if let index, index + 1 < rows.count { pinnedID = rows[index + 1].id }
-                    } label: {
-                        Image(systemName: "chevron.right").frame(width: 44, height: 44)
-                    }.disabled((index ?? 0) + 1 >= rows.count).accessibilityLabel("下一句")
-                }.font(.footnote)
-                if !coordinator.message.isEmpty {
-                    Text(coordinator.message).font(.caption).foregroundStyle(AudioTheme.secondary)
+                    .disabled(!coordinator.canAct || coordinator.pendingSpeakers[row.id] != nil)
+                    .accessibilityLabel(playLabel(route))
                 }
-                if !allowed, let key, key.source != nil, key.chinese == nil || key.foreign == nil,
-                   extra?.finished != true, let service = selection.connection {
-                    Button("发送此句到 \(service.baseURL) 补译") { approvedSupplement = selection }.font(.caption)
+                Button {
+                    if let index, index + 1 < rows.count { pinnedID = rows[index + 1].id }
+                } label: {
+                    Image(airLive: .next).frame(width: 44, height: 44)
+                }.disabled((index ?? 0) + 1 >= rows.count).accessibilityLabel("下一句")
+            }.font(.footnote)
+            if !coordinator.message.isEmpty {
+                Text(coordinator.message).font(.caption).foregroundStyle(AudioTheme.secondary)
+            }
+            if coordinator.phase == .preparing {
+                ModelPreparationStatus(library: coordinator.listener.modelLibrary, resources: coordinator.preparationResources)
+            }
+            if !allowed, let key, key.source != nil, key.chinese == nil || key.foreign == nil,
+               extra?.finished != true, let service = selection.connection {
+                Button("发送此句到 \(service.baseURL) 补译") { approvedSupplement = selection }.font(.caption)
+            }
+        }.padding(.horizontal, 12).padding(.vertical, 6)
+        GeometryReader { bounds in
+            VStack(spacing: 0) {
+                panel(language: partner, value: key?.foreign ?? extra?.foreign, key: key, finished: !allowed || extra?.finished == true)
+                    .rotationEffect(.degrees(180))
+                ViewThatFits(in: .vertical) {
+                    controls.fixedSize(horizontal: false, vertical: true)
+                    ScrollView { controls }
                 }
-            }.padding(.horizontal, 16).padding(.vertical, 4).background(AudioTheme.surface).layoutPriority(1)
-            panel(language: .chinese, value: key?.chinese ?? extra?.chinese, key: key, finished: !allowed || extra?.finished == true)
+                .frame(maxHeight: bounds.size.height * 0.44)
+                .glassSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous), role: .panel)
+                .padding(.horizontal, 12)
+                .layoutPriority(1)
+                panel(language: .chinese, value: key?.chinese ?? extra?.chinese, key: key, finished: !allowed || extra?.finished == true)
+            }
         }
         .onChange(of: rows.last?.id) { _, _ in
             if let pinnedID, !rows.contains(where: { $0.id == pinnedID }) { self.pinnedID = nil }
@@ -105,10 +119,8 @@ struct CounterDisplayView: View {
             VStack(spacing: 12) {
                 Text(originalOnly ? originalLabel(language) : language.name)
                     .font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
-                if let value {
-                    Text(value).font(.largeTitle.weight(.semibold)).textSelection(.enabled)
-                } else if originalOnly, let key {
-                    Text(key.original).font(.title2).textSelection(.enabled)
+                if let text = value ?? (originalOnly ? key?.original : nil) {
+                    Text(text).captionLine(scale: 1.6).textSelection(.enabled)
                 } else if key != nil {
                     ProgressView()
                 } else {
@@ -130,10 +142,6 @@ struct CounterDisplayView: View {
         }
     }
 
-    private func routeIcon(_ route: DialoguePlayback) -> String {
-        if case .earpiece = route { return "headphones" }
-        return "speaker.wave.2.fill"
-    }
     private func playLabel(_ route: DialoguePlayback) -> String {
         switch route {
         case .earpiece(let language): return "用耳机播放\(language.name)"

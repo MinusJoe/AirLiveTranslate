@@ -11,9 +11,8 @@ struct CatchUpView: View {
     var body: some View {
         NavigationStack {
             List {
-                AudioPageTitle("未播内容补听").listRowSeparator(.hidden).surfaceRow()
                 Section {
-                    Text("仅显示本次会话仍保留、尚未完整听完的译文。补听会暂停实时收音，结束后由你手动恢复。")
+                    Text(model.listeningWithoutHeadphones ? "连接耳机后可以补听这些译文。" : "补听会暂停实时收音，结束后可手动恢复。")
                         .font(.footnote).foregroundStyle(.secondary)
                     if !model.replayMessage.isEmpty {
                         Text(model.replayMessage).font(.footnote)
@@ -21,14 +20,14 @@ struct CatchUpView: View {
                     if model.isReplaying {
                         Button("停止重播", role: .destructive) { model.stopReplay() }
                     } else if !model.unheardCaptions.isEmpty {
-                        Button { request(nil) } label: { AudioActionLabel(title: "按顺序补听", symbol: "play.fill") }
+                        Button { request(nil) } label: { AudioActionLabel(title: "按顺序补听", symbol: .start) }
                             .buttonStyle(.plain)
-                            .disabled(model.isBusy)
+                            .disabled(model.isBusy || model.listeningWithoutHeadphones)
                     }
                 }.surfaceRow()
                 Section {
                     if model.unheardCaptions.isEmpty {
-                        Text("没有待补听内容").font(.system(.title3, design: .default)).padding(.vertical, 12)
+                        Text("没有待补听内容").font(.title3).padding(.vertical, 12)
                     }
                     ForEach(model.unheardCaptions) { caption in
                         Button {
@@ -39,12 +38,13 @@ struct CatchUpView: View {
                                 HStack {
                                     Text(caption.targetLanguage.name).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
                                     Spacer()
-                                    Image(systemName: model.replayingCaptionID == caption.id ? "stop.circle" : "speaker.wave.2")
+                                    Image(systemName: model.replayingCaptionID == caption.id ? AirLiveSymbol.stop.rawValue : AirLiveSymbol.speaker.rawValue)
                                         .foregroundStyle(AudioTheme.accent)
                                 }
                                 HighlightedCaptionText(text: caption.translated, enabled: highlightInformation)
-                                    .equatable().font(.system(.title3, design: .default)).foregroundStyle(AudioTheme.text)
-                                Text(caption.original).font(.caption).foregroundStyle(.secondary)
+                                    .equatable().captionLine().foregroundStyle(AudioTheme.text)
+                                Divider().accessibilityHidden(true)
+                                Text(caption.original).captionLine().foregroundStyle(AudioTheme.secondary)
                                 Text("首次：\(caption.status.rawValue)").font(.caption2).foregroundStyle(.secondary)
                                 if caption.replayStatus != .never {
                                     Text("补听：\(caption.replayStatus.rawValue)").font(.caption2).foregroundStyle(.secondary)
@@ -56,13 +56,17 @@ struct CatchUpView: View {
                                     Text(note).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
-                            .padding(.vertical, 6)
+                            .captionCard()
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
                         .buttonStyle(.plain)
-                        .disabled(!model.canReplay(caption) || model.isBusy)
+                        .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .disabled(!model.canReplay(caption) || model.isBusy || model.listeningWithoutHeadphones)
                         .accessibilityLabel(model.replayingCaptionID == caption.id && model.isReplaying
                                             ? "停止重播" : "补听译文：\(caption.translated)")
+                        .accessibilityValue("原文：\(caption.original)。\(caption.status.rawValue)")
                     }
                 } header: { AudioSectionTitle("待补听 \(model.unheardCaptions.count) 段") }
                 .surfaceRow()
@@ -72,7 +76,7 @@ struct CatchUpView: View {
                 }.surfaceRow()
             }
             .audioList()
-            .navigationTitle("")
+            .navigationTitle("未播内容补听")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }

@@ -20,8 +20,8 @@ struct DialogueSpeakerLabel: View {
                 HStack(spacing: 4) {
                     if let pending = coordinator.pendingSpeakers[entry.id] { Text("\(pending.label) · 重译中") }
                     else { Text(current); if entry.manuallyAssigned { Text("· 已改") } }
-                    Image(systemName: "chevron.down").font(.caption2)
-                }.foregroundStyle(AudioTheme.accent).frame(minHeight: 32)
+                    Image(airLive: .speakerChoice).font(.caption2)
+                }.foregroundStyle(AudioTheme.accent).frame(minHeight: 44).contentShape(Rectangle())
             }
             .disabled(!coordinator.canAct)
             .accessibilityLabel("改正说话人，当前\(current)")
@@ -34,7 +34,7 @@ struct DialogueSpeakerLabel: View {
             Button {
                 coordinator.assignSpeaker(entry.id, to: choice, source: source)
             } label: {
-                if (coordinator.pendingSpeakers[entry.id] ?? entry.party) == choice { Label(choice.label, systemImage: "checkmark") }
+                if (coordinator.pendingSpeakers[entry.id] ?? entry.party) == choice { Label(choice.label, systemImage: AirLiveSymbol.confirm.rawValue) }
                 else { Text(choice.label) }
             }
         } else if let partner = entry.partnerLanguage {

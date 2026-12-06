@@ -3,6 +3,70 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class ModelCenterTests: XCTestCase {
+    func testStartupListsOnlyModelsUsedByEachMode() {
+        XCTAssertEqual(ModelResource.live(variant: .englishUK, target: .chinese, localTranslation: true),
+                       [.speech(.englishUK), .translation(.english, .chinese)])
+        XCTAssertEqual(ModelResource.live(variant: .englishUK, target: .chinese, localTranslation: false), [.speech(.englishUK)])
+        XCTAssertEqual(ModelResource.dialogue(partner: .japanese, enrollment: true, localTranslation: true), [.speakers])
+        XCTAssertEqual(ModelResource.dialogue(partner: .japanese, enrollment: false, localTranslation: false), [.speakers, .multilingual])
+        XCTAssertEqual(ModelResource.dialogue(partner: .japanese, enrollment: false, localTranslation: true),
+                       [.translation(.chinese, .japanese), .translation(.japanese, .chinese), .speakers, .multilingual])
+    }
+
+    func testFluidCacheHitDoesNotSayDownloadingOrReportADownloadPercentage() {
+        let cached = ModelResourceState.activity(for: .init(fractionCompleted: 0.5, phase: .downloading(completedFiles: 0, totalFiles: 0)))
+        XCTAssertFalse(cached.label.contains("下载"))
+        XCTAssertNil(cached.fraction)
+        let transfer = ModelResourceState.activity(for: .init(fractionCompleted: 0.18, phase: .downloading(completedFiles: 2, totalFiles: 7)))
+        XCTAssertTrue(transfer.label.contains("2/7"))
+        XCTAssertEqual(transfer.fraction, 0.18)
+    }
+
+    @MainActor
+    func testInstalledTranslationSkipsInstallerAndNewInstallMustBeVerified() async throws {
+        try await ModelLibrary.ensureTranslationInstalled(status: { .installed }, install: { XCTFail("Already installed") })
+        var installs = 0
+        try await ModelLibrary.ensureTranslationInstalled(status: { installs == 0 ? .supported : .installed },
+                                                         install: { installs += 1 })
+        XCTAssertEqual(installs, 1)
+        do {
+            try await ModelLibrary.ensureTranslationInstalled(status: { .supported }, install: {})
+            XCTFail("An installer returning before its assets are available must not mark the pair ready")
+        } catch is PipelineError {}
+    }
+
+    @MainActor
+    func testSaveOnceApplyToAllAndSwitchBetweenProvidersAfterRelaunch() throws {
+        let name = "model-providers-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let settings = MeetingModelPreferences(defaults: defaults)
+        // Providers can even use the same proxy and model ID with separate accounts.
+        let config = MeetingConnection(baseURL: "https://proxy.invalid/v1", model: "default")
+        let a = SavedModelService(id: UUID(), name: "A", config: config, models: [])
+        let b = SavedModelService(id: UUID(), name: "B", config: config, models: ["quick"])
+        try settings.saveService(a, key: "", useForAll: true)
+        try settings.saveService(b, key: "")
+        let slotA = try XCTUnwrap(settings.catalog.services[0].config.credentialSlot)
+        let slotB = try XCTUnwrap(settings.catalog.services[1].config.credentialSlot)
+        XCTAssertNotEqual(slotA, slotB)
+        for use in ModelUse.allCases {
+            XCTAssertEqual(settings.remote(for: use)?.credentialSlot, slotA)
+        }
+        let choice = ModelChoice(serviceID: b.id, model: "quick")
+        try settings.selectForAll(choice)
+        let restored = MeetingModelPreferences(defaults: defaults)
+        XCTAssertEqual(restored.catalog.assignment, .shared(choice))
+        XCTAssertEqual(restored.catalog.services.count, 2)
+        for use in ModelUse.allCases {
+            XCTAssertEqual(restored.remote(for: use)?.credentialSlot, slotB)
+            XCTAssertEqual(restored.remote(for: use)?.model, "quick")
+        }
+        try restored.selectForAll(nil)
+        XCTAssertEqual(restored.catalog.assignment, .local)
+        XCTAssertEqual(restored.catalog.services.count, 2)
+    }
+
     func testLegacyKeysRetainTheirNamespaceAndNewProfilesHaveSeparateCredentials() {
         XCTAssertEqual(ModelCredentialSlot.legacy(.summary).service, "AirLiveTranslate.MeetingAI")
         XCTAssertNotEqual(ModelCredentialSlot.profile(UUID()).service, ModelCredentialSlot.profile(UUID()).service)

@@ -44,7 +44,7 @@ struct DialogueEntryEditor: View {
                 Text(hint).font(.subheadline).foregroundStyle(AudioTheme.secondary)
                 TextField("", text: $text, axis: .vertical)
                     .accessibilityLabel(title)
-                    .font(.system(.title2, design: partner ? .monospaced : .default))
+                    .font(.body)
                     .lineLimit(2...6)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -55,6 +55,7 @@ struct DialogueEntryEditor: View {
                     .overlay {
                         RoundedRectangle(cornerRadius: 16, style: .continuous)
                             .strokeBorder(focused ? AudioTheme.accent : AudioTheme.separator, lineWidth: focused ? 1.5 : 1)
+                            .allowsHitTesting(false)
                     }
                 if text.count > ReplayPolicy.maximumCaptionCharacters {
                     Text(partner
@@ -77,7 +78,7 @@ struct DialogueEntryEditor: View {
                     focused = false
                     submit(text)
                 } label: {
-                    AudioActionLabel(title: confirmLabel, symbol: partner ? "checkmark" : "speaker.wave.2.fill", trailingSymbol: "arrow.right")
+                    AudioActionLabel(title: confirmLabel, symbol: partner ? .confirm : .speaker)
                 }
                 .buttonStyle(.plain)
                 .opacity(busy || !editor.accepts(text) ? 0.5 : 1)
@@ -87,6 +88,7 @@ struct DialogueEntryEditor: View {
             }
             .padding(22)
         }
+        .scrollDismissesKeyboard(.interactively)
         .audioPage()
         .onAppear { focused = true }
     }

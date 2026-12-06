@@ -22,6 +22,23 @@ enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+struct LiveLanguagePair: Hashable {
+    let source: AppLanguage
+    let target: AppLanguage
+
+    static let standard = Self(source: .english, target: .chinese)
+    static let options = AppLanguage.allCases.flatMap { from in
+        AppLanguage.allCases.filter { $0 != from }.map { Self(source: from, target: $0) }
+    }
+    var label: String { "\(source.name) → \(target.name)" }
+
+    static func restore(_ values: [String]?) -> Self {
+        guard let values, values.count == 2, let from = AppLanguage(rawValue: values[0]),
+              let to = AppLanguage(rawValue: values[1]), from != to else { return .standard }
+        return Self(source: from, target: to)
+    }
+}
+
 enum SpeechVariant: String, CaseIterable, Identifiable, Sendable {
     case chineseMainland = "zh-CN"
     case chineseTaiwan = "zh-TW"
@@ -68,9 +85,15 @@ enum SpeechVariant: String, CaseIterable, Identifiable, Sendable {
 }
 
 enum CaptureSource: String, CaseIterable, Identifiable, Sendable {
-    case headset, phone
+    case automatic, phone, headset
     var id: String { rawValue }
-    var name: String { self == .headset ? "耳机远场收音" : "手机麦克风（备用）" }
+    var name: String {
+        switch self {
+        case .automatic: return "自动（耳机优先）"
+        case .phone: return "iPhone 麦克风"
+        case .headset: return "耳机远场收音"
+        }
+    }
 }
 
 enum OutputSide: String, CaseIterable, Identifiable, Sendable {

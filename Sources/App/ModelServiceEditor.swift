@@ -12,6 +12,7 @@ struct ModelServiceEditor: View {
     @State private var deleteService = false
     @State private var deleteKey = false
     @State private var confirmEdit = false
+    @State private var useForAll = false
 
     init(service: SavedModelService?) {
         self.service = service
@@ -30,13 +31,13 @@ struct ModelServiceEditor: View {
     var body: some View {
         List {
             Section {
-                TextField("名称（可选）", text: $draft.name)
+                TextField("提供商名称（可选）", text: $draft.name)
                 TextField("https://example.com/v1", text: $draft.config.baseURL)
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().accessibilityLabel("Base URL")
                 SecureField(sameAddress ? "API Key（留空沿用已存的 Key）" : "API Key（如服务需要）", text: $key)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 if sameAddress { Button("移除已存的 Key", role: .destructive) { deleteKey = true }.disabled(locked) }
-            } header: { AudioSectionTitle("服务") } footer: {
+            } header: { AudioSectionTitle("提供商") } footer: {
                 Text("Key 存在本机钥匙串。编辑地址时，需要为新地址重新填写凭据。")
             }.surfaceRow()
             Section {
@@ -58,17 +59,28 @@ struct ModelServiceEditor: View {
                     }
                 }
             } header: { AudioSectionTitle("模型") }.surfaceRow()
+            if service == nil {
+                Section {
+                    Toggle("将默认模型用于全部用途", isOn: $useForAll)
+                        .disabled(!live.canChangeSharedModel && !useForAll)
+                } footer: {
+                    Text(useForAll
+                         ? "保存后，会议总结、实时听译和面对面对话的文字将使用 \(draft.config.baseURL) 的默认模型。"
+                         : "只保存提供商，也可以稍后在模型中心统一选择。")
+                }.surfaceRow()
+            }
             if locked { Text("正在使用此服务，结束当前会话后可以修改。").font(.footnote).surfaceRow() }
             if !status.isEmpty { Text(status).font(.footnote).surfaceRow() }
             Button {
                 if uses.isEmpty { save() } else { confirmEdit = true }
-            } label: { AudioActionLabel(title: "保存服务", symbol: "checkmark") }
-            .buttonStyle(.plain).disabled(locked).surfaceRow()
+            } label: { AudioActionLabel(title: useForAll ? "保存并用于全部用途" : "保存提供商", symbol: .confirm) }
+            .buttonStyle(.plain).disabled(locked || (useForAll && !live.canChangeSharedModel)).surfaceRow()
             if service != nil {
-                Button("删除服务", role: .destructive) { deleteService = true }.disabled(locked).surfaceRow()
+                Button("删除提供商", role: .destructive) { deleteService = true }.disabled(locked).surfaceRow()
             }
         }
-        .audioList().navigationTitle(service == nil ? "添加自定义服务" : "编辑自定义服务")
+        .scrollDismissesKeyboard(.interactively)
+        .audioList().navigationTitle(service == nil ? "添加提供商" : "编辑提供商").navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .onChange(of: draft.config.baseURL) { _, _ in
             key = ""; fetching = nil; draft.models = []; status = ""
@@ -117,9 +129,9 @@ struct ModelServiceEditor: View {
     }
 
     private func save() {
-        guard !locked else { return }
+        guard !locked, !useForAll || live.canChangeSharedModel else { return }
         do {
-            try preferences.saveService(draft, key: key.trimmingCharacters(in: .whitespacesAndNewlines))
+            try preferences.saveService(draft, key: key.trimmingCharacters(in: .whitespacesAndNewlines), useForAll: useForAll)
             key = ""
             dismiss()
         } catch { status = error.localizedDescription }

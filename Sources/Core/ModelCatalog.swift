@@ -38,6 +38,10 @@ struct ModelChoice: Codable, Equatable {
     let model: String?  // nil follows the service's default model
 }
 
+enum ModelAssignment: Equatable {
+    case local, shared(ModelChoice), separate
+}
+
 struct ModelKeyLocation: Codable, Equatable {
     let endpoint: URL
     let slot: ModelCredentialSlot
@@ -47,6 +51,33 @@ struct ModelCatalog: Codable, Equatable {
     var services: [SavedModelService] = []
     var choices: [ModelUse: ModelChoice] = [:]
     var retiredKeys: [ModelKeyLocation] = []
+
+    var assignment: ModelAssignment {
+        let first = choices[.summary]
+        guard ModelUse.allCases.allSatisfy({ choices[$0] == first }) else { return .separate }
+        return first.map(ModelAssignment.shared) ?? .local
+    }
+
+    func label(for choice: ModelChoice) -> String {
+        guard let service = services.first(where: { $0.id == choice.serviceID }) else { return "提供商已移除" }
+        return service.title + " · " + (choice.model ?? service.config.model)
+    }
+
+    mutating func select(_ choice: ModelChoice?, for uses: [ModelUse]) throws {
+        var selected = choice
+        if let choice {
+            guard let index = services.firstIndex(where: { $0.id == choice.serviceID }) else {
+                throw PipelineError.message("提供商已被删除，请重新选择。")
+            }
+            if let model = choice.model {
+                let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !id.isEmpty else { throw PipelineError.message("模型 ID 不能为空。") }
+                if !services[index].models.contains(id) { services[index].models.append(id) }
+                selected = ModelChoice(serviceID: choice.serviceID, model: id)
+            }
+        }
+        for use in uses { choices[use] = selected }
+    }
 
     func connection(for use: ModelUse) -> MeetingConnection? {
         guard let choice = choices[use], var config = services.first(where: { $0.id == choice.serviceID })?.config else { return nil }

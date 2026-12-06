@@ -4,6 +4,29 @@ import XCTest
 final class ModelCatalogTests: XCTestCase {
     private let config = MeetingConnection(baseURL: "https://test.invalid/v1/", model: "translator")
 
+    func testUnifiedSelectionCanBeOverriddenAndReunifiedWithoutChangingProviders() throws {
+        let a = SavedModelService(id: UUID(), name: "A", config: config, models: [])
+        let b = SavedModelService(id: UUID(), name: "B", config: config, models: [])
+        var catalog = ModelCatalog(services: [a, b])
+        let shared = ModelChoice(serviceID: a.id, model: nil)
+        XCTAssertEqual(catalog.assignment, .local)
+        try catalog.select(shared, for: ModelUse.allCases)
+        XCTAssertEqual(catalog.assignment, .shared(shared))
+        try catalog.select(ModelChoice(serviceID: b.id, model: " fast "), for: [.live])
+        XCTAssertEqual(catalog.assignment, .separate)
+        XCTAssertEqual(catalog.choices[.summary], shared)
+        XCTAssertEqual(catalog.choices[.dialogue], shared)
+        XCTAssertEqual(catalog.connection(for: .live)?.model, "fast")
+        XCTAssertEqual(catalog.services[1].models, ["fast"])
+        let unchanged = catalog
+        XCTAssertThrowsError(try catalog.select(ModelChoice(serviceID: UUID(), model: nil), for: ModelUse.allCases))
+        XCTAssertThrowsError(try catalog.select(ModelChoice(serviceID: b.id, model: " "), for: ModelUse.allCases))
+        XCTAssertEqual(catalog, unchanged)
+        try catalog.select(nil, for: ModelUse.allCases)
+        XCTAssertEqual(catalog.assignment, .local)
+        XCTAssertEqual(catalog.services, unchanged.services)
+    }
+
     func testLegacySharedAccountBecomesOneServiceWithBothModelChoices() throws {
         var catalog = ModelCatalog()
         catalog.importLegacy(config, use: .summary, enabled: true) { _, _, _ in true }

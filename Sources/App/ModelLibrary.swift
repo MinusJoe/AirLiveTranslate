@@ -13,10 +13,34 @@ enum ModelResource: Hashable, Sendable {
         case .translation(let from, let to): return "Apple 翻译 · \(from.name) → \(to.name)"
         }
     }
+
+    static func live(variant: SpeechVariant, target: AppLanguage, localTranslation: Bool) -> [Self] {
+        [.speech(variant)] + (localTranslation ? [.translation(variant.language, target)] : [])
+    }
+
+    static func dialogue(partner: AppLanguage, enrollment: Bool, localTranslation: Bool) -> [Self] {
+        if enrollment { return [.speakers] }
+        let pairs: [Self] = localTranslation ? [.translation(.chinese, partner), .translation(partner, .chinese)] : []
+        return pairs + [.speakers, .multilingual]
+    }
 }
 
 enum ModelResourceState: Equatable, Sendable {
     case checking, missing, cached, installed, unavailable(String), preparing(String, Double?), failed(String)
+
+    static func activity(for update: FluidAudio.DownloadProgress) -> (label: String, fraction: Double?) {
+        switch update.phase {
+        case .listing: return ("正在检查模型文件", nil)
+        case .downloading(let completed, let total):
+            // FluidAudio reports 0/0 when it finds the files locally.
+            if total == 0 { return ("已找到本地文件，正在加载", nil) }
+            if completed >= total { return ("文件传输完成 · 正在准备模型", update.fractionCompleted) }
+            return ("正在下载文件 \(completed)/\(total)", update.fractionCompleted)
+        case .compiling(let name):
+            return (name.isEmpty ? "正在完成加载" : "文件已就绪 · 编译与加载 \(name)", update.fractionCompleted)
+        @unknown default: return ("正在准备", nil)
+        }
+    }
 
     func updated(label: String, fraction: Double?) -> Self {
         guard case .preparing(_, let old) = self else { return self }
@@ -73,38 +97,43 @@ final class ModelLibrary: ObservableObject {
         states[kind] = error.map { .failed($0.localizedDescription) } ?? .installed
     }
 
+    private func failure(_ kind: ModelResource, _ id: UUID, _ error: Error) -> Error {
+        finish(kind, id, error: error)
+        if error is CancellationError { return error }
+        return PipelineError.message("\(kind.title)：\(error.localizedDescription)")
+    }
+
     private func handler(_ kind: ModelResource, _ id: UUID) -> ProgressHandler {
         { [weak self] update in
-            let label: String
-            switch update.phase {
-            case .listing: label = "正在检查模型文件"
-            case .downloading(let completed, let total): label = total > 0 ? "下载文件 \(completed)/\(total)" : "正在检查缓存"
-            case .compiling(let name): label = name.isEmpty ? "正在完成准备" : "正在编译 \(name)"
-            @unknown default: label = "正在准备"
-            }
-            Task { @MainActor in self?.progress(kind, id: id, label: label, fraction: update.fractionCompleted) }
+            let activity = ModelResourceState.activity(for: update)
+            Task { @MainActor in self?.progress(kind, id: id, label: activity.label, fraction: activity.fraction) }
         }
+    }
+
+    private func beginLoading(_ kind: ModelResource) -> UUID {
+        let local = states[kind] == .cached || states[kind] == .installed
+        return begin(kind, label: local ? "正在加载本地文件" : "正在检查模型文件")
     }
 
     func loadSpeakers() async throws -> DiarizerModels {
         try await speakerLoad.run {
-            let id = self.begin(.speakers, label: "正在检查声纹模型")
+            let id = self.beginLoading(.speakers)
             do {
                 let models = try await DiarizerModels.downloadIfNeeded(progressHandler: self.handler(.speakers, id))
                 self.finish(.speakers, id)
                 return models
-            } catch { self.finish(.speakers, id, error: error); throw error }
+            } catch { throw self.failure(.speakers, id, error) }
         }
     }
 
     func loadMultilingual() async throws -> SenseVoiceManager {
         try await recognizerLoad.run {
-            let id = self.begin(.multilingual, label: "正在检查多语种模型")
+            let id = self.beginLoading(.multilingual)
             do {
                 let manager = try await SenseVoiceManager.load(progressHandler: self.handler(.multilingual, id))
                 self.finish(.multilingual, id)
                 return manager
-            } catch { self.finish(.multilingual, id, error: error); throw error }
+            } catch { throw self.failure(.multilingual, id, error) }
         }
     }
 
@@ -124,7 +153,7 @@ final class ModelLibrary: ObservableObject {
                     throw PipelineError.message("系统尚未安装这个语音模型。")
                 }
                 self.finish(kind, id)
-            } catch { self.finish(kind, id, error: error); throw error }
+            } catch { throw self.failure(kind, id, error) }
         }
     }
 
@@ -133,16 +162,33 @@ final class ModelLibrary: ObservableObject {
         let slot = pairLoads[kind] ?? SharedModelLoad<Void>()
         pairLoads[kind] = slot
         try await slot.run {
-            let id = self.begin(kind, label: "等待系统确认或安装")
+            let id = self.begin(kind, label: "正在检查系统翻译包")
             do {
-                try await session.prepareTranslation()
-                try Task.checkCancellation()
-                guard await LanguageAvailability().status(from: .init(identifier: from.rawValue), to: .init(identifier: to.rawValue)) == .installed
-                else { throw PipelineError.message("系统尚未完成安装。") }
+                let available = LanguageAvailability()
+                let source = Locale.Language(identifier: from.rawValue), target = Locale.Language(identifier: to.rawValue)
+                try await Self.ensureTranslationInstalled(status: {
+                    await available.status(from: source, to: target)
+                }, install: {
+                    self.progress(kind, id: id, label: "等待系统确认或安装", fraction: nil)
+                    try await session.prepareTranslation()
+                })
                 self.finish(kind, id)
-            } catch { self.finish(kind, id, error: error); throw error }
+            } catch { throw self.failure(kind, id, error) }
         }
         try Task.checkCancellation()
+    }
+
+    static func ensureTranslationInstalled(status: () async -> LanguageAvailability.Status,
+                                           install: () async throws -> Void) async throws {
+        let current = await status()
+        try Task.checkCancellation()
+        switch current {
+        case .installed: return
+        case .supported: try await install()
+        default: throw PipelineError.message("系统不支持这个语言对。")
+        }
+        try Task.checkCancellation()
+        guard await status() == .installed else { throw PipelineError.message("系统尚未完成安装。") }
     }
 
     func request(_ kind: ModelResource) {
@@ -195,6 +241,20 @@ final class ModelLibrary: ObservableObject {
                 if states[kind] == .installed && status == .cached { continue }
                 states[kind] = status
             }
+        }
+    }
+
+    /// Check only resources used by this session. These probes do not install anything.
+    func checkForStartup(_ kinds: [ModelResource]) async throws {
+        await withTaskGroup(of: Void.self) { group in
+            for kind in kinds {
+                if case .failed = states[kind] { states[kind] = .checking }
+                group.addTask { await self.refresh([kind]) }
+            }
+        }
+        try Task.checkCancellation()
+        for kind in kinds {
+            if case .unavailable(let reason) = states[kind] { throw PipelineError.message("\(kind.title)：\(reason)") }
         }
     }
 

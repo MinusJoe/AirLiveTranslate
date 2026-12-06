@@ -16,6 +16,9 @@ struct ModelCenterView: View {
     @State private var summary: MeetingSummaryResult?
     @State private var intelligenceStatus = "正在检查…"
     @State private var voices: [AppLanguage: String] = [:]
+    @State private var pendingChoice: ModelChoice?
+    @State private var confirmModel = false
+    @State private var modelError = ""
 
     private var featured: [ModelResource] {
         var resources: [ModelResource] = [.multilingual, .speakers, .speech(live.sourceVariant)]
@@ -43,34 +46,21 @@ struct ModelCenterView: View {
                     NavigationLink { ModelServiceEditor(service: service) } label: {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(service.title)
-                            Text(service.config.model).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                            Text(verbatim: service.config.model).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                 }
                 NavigationLink { ModelServiceEditor(service: nil) } label: {
-                    Label("添加自定义服务", systemImage: "plus")
+                    Label("添加提供商", systemImage: AirLiveSymbol.addService.rawValue)
                 }
                 if !preferences.catalog.retiredKeys.isEmpty {
                     Button("旧凭据待清理，解锁后重试") { preferences.retryKeyRemoval() }
                 }
-            } header: { AudioSectionTitle("我的自定义服务") } footer: {
-                Text("保存一次，下面三个用途都可以选择这个服务及它提供的模型。")
+            } header: { AudioSectionTitle("模型提供商") } footer: {
+                Text("每家提供商只需填写一次地址和 Key，可保存多家。")
             }.surfaceRow()
-            Section {
-                ForEach(ModelUse.allCases) { use in
-                    NavigationLink {
-                        ModelUseSelection(use: use)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(use.title)
-                            Text(preferences.remote(for: use)?.model ?? use.localLabel)
-                                .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-                        }
-                    }
-                }
-            } header: { AudioSectionTitle("按用途选择模型") } footer: {
-                Text("各场景可以分别选本机或自定义服务。自定义服务处理文字，录音和声纹始终留在手机。")
-            }.surfaceRow()
+            modelAssignments
             if !live.readableMinutes.lines.isEmpty || !group.minutes.lines.isEmpty {
                 Section {
                     if !live.readableMinutes.lines.isEmpty {
@@ -103,6 +93,14 @@ struct ModelCenterView: View {
             MeetingMinutesView(minutes: snapshot, listening: live.isRunning || live.isBusy || live.dialogueOwnsAudio,
                                savedSummary: $summary, linksToModelCenter: false)
         }
+        .confirmationDialog("将这个模型用于全部三个用途？", isPresented: $confirmModel, titleVisibility: .visible) {
+            Button("应用到全部用途") { if let choice = pendingChoice { applyToAll(choice) } }
+            Button("取消", role: .cancel) {}
+        } message: {
+            if let choice = pendingChoice, let service = preferences.catalog.services.first(where: { $0.id == choice.serviceID }) {
+                Text("会议总结、实时听译和面对面对话的文字将使用 \(service.config.baseURL) 的 \(choice.model ?? service.config.model)。")
+            }
+        }
         .task(id: featured) { await refresh() }
         .refreshable { await refresh() }
         .onChange(of: scene) { _, phase in
@@ -119,6 +117,60 @@ struct ModelCenterView: View {
         await library.refresh(featured + others)
     }
 
+    private var selectionLabel: String {
+        switch preferences.catalog.assignment {
+        case .local: return "本机模型"
+        case .shared(let choice): return preferences.catalog.label(for: choice)
+        case .separate: return "已按用途分别选择"
+        }
+    }
+
+    private var modelAssignments: some View {
+        Section {
+            Menu {
+                Button("全部使用本机模型") { applyToAll(nil) }
+                ForEach(preferences.catalog.services) { service in
+                    Menu(service.title) {
+                        Button("跟随默认 · " + service.config.model) { propose(service, model: nil) }
+                        ForEach(service.options.filter { $0 != service.config.model }, id: \.self) { id in
+                            Button(id) { propose(service, model: id) }
+                        }
+                    }
+                }
+            } label: {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("统一使用模型")
+                    Text(verbatim: selectionLabel).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+            }.disabled(!live.canChangeSharedModel || preferences.catalog.services.isEmpty)
+            DisclosureGroup("按用途分别选择") {
+                ForEach(ModelUse.allCases) { use in
+                    NavigationLink { ModelUseSelection(use: use) } label: {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(use.title)
+                            Text(verbatim: preferences.catalog.choices[use].map { preferences.catalog.label(for: $0) } ?? use.localLabel)
+                                .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                        }
+                    }
+                }
+            }
+            if !modelError.isEmpty { Text(modelError).font(.footnote) }
+        } header: { AudioSectionTitle("使用的模型") } footer: {
+            Text(live.canChangeSharedModel ? "统一选择会同时更新会议总结、实时听译和面对面对话。" : "结束对话或暂停听译后，可统一更换模型。")
+        }.surfaceRow()
+    }
+
+    private func propose(_ service: SavedModelService, model: String?) {
+        pendingChoice = ModelChoice(serviceID: service.id, model: model)
+        confirmModel = true
+    }
+
+    private func applyToAll(_ choice: ModelChoice?) {
+        guard live.canChangeSharedModel else { return }
+        do { try preferences.selectForAll(choice); modelError = "" }
+        catch { modelError = error.localizedDescription }
+    }
+
     @ViewBuilder private func resourceRow(_ kind: ModelResource) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Text(kind.title).font(.headline)
@@ -128,26 +180,21 @@ struct ModelCenterView: View {
             case .speech: Text("实时听译 · 本机语音转文字").font(.caption)
             case .translation: Text("本机文字翻译").font(.caption)
             }
-            switch library.states[kind] ?? .checking {
-            case .checking: Text("正在检查…").font(.footnote)
-            case .installed: Label("已就绪", systemImage: "checkmark.circle").font(.footnote)
-            case .unavailable(let reason): Text(reason).font(.footnote)
-            case .preparing(let label, let fraction):
-                if let fraction {
-                    ProgressView(value: fraction, total: 1, label: { Text(label) },
-                                 currentValueLabel: { Text(fraction.formatted(.percent.precision(.fractionLength(0)))) })
-                } else { HStack { ProgressView(); Text(label) } }
+            let state = library.states[kind] ?? .checking
+            switch state {
+            case .checking, .installed, .unavailable, .preparing: ResourceProgressLine(state: state)
             case .missing: resourceAction("待下载或补齐", kind: kind, label: "准备")
-            case .cached: resourceAction("已缓存", kind: kind, label: "检查并准备")
+            case .cached: resourceAction("已有本地文件", kind: kind, label: "加载验证")
             case .failed(let reason): resourceAction(reason, kind: kind, label: "重试")
             }
         }.padding(.vertical, 5)
     }
     private func resourceAction(_ detail: String, kind: ModelResource, label: String) -> some View {
-        HStack {
+        AdaptiveRow {
             Text(detail).font(.footnote).foregroundStyle(AudioTheme.secondary)
-            Spacer()
-            Button(label) { library.request(kind) }.buttonStyle(.borderless)
+            Button { library.request(kind) } label: {
+                Label(label, systemImage: AirLiveSymbol.download.rawValue).frame(minHeight: 44)
+            }.buttonStyle(.borderless)
                 .disabled(library.waitingForOtherPair(kind))
         }
     }
