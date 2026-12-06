@@ -53,8 +53,10 @@ final class BufferedMicrophoneTests: XCTestCase {
         var source = CapturedSpeechInput(audio: queue, format: speechFormat).makeAsyncIterator()
         var values: [Int16] = []
         while let input = try await source.next() {
-            let channel = try XCTUnwrap(input.buffer.int16ChannelData)[0]
-            values.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(input.buffer.frameLength)))
+            try withExtendedLifetime(input.buffer) { pcm in
+                let channel = try XCTUnwrap(pcm.int16ChannelData)[0]
+                values.append(contentsOf: UnsafeBufferPointer(start: channel, count: Int(pcm.frameLength)))
+            }
         }
         XCTAssertEqual(values.count, 15)
         for (i, sample) in values.enumerated() {
