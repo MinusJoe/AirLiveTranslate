@@ -86,6 +86,24 @@ final class InterfaceAppearanceTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(size.height, 44)
     }
 
+    func testReadingToolbarWrapsLongLabelsAndKeepsItsControlsAtAccessibilitySizes() {
+        let bar = TranscriptToolsRow(layout: .constant(.article)) {
+            Text("葡萄牙语 → 西班牙语").frame(width: 145, height: 44)
+        } tool: {
+            Text("手机收音 · 耳机播报").frame(width: 120, height: 44)
+        }
+        let normal = UIHostingController(rootView: bar.environment(\.dynamicTypeSize, .large))
+        let wide = normal.sizeThatFits(in: CGSize(width: 400, height: 300))
+        let narrow = normal.sizeThatFits(in: CGSize(width: 275, height: 300))
+        XCTAssertLessThanOrEqual(wide.height, 45)
+        XCTAssertGreaterThanOrEqual(narrow.height, 88)
+        XCTAssertLessThanOrEqual(narrow.width, 275)
+        let accessible = UIHostingController(rootView: bar.environment(\.dynamicTypeSize, .accessibility3))
+        let large = accessible.sizeThatFits(in: CGSize(width: 400, height: 600))
+        XCTAssertGreaterThanOrEqual(large.height, 88)
+        XCTAssertLessThanOrEqual(large.width, 400)
+    }
+
     func testAllInterfaceSymbolsAndHeaderMarkExistOnTheRunningOS() {
         for symbol in AirLiveSymbol.allCases {
             XCTAssertNotNil(UIImage(systemName: symbol.rawValue), symbol.rawValue)
@@ -116,7 +134,7 @@ final class InterfaceAppearanceTests: XCTestCase {
             let host = UIHostingController(rootView: bar.environment(\.dynamicTypeSize, .xxxLarge))
             let size = host.sizeThatFits(in: CGSize(width: 280, height: 240))
             XCTAssertLessThanOrEqual(size.width, 280)
-            XCTAssertGreaterThanOrEqual(size.height, 50)
+            XCTAssertGreaterThanOrEqual(size.height, 44)
         }
     }
 

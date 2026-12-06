@@ -52,6 +52,14 @@ def package(app, destination):
     if not app.is_dir() or app.suffix != '.app':
         raise ValueError('Input must be an archived .app directory')
     info = validate_app(app)
+    widget = app / 'PlugIns' / 'AirLiveControls.appex'
+    if not widget.is_dir():
+        raise ValueError('Missing embedded Control Center extension')
+    widget_info = validate_app(widget)
+    if (widget_info.get('CFBundleIdentifier') != info['CFBundleIdentifier'] + '.control'
+        or widget_info.get('NSExtension', {}).get('NSExtensionPointIdentifier') != 'com.apple.widgetkit-extension'
+        or any(widget_info.get(k) != info.get(k) for k in ('CFBundleVersion', 'CFBundleShortVersionString'))):
+        raise ValueError('Embedded Control Center extension does not match the containing app')
     destination = destination.resolve()
     if destination.is_relative_to(app):
         raise ValueError('Output cannot be inside the application bundle')
@@ -75,6 +83,9 @@ def package(app, destination):
         executable_path = (prefix / info['CFBundleExecutable']).as_posix()
         if not (archive.getinfo(executable_path).external_attr >> 16) & stat.S_IXUSR:
             raise ValueError('Bundle executable lost its executable permission')
+        widget_executable = (prefix / widget.relative_to(app) / widget_info['CFBundleExecutable']).as_posix()
+        if not (archive.getinfo(widget_executable).external_attr >> 16) & stat.S_IXUSR:
+            raise ValueError('Control Center executable lost its executable permission')
     summary = {
         'artifact': destination.name,
         'platform': 'iPhoneOS',

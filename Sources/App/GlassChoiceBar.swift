@@ -125,6 +125,7 @@ private struct LensTouchSurface: UIViewRepresentable {
 }
 
 struct GlassChoiceBar<Value: Hashable>: View {
+    @ScaledMetric(relativeTo: .footnote) private var segmentWidth: CGFloat = 106
     let title: String
     @Binding var selection: Value
     let choices: [GlassChoice<Value>]
@@ -164,13 +165,13 @@ struct GlassChoiceBar<Value: Hashable>: View {
                 Button {
                     if enabled, selection != choice.id { selection = choice.id }
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 4) {
                         if let symbol = choice.symbol { Image(airLive: symbol).accessibilityHidden(true) }
                         Text(choice.title).multilineTextAlignment(.center)
                     }
-                    .font(.subheadline.weight(.semibold))
+                    .font(.footnote.weight(.semibold))
                     .foregroundStyle(i == highlighted ? AudioTheme.accent : AudioTheme.secondary)
-                    .padding(.horizontal, 4).padding(.vertical, 5)
+                    .padding(.horizontal, 4).padding(.vertical, 9)
                     .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
@@ -180,7 +181,7 @@ struct GlassChoiceBar<Value: Hashable>: View {
                 if let visiblePosition, !choices.isEmpty {
                     let width = track.size.width / CGFloat(choices.count)
                     Color.clear.glassSurface(in: Capsule(), role: .lens)
-                        .frame(width: width, height: track.size.height)
+                        .frame(width: width, height: max(0, track.size.height - 16))
                         .scaleEffect(touchPosition != nil && !reduceMotion ? 1.025 : 1)
                         .position(x: width * (visiblePosition + 0.5), y: track.size.height / 2)
                 }
@@ -195,8 +196,9 @@ struct GlassChoiceBar<Value: Hashable>: View {
             }, finish: settle)
             .accessibilityHidden(true)
         }
-        .padding(3)
-        .background(AudioTheme.glassTrack, in: Capsule())
+        .padding(.horizontal, 2)
+        .background { Capsule().fill(AudioTheme.glassTrack).padding(.vertical, 6) }
+        .frame(maxWidth: segmentWidth * CGFloat(choices.count) + 4)
         .onChange(of: enabled) { _, active in if !active { touchPosition = nil } }
         .onChange(of: selection) { _, _ in touchPosition = nil }
         .onChange(of: reduceMotion) { _, _ in touchPosition = nil }

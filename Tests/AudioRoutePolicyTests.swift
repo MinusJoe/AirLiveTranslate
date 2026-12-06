@@ -15,6 +15,51 @@ final class AudioRoutePolicyTests: XCTestCase {
         XCTAssertEqual(preferredListeningMic(headsets: [other, mic], output: nil, active: mic), mic)
     }
 
+    func testPhoneCanKeepRecordingWhileTheSameBluetoothMicrophoneBecomesReady() {
+        var retry = HeadsetInputRetry()
+        XCTAssertFalse(retry.shouldRequest(nil, routed: false, now: 0))
+        XCTAssertTrue(retry.shouldRequest(mic.uid, routed: false, now: 0.1))
+        XCTAssertFalse(retry.shouldRequest(mic.uid, routed: false, now: 0.2))
+        XCTAssertTrue(retry.shouldRequest(mic.uid, routed: false, now: 1.2))
+        XCTAssertFalse(retry.shouldRequest(mic.uid, routed: false, now: 2))
+        // A2DP arrives later with the same HFP UID. Act on the new output right away.
+        XCTAssertTrue(retry.shouldRequest(mic.uid, routed: true, now: 2.1))
+        XCTAssertFalse(retry.shouldRequest(mic.uid, routed: true, now: 2.2))
+        XCTAssertTrue(retry.shouldRequest(mic.uid, routed: true, now: 3.2))
+        XCTAssertFalse(retry.shouldRequest(nil, routed: false, now: 3.3))
+        XCTAssertTrue(retry.shouldRequest(mic.uid, routed: false, now: 3.4))
+        XCTAssertTrue(retry.shouldRequest(other.uid, routed: false, now: 3.5))
+    }
+
+    func testAlreadyRoutedHeadsetSurvivesAnEmptyOrStaleInputInventory() {
+        for listed in [[], [other], [mic, other]] {
+            let detected = preferredListeningMic(headsets: listed, output: headphones, active: mic)
+            XCTAssertEqual(detected, mic)
+            var route = CaptureRouteNegotiation(selectedHeadphones: detected)
+            XCTAssertEqual(route.choose(available: listed, active: mic, output: headphones), mic)
+            XCTAssertFalse(route.shouldRequest(mic.uid, activeUID: mic.uid, now: 1))
+        }
+        XCTAssertNil(preferredListeningMic(headsets: [], output: headphones, active: other))
+        XCTAssertNil(preferredListeningMic(headsets: [other], output: headphones, active: nil))
+    }
+
+    func testPhoneMicrophoneAndHeadphoneOutputAreIndependent() {
+        let phone = CaptureRouteIdentity(input: "builtin", output: "receiver", headphones: false)
+        let phoneWithEarbuds = CaptureRouteIdentity(input: "builtin", output: headphones.uid, headphones: true)
+        XCTAssertNotEqual(phone, phoneWithEarbuds)
+        XCTAssertNotEqual(phoneWithEarbuds, CaptureRouteIdentity(input: mic.uid, output: headphones.uid, headphones: true))
+        XCTAssertNotEqual(phoneWithEarbuds, CaptureRouteIdentity(input: "builtin", output: headphones.uid, headphones: false))
+    }
+
+    func testNewTranslationsWaitForAVerifiedOutputDuringHandoff() {
+        XCTAssertEqual(LiveSpeechDelivery(starting: false, switching: false, headphones: false), .captions)
+        for oldOutput in [true, false] {
+            XCTAssertEqual(LiveSpeechDelivery(starting: true, switching: true, headphones: oldOutput), .waitForRoute)
+        }
+        XCTAssertEqual(LiveSpeechDelivery(starting: false, switching: false, headphones: true), .play)
+        XCTAssertEqual(LiveSpeechDelivery(starting: true, switching: false, headphones: true), .captions)
+    }
+
     func testSelectsSystemHeadphonesEvenIfAnotherMicrophoneIsListedFirst() {
         var policy = CaptureRouteNegotiation(selectedHeadphones: headphones)
         XCTAssertNil(policy.choose(available: [], active: nil, output: headphones))

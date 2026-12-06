@@ -32,15 +32,60 @@ struct AppLanguage: RawRepresentable, Hashable, CaseIterable, Identifiable, Send
         default: return localizedName
         }
     }
-    func matchesSearch(_ query: String) -> Bool {
-        query.isEmpty || [localizedName, nativeName, rawValue, name].contains { $0.localizedCaseInsensitiveContains(query) }
-    }
+    // Build the name index once, on the first nonempty search.
+    fileprivate static let searchNames: [Self: [String]] = Dictionary(uniqueKeysWithValues: allCases.map { language in
+        let code = language == .chinese ? "zh" : language.rawValue
+        let chinese = language.localizedName
+        let english = Locale(identifier: "en").localizedString(forLanguageCode: code) ?? code
+        let pinyin = chinese.applyingTransform(.toLatin, reverse: false) ?? chinese
+        let codes = aliases.compactMap { $0.value == language.rawValue ? $0.key : nil }
+        let names = [chinese, language.nativeName, english, language.name, language.rawValue, pinyin,
+                     pinyin.replacingOccurrences(of: " ", with: "")] + codes
+        return (language, names.map(LanguageSearch.normalize))
+    })
     var speechLocale: String {
         let iso = self == .chinese ? "zh" : rawValue
         if let region = Locale(identifier: Locale.Language(identifier: rawValue).maximalIdentifier).region?.identifier {
             return iso + "-" + region
         }
         return iso
+    }
+}
+
+struct LanguageSearch {
+    private let term: String
+    init(_ query: String) { term = Self.normalize(query) }
+    var isEmpty: Bool { term.isEmpty }
+
+    fileprivate static func normalize(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespacesAndNewlines)
+            .folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+            .replacingOccurrences(of: "_", with: "-")
+    }
+
+    var matchesAutomatic: Bool { isEmpty || ["自动识别", "automatic"].contains { $0.contains(term) } }
+
+    func languages(in available: [AppLanguage]) -> [AppLanguage] {
+        ranked(available) { AppLanguage.searchNames[$0] ?? [] }
+    }
+
+    func regions(in available: [SpeechVariant]) -> [SpeechVariant] {
+        ranked(available) { variant in
+            let english = Locale(identifier: "en").localizedString(forIdentifier: variant.rawValue) ?? variant.rawValue
+            let regionNames = [variant.rawValue, variant.name, english].map(Self.normalize)
+            return regionNames + (AppLanguage.searchNames[variant.language] ?? [])
+        }
+    }
+
+    private func ranked<T>(_ available: [T], names: (T) -> [String]) -> [T] {
+        guard !isEmpty else { return available }
+        var exact: [T] = [], partial: [T] = []
+        for item in available {
+            let fields = names(item)
+            if fields.contains(term) { exact.append(item) }
+            else if fields.contains(where: { $0.contains(term) }) { partial.append(item) }
+        }
+        return exact + partial
     }
 }
 
@@ -221,11 +266,14 @@ enum CaptionStatus: String, Sendable {
     case unspoken = "仅字幕·未播报"
     case superseded = "识别已修订"
     case corrected = "更正字幕·未重播"
+    case unconfirmed = "未定稿"
 }
 
 struct Caption: Identifiable, Sendable {
     let id: UUID
     let original: String
+    let sourceLanguage: AppLanguage?
+    let speechTime: Date?
     var detectedLanguage: AppLanguage?
     var missingPack: LiveLanguagePair?
     let targetLanguage: AppLanguage
@@ -237,10 +285,24 @@ struct Caption: Identifiable, Sendable {
     var replayStatus: ReplayStatus = .never
     var lastReplayAt: Date?
 
-    init(id: UUID, original: String, targetLanguage: AppLanguage = .chinese) {
+    var displaysOriginalAsPrimary: Bool {
+        status == .originalOnly || (translated.isEmpty && status != .waiting && status != .translating)
+    }
+
+    mutating func finishUnconfirmed() {
+        guard isProvisional else { return }
+        isProvisional = false
+        status = .unconfirmed
+        note = "这段收音已结束，识别结果未定稿。"
+    }
+
+    init(id: UUID, original: String, targetLanguage: AppLanguage = .chinese, sourceLanguage: AppLanguage? = nil,
+         speechTime: Date? = nil) {
         self.id = id
         self.original = original
         self.targetLanguage = targetLanguage
+        self.sourceLanguage = sourceLanguage
+        self.speechTime = speechTime
     }
 }
 

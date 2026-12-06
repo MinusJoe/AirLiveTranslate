@@ -14,7 +14,16 @@ final class DialogueCoordinator: ObservableObject {
     @Published private(set) var device: DialogueDevice = .phone
     @Published private(set) var phase: Phase = .idle
     @Published private(set) var preparationResources: [ModelResource] = []
-    @Published private(set) var entries: [DialogueEntry] = []
+    @Published private(set) var entries: [DialogueEntry] = [] {
+        didSet { cachedParagraphs = nil }
+    }
+    private var cachedParagraphs: [ReadingParagraph<DialogueEntry>]?
+    var readingParagraphs: [ReadingParagraph<DialogueEntry>] {
+        if let cachedParagraphs { return cachedParagraphs }
+        let paragraphs = ReadingParagraph.group(entries) { ReadingLine(entry: $0, time: minutes.time(of: $0.id)) }
+        cachedParagraphs = paragraphs
+        return paragraphs
+    }
     @Published private(set) var editor: DialogueEditor?
     @Published private(set) var message = ""
     @Published private(set) var enrolled = false
@@ -45,6 +54,7 @@ final class DialogueCoordinator: ObservableObject {
     private var prepareWaiter: CheckedContinuation<Void, Error>?
     private var attempted = Set<LiveLanguagePair>()
     private var afterDrain: (() -> Void)?
+    private var switchingDevice = false
     private var resumeAfterAction = false
     private var isEditingPlayback = false
 
@@ -60,6 +70,7 @@ final class DialogueCoordinator: ObservableObject {
     }
 
     var realtimeBusy: Bool { listener.isBusy || listener.isRunning || listener.isReplaying }
+    var playbackDevice: DialogueDevice { devicePreference ?? device }
     var canAct: Bool { !realtimeBusy && (phase == .idle || phase == .capturing) }
     var canBeginReply: Bool { canAct && editor == nil }
     var canConfigureDialogue: Bool { phase == .idle && !realtimeBusy }
@@ -93,7 +104,7 @@ final class DialogueCoordinator: ObservableObject {
         guard canAct, devicePreference != choice else { return }
         devicePreference = choice
         if phase == .capturing {
-            drain { [weak self] in self?.launch() }
+            drain(switchingDevice: true) { [weak self] in self?.launch() }
         } else {
             device = choice ?? (AudioController.headphonesSelected ? .headphones : .phone)
         }
@@ -107,6 +118,7 @@ final class DialogueCoordinator: ObservableObject {
     }
 
     private func launch(enrollment: Bool = false, newConversation: Bool = false, additional: Bool = false, notice: String? = nil) {
+        switchingDevice = false
         let token = UUID()
         epoch = token
         let analyzer = models ?? GroupSpeechAnalyzer()
@@ -152,36 +164,43 @@ final class DialogueCoordinator: ObservableObject {
                 try validate(token)
                 guard await AudioController.requestPermission() else { throw PipelineError.message("请允许麦克风访问后重试。") }
                 try validate(token)
-                let side: OutputSide
-                switch devicePreference {
-                case nil:
-                    let route = try await audio.configure(source: .automatic, side: listener.outputSide, allowPhoneOnly: true)
-                    device = route.output.isHeadphones ? .headphones : .phone
-                    side = device == .phone ? .both : listener.outputSide
-                case .phone?:
+                var changedDuringStart = false
+                let changed: @MainActor () -> Void = { [weak self] in
+                    guard let self, self.epoch == token else { return }
+                    if self.phase == .preparing { changedDuringStart = true }
+                    else if self.phase == .capturing { self.drain(switchingDevice: true) { [weak self] in self?.launch() } }
+                    else if self.phase == .enrolling { self.fail("设备已变化，请重新开始采样。", token: token) }
+                }
+                let failed: @MainActor (String) -> Void = { [weak self] reason in self?.fail(reason, token: token) }
+                let fifo: BufferedMicrophoneAudio
+                if devicePreference == .phone {
                     device = .phone
-                    side = .both
                     try await audio.configurePhoneMicrophone()
-                case .headphones?:
+                    fifo = try audio.start(side: .both, onLevel: { _ in }, onRouteFailure: failed)
+                } else if devicePreference == .headphones && listener.captureSource == .headset {
                     device = .headphones
-                    side = listener.outputSide
+                    let side = listener.outputSide
                     _ = try await audio.configure(source: listener.captureSource, side: side, farField: !enrollment)
+                    fifo = try audio.start(side: side, onLevel: { _ in }, onRouteFailure: failed)
+                } else {
+                    let source: CaptureSource = devicePreference == nil ? .automatic : listener.captureSource
+                    fifo = try await audio.startListening(source: source, side: listener.outputSide, onDeviceChange: changed,
+                                                          onLevel: { _ in }, onFailure: failed)
+                    device = audio.snapshot.output.isHeadphones ? .headphones : .phone
                 }
                 try validate(token)
-                let fifo = try audio.start(side: side, onDeviceChange: { [weak self] in
-                    guard let self, self.epoch == token else { return }
-                    if self.phase == .capturing { self.drain { [weak self] in self?.launch() } }
-                    else { self.fail("设备已变化，请重新开始采样。", token: token) }
-                }, onLevel: { _ in }, onRouteFailure: { [weak self] reason in
-                    self?.fail(reason, token: token)
-                })
                 if newConversation {
                     for edit in assignments.values { edit.task.cancel() }
                     assignments.removeAll(); pendingSpeakers.removeAll()
                     history = DialogueTranscript(existing: []); minutes = MeetingMinutes(); entries = []
                 }
                 phase = enrollment ? .enrolling : .capturing
-                message = notice ?? (enrollment ? "声纹模型已就绪，请一个人自然说约五秒，然后停顿。" : "模型已就绪 · 正在连续听译")
+                if enrollment { message = "声纹模型已就绪，请一个人自然说约五秒，然后停顿。" }
+                else if let notice { message = notice }
+                else if device == .headphones { message = "正在连续听译 · 对方译音送到耳机" }
+                else if devicePreference == .headphones { message = "正在连续听译 · 等待耳机输出" }
+                else { message = "正在连续听译 · 点喇叭可外放" }
+                if changedDuringStart { changed(); try validate(token) }
                 try await analyzer.consume(fifo, enrollment: enrollment, fast: automaticLanguage && listener.lowLatencyEnabled, receive: { [weak self] line in
                     guard let self else { throw CancellationError() }
                     try await self.receive(line, token: token)
@@ -192,11 +211,20 @@ final class DialogueCoordinator: ObservableObject {
                     self.enrolled = true
                 })
                 try validate(token)
-                audio.stop()
+                audio.stop(keepingSessionActive: switchingDevice)
                 task = nil
                 if let next = afterDrain { afterDrain = nil; next() }
                 else { reset(enrollment ? "我的声纹已保存在本机。" : "本次连续对话已结束。") }
-            } catch { fail(error.localizedDescription, token: token) }
+            } catch {
+                guard epoch == token, !Task.isCancelled else { return }
+                if phase == .capturing && audio.needsDeviceSwitch {
+                    // The reader already exited. There is no consumer left to drain.
+                    earRun = UUID()
+                    earWorker?.cancel(); earWorker = nil; activeEarID = nil; earQueue.removeAll()
+                    audio.stop(keepingSessionActive: true)
+                    launch()
+                } else { fail(error.localizedDescription, token: token) }
+            }
         }
     }
 
@@ -296,8 +324,8 @@ final class DialogueCoordinator: ObservableObject {
                 if epoch == token && earRun == run { activeEarID = nil; earWorker = nil }
             } catch {
                 guard !Task.isCancelled, earRun == run, epoch == token else { return }
-                if devicePreference == nil, phase == .capturing, audio.needsDeviceSwitch {
-                    drain { [weak self] in self?.launch() }
+                if phase == .capturing, audio.needsDeviceSwitch {
+                    drain(switchingDevice: true) { [weak self] in self?.launch() }
                 } else { fail(error.localizedDescription, token: token) }
             }
         }
@@ -322,13 +350,14 @@ final class DialogueCoordinator: ObservableObject {
         else { reset("已停止。") }
     }
 
-    private func drain(then next: (() -> Void)?) {
+    private func drain(switchingDevice: Bool = false, then next: (() -> Void)?) {
+        self.switchingDevice = switchingDevice
         afterDrain = next
         phase = .finishing
-        message = "正在处理最后一段发言…"
+        message = switchingDevice ? "正在切换音频设备…" : "正在处理最后一段发言…"
         earRun = UUID(); activeEarID = nil
         earWorker?.cancel(); earWorker = nil; earQueue.removeAll()
-        audio.finishTurnCapture()
+        audio.finishTurnCapture(keepingSessionActive: switchingDevice)
     }
 
     private func quietForAction(_ action: @escaping () -> Void) {
@@ -340,7 +369,7 @@ final class DialogueCoordinator: ObservableObject {
 
     func play(_ entry: DialogueEntry) {
         guard canAct, pendingSpeakers[entry.id] == nil, let row = entries.first(where: { $0.id == entry.id }),
-              let destination = row.playback(in: device) else { return }
+              let destination = row.playback(in: playbackDevice) else { return }
         switch destination {
         case .phoneSpeaker(let target):
             quietForAction { [weak self] in
@@ -352,7 +381,11 @@ final class DialogueCoordinator: ObservableObject {
     }
 
     private func hearPrivately(_ text: String, id: UUID, language: AppLanguage) {
-        guard device == .headphones else { return }
+        guard playbackDevice == .headphones else { return }
+        if phase == .capturing && device != .headphones {
+            message = "正在等待耳机输出，字幕会继续更新。"
+            return
+        }
         let token = epoch
         if phase == .capturing {
             enqueueEarpiece(text, id: id, language: language, token: token)
@@ -552,6 +585,7 @@ final class DialogueCoordinator: ObservableObject {
     }
     private func fail(_ reason: String, token: UUID) { if epoch == token { reset(reason) } }
     private func reset(_ note: String) {
+        switchingDevice = false
         epoch = UUID()
         afterDrain = nil
         task?.cancel(); task = nil

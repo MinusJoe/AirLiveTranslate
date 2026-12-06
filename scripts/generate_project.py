@@ -47,14 +47,17 @@ def generate(bundle_id: str, team: str, build_number: str):
     test_files = sorted((ROOT / "Tests").rglob("*.swift"))
     if not source_files or not test_files:
         raise ValueError("Sources and Tests must both contain Swift files")
-    groups = {"Sources": [], "Tests": [], "Resources": []}
-    source_builds, test_builds, resource_builds = [], [], []
-    for folder, files, builds in (("Sources", source_files, source_builds), ("Tests", test_files, test_builds)):
+    groups = {"Sources": [], "Tests": [], "Widgets": [], "Resources": []}
+    source_builds, test_builds, widget_builds, resource_builds = [], [], [], []
+    for folder, files, builds in (("Sources", source_files, source_builds), ("Tests", test_files, test_builds),
+                                 ("Widgets", sorted((ROOT / "Widgets").glob("*.swift")), widget_builds)):
         for path in files:
             relative = path.relative_to(ROOT).as_posix()
             ref = add(relative, "PBXFileReference", lastKnownFileType="sourcecode.swift", path=relative, sourceTree="SOURCE_ROOT")
             groups[folder].append(ref)
             builds.append(add("build:" + relative, "PBXBuildFile", fileRef=ref))
+            if relative.startswith("Sources/ControlShared/"):
+                widget_builds.append(add("widget:" + relative, "PBXBuildFile", fileRef=ref))
     for relative, kind in (("Resources/PrivacyInfo.xcprivacy", "text.xml"), ("Resources/Assets.xcassets", "folder.assetcatalog"),
                            ("Resources/WhisperKit-LICENSE.md", "text")):
         if not (ROOT / relative).exists():
@@ -64,12 +67,17 @@ def generate(bundle_id: str, team: str, build_number: str):
         resource_builds.append(add("build:" + relative, "PBXBuildFile", fileRef=ref))
     info_ref = add("Info.plist", "PBXFileReference", lastKnownFileType="text.plist.xml", path="Resources/Info.plist", sourceTree="SOURCE_ROOT")
     groups["Resources"].append(info_ref)
+    groups["Widgets"].append(add("widget-info", "PBXFileReference", lastKnownFileType="text.plist.xml",
+                                 path="Widgets/Info.plist", sourceTree="SOURCE_ROOT"))
     app_product = add("app-product", "PBXFileReference", explicitFileType="wrapper.application", includeInIndex=0, path=APP + ".app", sourceTree="BUILT_PRODUCTS_DIR")
     test_product = add("test-product", "PBXFileReference", explicitFileType="wrapper.cfbundle", includeInIndex=0, path=APP + "Tests.xctest", sourceTree="BUILT_PRODUCTS_DIR")
-    product_group = add("products", "PBXGroup", children=[app_product, test_product], name="Products", sourceTree="<group>")
+    widget_product = add("widget-product", "PBXFileReference", explicitFileType="wrapper.app-extension", includeInIndex=0,
+                         path="AirLiveControls.appex", sourceTree="BUILT_PRODUCTS_DIR")
+    product_group = add("products", "PBXGroup", children=[app_product, test_product, widget_product], name="Products", sourceTree="<group>")
     group_ids = [add("group:" + key, "PBXGroup", children=refs, name=key, sourceTree="<group>") for key, refs in groups.items()]
     main_group = add("main", "PBXGroup", children=group_ids + [product_group], sourceTree="<group>")
     project_id, app_id, test_id = map(identifier, ("project", "app", "test"))
+    widget_id = identifier("widget")
 
     def phase(name, isa, files):
         return add(name, isa, buildActionMask=2147483647, files=files, runOnlyForDeploymentPostprocessing=0)
@@ -83,6 +91,14 @@ def generate(bundle_id: str, team: str, build_number: str):
     whisper_product = add("whisper-product", "XCSwiftPackageProductDependency", package=whisper_package, productName="WhisperKit")
     whisper_link = add("whisper-framework", "PBXBuildFile", productRef=whisper_product)
     app_phases = [phase("app-sources", "PBXSourcesBuildPhase", source_builds), phase("app-frameworks", "PBXFrameworksBuildPhase", [audio_link, whisper_link]), phase("app-resources", "PBXResourcesBuildPhase", resource_builds)]
+    embedded = add("embed-widget", "PBXBuildFile", fileRef=widget_product, settings={"ATTRIBUTES": ["RemoveHeadersOnCopy"]})
+    app_phases.append(add("embed-extensions", "PBXCopyFilesBuildPhase", name="Embed App Extensions", dstPath="",
+                          dstSubfolderSpec=13, files=[embedded], buildActionMask=2147483647, runOnlyForDeploymentPostprocessing=0))
+    widget_phases = [phase("widget-sources", "PBXSourcesBuildPhase", widget_builds),
+                     phase("widget-frameworks", "PBXFrameworksBuildPhase", [])]
+    widget_proxy = add("widget-proxy", "PBXContainerItemProxy", containerPortal=project_id, proxyType=1,
+                       remoteGlobalIDString=widget_id, remoteInfo="AirLiveControls")
+    widget_dependency = add("widget-dependency", "PBXTargetDependency", target=widget_id, targetProxy=widget_proxy)
     test_phases = [phase("test-sources", "PBXSourcesBuildPhase", test_builds), phase("test-frameworks", "PBXFrameworksBuildPhase", [])]
     proxy = add("proxy", "PBXContainerItemProxy", containerPortal=project_id, proxyType=1, remoteGlobalIDString=app_id, remoteInfo=APP)
     dependency = add("test-dependency", "PBXTargetDependency", target=app_id, targetProxy=proxy)
@@ -97,14 +113,20 @@ def generate(bundle_id: str, team: str, build_number: str):
                     # Match SwiftPM's architecture for the selected simulator.
                     settings["ONLY_ACTIVE_ARCH[sdk=iphonesimulator*]"] = "YES"
             else:
-                settings = {"PRODUCT_NAME": "$(TARGET_NAME)", "CODE_SIGN_STYLE": "Automatic", "TARGETED_DEVICE_FAMILY": "1", "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator", "SUPPORTS_MACCATALYST": "NO", "SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD": "NO", "CURRENT_PROJECT_VERSION": build_number, "MARKETING_VERSION": "0.1.15", "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"]}
+                settings = {"PRODUCT_NAME": "$(TARGET_NAME)", "CODE_SIGN_STYLE": "Automatic", "TARGETED_DEVICE_FAMILY": "1", "SUPPORTED_PLATFORMS": "iphoneos iphonesimulator", "SUPPORTS_MACCATALYST": "NO", "SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD": "NO", "CURRENT_PROJECT_VERSION": build_number, "MARKETING_VERSION": "0.1.16", "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"]}
                 if team:
                     settings["DEVELOPMENT_TEAM"] = team
-                settings["OTHER_LDFLAGS[sdk=iphoneos*]"] = ["$(inherited)", "-weak_framework", "ScreenCaptureKit"]
+                if kind != "widget":
+                    settings["OTHER_LDFLAGS[sdk=iphoneos*]"] = ["$(inherited)", "-weak_framework", "ScreenCaptureKit"]
                 if kind == "app":
                     settings.update({"PRODUCT_BUNDLE_IDENTIFIER": bundle_id, "PRODUCT_MODULE_NAME": APP, "INFOPLIST_FILE": "Resources/Info.plist", "GENERATE_INFOPLIST_FILE": "NO", "INFOPLIST_KEY_UILaunchScreen_Generation": "YES"})
                     if (ROOT / "Resources/Assets.xcassets/AppIcon.appiconset").exists():
                         settings["ASSETCATALOG_COMPILER_APPICON_NAME"] = "AppIcon"
+                elif kind == "widget":
+                    settings.update({"PRODUCT_BUNDLE_IDENTIFIER": bundle_id + ".control", "INFOPLIST_FILE": "Widgets/Info.plist",
+                                     "GENERATE_INFOPLIST_FILE": "NO", "APPLICATION_EXTENSION_API_ONLY": "YES", "SKIP_INSTALL": "YES",
+                                     "SWIFT_ACTIVE_COMPILATION_CONDITIONS": "$(inherited) AIRLIVE_CONTROL_EXTENSION",
+                                     "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks", "@executable_path/../../Frameworks"]})
                 else:
                     settings.update({"PRODUCT_BUNDLE_IDENTIFIER": bundle_id + ".tests", "GENERATE_INFOPLIST_FILE": "YES", "TEST_HOST": f"$(BUILT_PRODUCTS_DIR)/{APP}.app/{APP}", "BUNDLE_LOADER": "$(TEST_HOST)"})
             refs.append(add(f"{kind}-{name}", "XCBuildConfiguration", buildSettings=settings, name=name))
@@ -113,9 +135,12 @@ def generate(bundle_id: str, team: str, build_number: str):
     project_configs = configurations("project")
     app_configs = configurations("app")
     test_configs = configurations("test")
-    add("app", "PBXNativeTarget", buildConfigurationList=app_configs, buildPhases=app_phases, buildRules=[], dependencies=[], packageProductDependencies=[audio_product, whisper_product], name=APP, productName=APP, productReference=app_product, productType="com.apple.product-type.application")
+    add("widget", "PBXNativeTarget", buildConfigurationList=configurations("widget"), buildPhases=widget_phases,
+        buildRules=[], dependencies=[], name="AirLiveControls", productName="AirLiveControls", productReference=widget_product,
+        productType="com.apple.product-type.app-extension")
+    add("app", "PBXNativeTarget", buildConfigurationList=app_configs, buildPhases=app_phases, buildRules=[], dependencies=[widget_dependency], packageProductDependencies=[audio_product, whisper_product], name=APP, productName=APP, productReference=app_product, productType="com.apple.product-type.application")
     add("test", "PBXNativeTarget", buildConfigurationList=test_configs, buildPhases=test_phases, buildRules=[], dependencies=[dependency], name=APP + "Tests", productName=APP + "Tests", productReference=test_product, productType="com.apple.product-type.bundle.unit-test")
-    add("project", "PBXProject", attributes={"BuildIndependentTargetsInParallel": "YES", "LastUpgradeCheck": "2620", "TargetAttributes": {app_id: {"CreatedOnToolsVersion": "26.2"}, test_id: {"CreatedOnToolsVersion": "26.2", "TestTargetID": app_id}}}, buildConfigurationList=project_configs, compatibilityVersion="Xcode 14.0", developmentRegion="zh-Hans", hasScannedForEncodings=0, knownRegions=["zh-Hans", "en", "Base"], mainGroup=main_group, productRefGroup=product_group, projectDirPath="", projectRoot="", targets=[app_id, test_id])
+    add("project", "PBXProject", attributes={"BuildIndependentTargetsInParallel": "YES", "LastUpgradeCheck": "2620", "TargetAttributes": {app_id: {"CreatedOnToolsVersion": "26.2"}, test_id: {"CreatedOnToolsVersion": "26.2", "TestTargetID": app_id}, widget_id: {"CreatedOnToolsVersion": "26.2"}}}, buildConfigurationList=project_configs, compatibilityVersion="Xcode 14.0", developmentRegion="zh-Hans", hasScannedForEncodings=0, knownRegions=["zh-Hans", "en", "Base"], mainGroup=main_group, productRefGroup=product_group, projectDirPath="", projectRoot="", targets=[app_id, test_id, widget_id])
     content = {"archiveVersion": 1, "classes": {}, "objectVersion": 56, "objects": objects, "rootObject": project_id}
     objects[project_id]["packageReferences"] = [audio_package, whisper_package]
     PROJECT.mkdir(parents=True, exist_ok=True)

@@ -25,9 +25,10 @@ def main():
     actual_sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / 'Sources').rglob('*.swift')}
     actual_tests = {p.relative_to(ROOT).as_posix() for p in (ROOT / 'Tests').rglob('*.swift')}
     check(actual_sources and actual_tests, 'app sources and regression tests exist')
-    check(actual_sources | actual_tests <= set(paths), 'all Swift files are in the Xcode project')
+    widget_sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / 'Widgets').glob('*.swift')}
+    check(widget_sources and actual_sources | actual_tests | widget_sources <= set(paths), 'all Swift files are in the Xcode project')
     for path in paths:
-        if path.endswith(('.app', '.xctest')):
+        if path.endswith(('.app', '.xctest', '.appex')):
             continue
         check((ROOT / path).exists(), f'file reference exists: {path}')
     scheme = ET.parse(ROOT / 'AirPodsTranslator.xcodeproj/xcshareddata/xcschemes/AirPodsTranslator.xcscheme')
@@ -37,6 +38,12 @@ def main():
     with (ROOT / 'Resources/Info.plist').open('rb') as stream:
         info = plistlib.load(stream)
     check({'audio', 'screen-capture'} <= set(info.get('UIBackgroundModes', [])), 'background playback and display sharing declared')
+    check(info.get('NSSupportsLiveActivities') is True, 'Live Activities enabled')
+    with (ROOT / 'Widgets/Info.plist').open('rb') as stream:
+        extension = plistlib.load(stream)
+    check(extension['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension', 'WidgetKit extension declared')
+    check('"dstSubfolderSpec" = 13;' in text and '"productType" = "com.apple.product-type.app-extension";' in text,
+          'control extension embedded in PlugIns')
     for key in ('NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'):
         check(bool(info.get(key)), key)
     check('NSAllowsArbitraryLoads' not in str(info), 'no arbitrary networking exception')

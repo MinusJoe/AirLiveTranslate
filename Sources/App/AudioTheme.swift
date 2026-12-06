@@ -174,15 +174,30 @@ struct AudioPageTitle: View {
 }
 
 extension View {
-    func trackTranscriptScroll(following: Binding<Bool>) -> some View {
-        onScrollPhaseChange { _, phase, context in
+    func trackTranscriptScroll(following: Binding<Bool>, hasContent: Bool, proxy: ScrollViewProxy, bottom: String) -> some View {
+        onScrollPhaseChange { previous, phase, context in
             switch phase {
-            case .tracking, .interacting, .decelerating:
+            case .interacting, .decelerating:
                 following.wrappedValue = false
             case .idle:
+                // A tap to inspect a paragraph or a completed programmatic scroll
+                // must not turn following back on while the user reads that paragraph.
+                guard previous == .interacting || previous == .decelerating else { return }
                 let geometry = context.geometry
                 following.wrappedValue = geometry.contentSize.height - geometry.visibleRect.maxY <= 44
             default: break
+            }
+        }
+        .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
+            if hasContent && !following.wrappedValue {
+                Button {
+                    following.wrappedValue = true
+                    proxy.scrollTo(bottom, anchor: .bottom)
+                } label: {
+                    Label("回到最新", systemImage: AirLiveSymbol.follow.rawValue)
+                        .font(.caption.weight(.medium)).padding(.horizontal, 12).frame(minHeight: 44)
+                }
+                .buttonStyle(.plain).glassSurface(in: Capsule(), role: .tool).padding(.trailing, 20)
             }
         }
     }

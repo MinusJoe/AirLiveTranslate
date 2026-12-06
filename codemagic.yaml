@@ -38,7 +38,7 @@ workflows:
     environment:
       xcode: "27.1"
       # Replace BOTH bundle IDs below with your own registered explicit App ID.
-      # Upload matching distribution certificate/profile in Codemagic first.
+      # Provide matching profiles for the app and its .control extension.
       ios_signing:
         distribution_type: ad_hoc
         bundle_identifier: com.example.airpodstranslator

@@ -34,6 +34,7 @@ struct MeetingMinutesView: View {
     @State private var request: UUID?
     @State private var progress = ""
     @State private var notice = ""
+    @AppStorage(TranscriptLayout.preferenceKey) private var readingLayout: TranscriptLayout = .article
     @State private var exporting = false
     @State private var document = MinutesTextFile("")
     @State private var askSend = false
@@ -105,27 +106,26 @@ struct MeetingMinutesView: View {
                     }.surfaceRow()
                     Section {
                         if minutes.omitted > 0 { Text("达到记录上限，另有 \(minutes.omitted) 段未收录。").foregroundStyle(AudioTheme.accent) }
-                        ForEach(minutes.lines.indices, id: \.self) { index in
-                            let line = minutes.lines[index]
-                            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                                Text("[\(index + 1)]").font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
-                                VStack(alignment: .leading, spacing: 6) {
-                                    AdaptiveRow {
-                                        if let participant = line.participant { Text(participant) }
-                                        Text(line.time, format: .dateTime.hour().minute().second())
-                                    }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-                                    Text(line.translated.isEmpty ? line.original : line.translated)
-                                        .captionLine()
-                                    if !line.translated.isEmpty {
-                                        Divider().accessibilityHidden(true)
-                                        Text(line.original).captionLine().foregroundStyle(AudioTheme.secondary)
-                                    }
+                        if readingLayout == .article {
+                            ForEach(ReadingParagraph.group(minutes.lines, line: ReadingLine.init(record:))) { paragraph in
+                                TranscriptParagraphView(paragraph: paragraph) { line in
+                                    if let index = minutes.index(of: line.id) { record(line, index: index) }
                                 }
-                            }.textSelection(.enabled).captionCard()
-                                .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
                                 .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                            }
+                        } else {
+                            ForEach(minutes.lines.indices, id: \.self) { index in
+                                record(minutes.lines[index], index: index).captionCard()
+                                    .listRowInsets(EdgeInsets(top: 5, leading: 0, bottom: 5, trailing: 0))
+                                    .listRowSeparator(.hidden).listRowBackground(Color.clear)
+                            }
                         }
-                    } header: { AudioSectionTitle("定稿记录 · \(minutes.lines.count) 段") }
+                    } header: {
+                        AdaptiveRow {
+                            AudioSectionTitle("定稿记录 · \(minutes.lines.count) 段")
+                            TranscriptLayoutTags(layout: $readingLayout)
+                        }
+                    }
                     .surfaceRow()
                 }
             }
@@ -168,5 +168,23 @@ struct MeetingMinutesView: View {
             }
             if request == token { request = nil }
         }
+    }
+
+    private func record(_ line: MeetingLine, index: Int) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Text("[\(index + 1)]").font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
+            VStack(alignment: .leading, spacing: 6) {
+                AdaptiveRow {
+                    if let participant = line.participant { Text(participant) }
+                    Text(line.time, format: .dateTime.hour().minute().second())
+                }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                Text(line.translated.isEmpty ? line.original : line.translated)
+                    .captionLine()
+                if !line.translated.isEmpty {
+                    Divider().accessibilityHidden(true)
+                    Text(line.original).captionLine().foregroundStyle(AudioTheme.secondary)
+                }
+            }
+        }.textSelection(.enabled)
     }
 }

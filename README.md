@@ -1,5 +1,11 @@
 # AirLive
 
+### 控制中心实时听译
+
+首次在 App 中允许麦克风并准备所选语种的资源，然后在 iPhone 控制中心长按空白处，选「添加控制」，搜索 AirLive，添加「实时听译」。点控件开始周围讲话听译，再点暂停。首次本机启动会提示告知参与者；选择自定义翻译服务时，每次启动都会确认接收文字的服务地址和模型。听译期间可以留在当前 App，锁屏或灵动岛的实时活动显示状态并提供暂停。跨 App 播放声音仍需在 AirLive 内确认系统共享。
+
+自行签名时需要保留 `PlugIns/AirLiveControls.appex`。扩展标识为主 App 的 Bundle ID 加 `.control`，请用同一团队的匹配描述文件先签扩展，再签主 App。
+
 项目仓库：[MinusJoe/AirLiveTranslate](https://github.com/MinusJoe/AirLiveTranslate)。Xcode 工程及 target 名保持 `AirPodsTranslator`。
 
 原生 iPhone 实验版。本机识别语音并区分发言者，自动模式使用 Whisper Base 的 99 个语种标签，固定识别及本机翻译的可用语种由设备提供。文字翻译与会议总结可按场景选择本机或自定义服务。

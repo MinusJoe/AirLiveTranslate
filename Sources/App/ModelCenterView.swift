@@ -17,6 +17,7 @@ struct ModelCenterView: View {
     @State private var minutes: MeetingMinutes?
     @State private var summary: MeetingSummaryResult?
     @State private var servicesTab = false
+    @State private var search = ""
     @State private var target: AppLanguage
     @State private var supported: [AppLanguage] = []
     @State private var variants: [SpeechVariant] = []
@@ -39,8 +40,20 @@ struct ModelCenterView: View {
                 GlassChoice(id: false, title: "本机资源", symbol: .languages),
                 GlassChoice(id: true, title: "模型服务", symbol: .models)
             ]).padding(.horizontal, 20).padding(.vertical, 5)
-            List {
-                if servicesTab { serviceSections } else { localSections }
+            Group {
+                if servicesTab {
+                    List { serviceSections }
+                } else {
+                    let query = LanguageSearch(search)
+                    List {
+                        if query.isEmpty { localSections }
+                        else {
+                            if revision == 0 { ProgressView("检查可用语种") }
+                            ResourceMatches(library: library, query: query, revision: revision,
+                                            target: target, sources: supported, variants: variants, includeAutomatic: true)
+                        }
+                    }.languageSearchField($search, prompt: Text("搜索语种或地区"))
+                }
             }
             .listStyle(.insetGrouped).scrollContentBackground(.hidden).listSectionSpacing(12)
             .refreshable { await refresh() }
@@ -60,6 +73,7 @@ struct ModelCenterView: View {
             }
         }
         .task(id: scene) { if scene == .active { await refresh() } }
+        .onChange(of: servicesTab) { _, services in if services { search = "" } }
     }
 
     private func refresh() async {
@@ -87,7 +101,7 @@ struct ModelCenterView: View {
                 else { Text("设备未提供离线翻译语种").foregroundStyle(AudioTheme.secondary) }
             }
             NavigationLink("全部语言") {
-                LocalResourceList(library: library, directory: .translations(target: target, sources: supported))
+                LocalResourceList(library: library, target: target, sources: supported)
             }
         } header: { AudioSectionTitle("离线翻译") }.surfaceRow()
 
@@ -96,7 +110,7 @@ struct ModelCenterView: View {
             ModelAssetRow(library: library, kind: .multilingual, name: "SenseVoice Small", revision: revision)
             ModelAssetRow(library: library, kind: .speakers, name: "说话人识别", revision: revision)
             NavigationLink("按语种识别") {
-                LocalResourceList(library: library, directory: .speech(variants))
+                LocalResourceList(library: library, variants: variants)
             }
         } header: { AudioSectionTitle("本机识别") }.surfaceRow()
         Section { NavigationLink("系统模型与声音") { SystemModelStatus() } }.surfaceRow()
@@ -205,55 +219,85 @@ struct ModelCenterView: View {
 
 }
 
-private enum ResourceDirectory {
-    case translations(target: AppLanguage, sources: [AppLanguage])
-    case speech([SpeechVariant])
-}
-
 private struct LocalResourceList: View {
     @ObservedObject var library: ModelLibrary
-    let directory: ResourceDirectory
+    var target: AppLanguage?
+    var sources: [AppLanguage] = []
+    var variants: [SpeechVariant] = []
     @Environment(\.scenePhase) private var scene
     @State private var search = ""
     @State private var revision = 0
 
     var body: some View {
         List {
-            switch directory {
-            case .translations(let target, let sources):
-                Section {
-                    ForEach(sources.filter { $0 != target && $0.matchesSearch(search) }) { source in
-                        ModelAssetRow(library: library, kind: .translation(source, target), name: source.localizedName, revision: revision)
-                    }
-                } header: { AudioSectionTitle("译成 " + target.localizedName) }.surfaceRow()
-            case .speech(let variants):
-                Section {
-                    ForEach(variants.filter { $0.language.matchesSearch(search) || $0.name.localizedCaseInsensitiveContains(search) || $0.rawValue.localizedCaseInsensitiveContains(search) }) { variant in
-                        ModelAssetRow(library: library, kind: .speech(variant), name: variant.name, revision: revision)
-                    }
-                } header: { AudioSectionTitle("Apple 语音识别") }.surfaceRow()
-            }
+            ResourceMatches(library: library, query: LanguageSearch(search), revision: revision,
+                            target: target, sources: sources, variants: variants)
         }
         .audioList().navigationTitle("语言资源").navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $search, prompt: "搜索语言")
+        .languageSearchField($search, prompt: target == nil ? Text("搜索语种或地区") : Text("搜索语种"))
         .refreshable { revision += 1 }
         .onChange(of: scene) { _, value in if value == .active { revision += 1 } }
     }
 }
 
+private struct ResourceMatches: View {
+    @ObservedObject var library: ModelLibrary
+    let query: LanguageSearch
+    let revision: Int
+    let target: AppLanguage?
+    let sources: [AppLanguage]
+    let variants: [SpeechVariant]
+    var includeAutomatic = false
+
+    var body: some View {
+        let languages = query.languages(in: sources.filter { $0 != target })
+        let regions = query.regions(in: variants)
+        let automatic = includeAutomatic && !query.isEmpty ? query.languages(in: AppLanguage.allCases) : []
+        if let target, !languages.isEmpty {
+            Section {
+                ForEach(languages) { source in
+                    ModelAssetRow(library: library, kind: .translation(source, target), name: source.localizedName, revision: revision)
+                }
+            } header: { AudioSectionTitle("译成 " + target.localizedName) }.surfaceRow()
+        }
+        if !regions.isEmpty {
+            Section {
+                ForEach(regions) { variant in
+                    ModelAssetRow(library: library, kind: .speech(variant), name: variant.name, revision: revision)
+                }
+            } header: { AudioSectionTitle("Apple 语音识别") }.surfaceRow()
+        }
+        if let first = automatic.first {
+            let label = automatic.count == 1 ? first.localizedName : "\(first.localizedName)等 \(automatic.count) 种"
+            Section {
+                ModelAssetRow(library: library, kind: .worldSpeech, name: "Whisper Base", revision: revision)
+            } header: { AudioSectionTitle("自动识别 · " + label) }.surfaceRow()
+        }
+        if !query.isEmpty && languages.isEmpty && regions.isEmpty && automatic.isEmpty && !(includeAutomatic && revision == 0) {
+            NoLanguageMatches()
+        }
+    }
+}
+
 private struct SystemModelStatus: View {
     @State private var voices: [AppLanguage] = []
+    @State private var search = ""
     @Environment(\.scenePhase) private var scene
     @State private var intelligence = ""
     var body: some View {
+        let query = LanguageSearch(search)
+        let matches = query.languages(in: voices)
         List {
-            Section { LabeledContent("Apple 智能", value: intelligence) }.surfaceRow()
-            Section {
-                ForEach(voices) { lang in
-                    LabeledContent(lang.localizedName, value: AVSpeechSynthesisVoice(language: lang.speechLocale)?.name ?? lang.nativeName)
-                }
-            } header: { AudioSectionTitle("系统朗读") }.surfaceRow()
+            if query.isEmpty { Section { LabeledContent("Apple 智能", value: intelligence) }.surfaceRow() }
+            if !matches.isEmpty {
+                Section {
+                    ForEach(matches) { lang in
+                        LabeledContent(lang.localizedName, value: AVSpeechSynthesisVoice(language: lang.speechLocale)?.name ?? lang.nativeName)
+                    }
+                } header: { AudioSectionTitle("系统朗读") }.surfaceRow()
+            } else if !query.isEmpty { NoLanguageMatches() }
         }.audioList().navigationTitle("系统模型与声音").navigationBarTitleDisplayMode(.inline)
+        .languageSearchField($search)
         .task(id: scene) {
             guard scene == .active else { return }
             intelligence = MeetingSummary.unavailableReason ?? "可用"

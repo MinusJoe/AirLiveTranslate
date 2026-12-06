@@ -2,6 +2,21 @@ import SwiftUI
 import Speech
 import Translation
 
+extension View {
+    func languageSearchField(_ search: Binding<String>, prompt: Text = Text("搜索语种")) -> some View {
+        searchable(text: search, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+    }
+}
+
+struct NoLanguageMatches: View {
+    var body: some View {
+        Label("没有找到匹配的语种或地区", systemImage: "magnifyingglass")
+            .foregroundStyle(AudioTheme.secondary).surfaceRow()
+    }
+}
+
 struct LanguageChooser: View {
     let title: String
     let languages: [AppLanguage]
@@ -21,12 +36,16 @@ struct LanguageChooser: View {
     }
 
     var body: some View {
+        let query = LanguageSearch(search)
+        let matches = query.languages(in: languages)
+        let showAutomatic = allowsAutomatic && query.matchesAutomatic
         List {
-            if allowsAutomatic && (search.isEmpty || "自动识别".contains(search)) { option(nil) }
-            ForEach(languages.filter { $0.matchesSearch(search) }) { option($0) }
+            if showAutomatic { option(nil) }
+            ForEach(matches) { option($0) }
+            if !query.isEmpty && matches.isEmpty && !showAutomatic { NoLanguageMatches() }
         }
         .audioList().navigationTitle(title).navigationBarTitleDisplayMode(.inline)
-        .searchable(text: $search, prompt: "搜索语言")
+        .languageSearchField($search)
     }
 
     private func option(_ language: AppLanguage?) -> some View {
@@ -41,6 +60,36 @@ struct LanguageChooser: View {
             }.frame(minHeight: 44).contentShape(Rectangle())
         }.buttonStyle(.plain).surfaceRow()
             .accessibilityAddTraits(language == selected ? .isSelected : [])
+    }
+}
+
+struct SpeechRegionChooser: View {
+    @ObservedObject var model: TranslationViewModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    var body: some View {
+        let query = LanguageSearch(search)
+        let matches = query.regions(in: model.availableVariants)
+        List {
+            ForEach(matches) { variant in
+                Button {
+                    model.sourceVariant = variant
+                    dismiss()
+                } label: {
+                    HStack {
+                        Text(variant.name)
+                        Spacer()
+                        if model.sourceVariant == variant { Image(airLive: .confirm).foregroundStyle(AudioTheme.accent) }
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).surfaceRow()
+                    .disabled(!model.canConfigure)
+                    .accessibilityAddTraits(model.sourceVariant == variant ? .isSelected : [])
+            }
+            if !query.isEmpty && matches.isEmpty { NoLanguageMatches() }
+        }
+        .audioList().navigationTitle("识别地区").navigationBarTitleDisplayMode(.inline)
+        .languageSearchField($search, prompt: Text("搜索语种或地区"))
     }
 }
 

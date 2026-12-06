@@ -3,7 +3,7 @@ import Translation
 
 struct ContentView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
-    @StateObject private var model = TranslationViewModel()
+    @StateObject private var model = TranslationViewModel.shared
     @State private var showModels = false
     @State private var showSettings = false
     @AppStorage("captions.showOriginal") private var showOriginal = true
@@ -19,6 +19,7 @@ struct ContentView: View {
     @State private var showConversation = false
     @State private var startAfterPreparation = false
     @State private var followsTranscript = true
+    @AppStorage(TranscriptLayout.preferenceKey) private var readingLayout: TranscriptLayout = .article
 
     var body: some View {
         NavigationStack {
@@ -149,32 +150,55 @@ struct ContentView: View {
                 GlassChoice(id: false, title: "实时听译", symbol: .captions),
                 GlassChoice(id: true, title: "面对面对话", symbol: .conversation)
             ])
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
-            layout {
+            TranscriptToolsRow(layout: $readingLayout) {
                 HStack(spacing: 6) {
                     Text(model.sourceLabel)
                     Image(airLive: .languageDirection).font(.caption).foregroundStyle(AudioTheme.secondary)
                     Text(model.target.name)
                 }.font(.subheadline.weight(.semibold))
-                if !typeSize.isAccessibilitySize { Spacer(minLength: 0) }
+            } tool: {
                 if model.liveInput == .appPlayback {
                     Label("App 音频", systemImage: AirLiveSymbol.appAudio.rawValue)
                         .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
                 } else {
                     Menu {
+                        if model.inputActive { Text(model.microphoneLabel) }
                         Picker("识别麦克风", selection: Binding(get: { model.captureSource }, set: model.selectMicrophone)) {
                             ForEach(CaptureSource.allCases) { Text($0.name).tag($0) }
                         }
                     } label: {
-                        Label(model.microphoneLabel, systemImage: model.snapshot.microphone == .headset ? AirLiveSymbol.headphones.rawValue : AirLiveSymbol.microphone.rawValue)
-                            .font(AudioTheme.meta).padding(.horizontal, 10).frame(minHeight: 44)
+                        microphoneRouteIcons
                     }
                     .disabled(!model.canSelectMicrophone)
-                    .accessibilityLabel("识别麦克风，\(model.microphoneLabel)")
+                    .accessibilityLabel("识别麦克风")
+                    .accessibilityValue(model.switchingLiveRoute ? "正在切换音频设备" : model.microphoneLabel)
+                    .accessibilityHint("选择收音方式")
                 }
             }.padding(.horizontal, 2)
         }
         .padding(.vertical, 5)
+    }
+
+    private var microphoneRouteIcons: some View {
+        let input = (model.inputActive ? model.snapshot.microphone : nil) ?? model.captureSource
+        let symbol: AirLiveSymbol
+        switch input {
+        case .phone: symbol = .phoneInput
+        case .headset: symbol = .earbudInput
+        case .automatic: symbol = .microphone
+        }
+        return HStack(spacing: 6) {
+            if model.switchingLiveRoute {
+                Image(airLive: .changingRoute)
+            } else {
+                Image(airLive: symbol)
+                if model.inputActive, model.snapshot.microphone != nil {
+                    Image(airLive: model.snapshot.output.isHeadphones ? .headphoneOutput : .captions)
+                }
+            }
+        }
+        .font(.caption.weight(.medium)).foregroundStyle(AudioTheme.accent)
+        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
 
     private var statusNotice: some View {
@@ -185,7 +209,7 @@ struct ContentView: View {
                 Text(model.message).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                 if model.state == .preparing || (model.state == .failed && !model.preparationResources.isEmpty) {
                     ModelPreparationStatus(library: model.modelLibrary, resources: model.preparationResources)
-                } else if model.resourcesReady && (model.state == .starting || model.state == .buffering) {
+                } else if model.resourcesReady && !model.switchingLiveRoute && (model.state == .starting || model.state == .buffering) {
                     if model.automaticSource {
                         ModelPreparationStatus(library: model.modelLibrary, resources: [.worldSpeech])
                     } else {
@@ -221,7 +245,7 @@ struct ContentView: View {
                 .padding(.horizontal, 22)
                 .padding(.vertical, 12)
             }
-            .trackTranscriptScroll(following: $followsTranscript)
+            .trackTranscriptScroll(following: $followsTranscript, hasContent: !model.captions.isEmpty, proxy: proxy, bottom: "transcript-bottom")
             .onChange(of: model.captions.last?.id) { _, id in
                 if id == nil { followsTranscript = true }
                 else if followsTranscript { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
@@ -234,17 +258,32 @@ struct ContentView: View {
 
     @ViewBuilder private var captionEntries: some View {
         AdaptiveRow {
-            Text("实时字幕").font(.title2.weight(.bold)).foregroundStyle(AudioTheme.text)
-            Text(model.listeningWithoutHeadphones ? "连接耳机可补听" : "轻点译文重播")
+            Text(readingLayout == .article ? "听译正文" : "实时字幕").font(.title2.weight(.bold)).foregroundStyle(AudioTheme.text)
+            if readingLayout == .cards {
+                Text(model.listeningWithoutHeadphones ? "连接耳机可补听" : "轻点译文重播")
+            } else if model.hasEarlierReading {
+                Button("完整记录") { meetingSheet = model.readableMinutes }
+            }
         }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-        ForEach(model.captions) { caption in
-            captionView(caption, latest: caption.id == model.captions.last?.id).id(caption.id)
+        if readingLayout == .article {
+            ForEach(model.readingParagraphs) { paragraph in
+                TranscriptParagraphView(paragraph: paragraph, onInspect: { followsTranscript = false }, accessory: missingPackControl) { caption in
+                    captionView(caption, latest: caption.id == model.captions.last?.id, discloseOriginal: true)
+                }
+            }
+        } else {
+            ForEach(model.captions) { caption in
+                captionView(caption, latest: caption.id == model.captions.last?.id)
+                    .captionCard(emphasized: caption.id == model.captions.last?.id).id(caption.id)
+            }
         }
         if !model.draft.isEmpty {
-            VStack(alignment: .leading, spacing: 6) {
+            let draft = VStack(alignment: .leading, spacing: 6) {
                 Text("识别中 · 文字可能修订").font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
                 if showOriginal { Text(model.draft).captionLine().foregroundStyle(AudioTheme.text) }
-            }.captionCard()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if readingLayout == .article { draft } else { draft.captionCard() }
         }
     }
 
@@ -268,10 +307,10 @@ struct ContentView: View {
                 ? "切到其他 App 播放讲话。有声却没有字幕时，播放器可能限制了捕获。"
                 : "戴上耳机开始听译，确认系统共享后切到播放器。"
         }
-        return model.inputActive ? "对方开口后，原文和译文会出现在同一张卡片里。" : "点开始听译。连接耳机可同时收听译文。"
+        return model.inputActive ? "对方开口后，字幕会出现在这里。" : "点开始听译。连接耳机可同时收听译文。"
     }
 
-    private func captionView(_ caption: Caption, latest: Bool) -> some View {
+    private func captionView(_ caption: Caption, latest: Bool, discloseOriginal: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if let detected = caption.detectedLanguage {
                 Text(detected.name).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
@@ -296,7 +335,7 @@ struct ContentView: View {
             } else {
                 translatedText(caption).textSelection(.enabled)
             }
-            if showOriginal && caption.status != .originalOnly {
+            if (showOriginal || discloseOriginal) && !caption.displaysOriginalAsPrimary {
                 Divider().accessibilityHidden(true)
                 HighlightedCaptionText(text: caption.original, enabled: highlightInformation)
                     .equatable().captionLine().foregroundStyle(AudioTheme.secondary).textSelection(.enabled)
@@ -309,19 +348,24 @@ struct ContentView: View {
             if caption.isProvisional {
                 Text("提前译出 · 可能修订").font(.caption).foregroundStyle(AudioTheme.accent)
             }
-            if let pair = caption.missingPack {
-                MissingPackTranslation(library: model.modelLibrary, pair: pair, original: caption.original) {
-                    model.completeLocalCaption(caption.id, pair: pair, text: $0)
-                }
+            if caption.missingPack != nil {
+                missingPackControl(caption)
             } else if let note = caption.note, !note.isEmpty {
                 Text(note).font(.caption).foregroundStyle(AudioTheme.accent)
             }
         }
-        .captionCard(emphasized: latest)
+    }
+
+    @ViewBuilder private func missingPackControl(_ caption: Caption) -> some View {
+        if let pair = caption.missingPack {
+            MissingPackTranslation(library: model.modelLibrary, pair: pair, original: caption.original) {
+                model.completeLocalCaption(caption.id, pair: pair, text: $0)
+            }
+        }
     }
 
     private func translatedText(_ caption: Caption) -> some View {
-        HighlightedCaptionText(text: caption.status == .originalOnly ? caption.original : (caption.translated.isEmpty ? "正在组织译文…" : caption.translated),
+        HighlightedCaptionText(text: caption.displaysOriginalAsPrimary ? caption.original : (caption.translated.isEmpty ? "正在组织译文…" : caption.translated),
                                enabled: highlightInformation && !caption.translated.isEmpty)
             .equatable()
             .captionLine()
@@ -350,6 +394,9 @@ struct ContentView: View {
                 }
             } else {
                 Text(model.dialogueOwnsAudio ? "面对面对话使用中" : model.isReplaying ? "重播译文 · 收音已暂停" : model.isRunning ? "正在听译" : model.state.rawValue)
+            }
+            if model.listeningWithoutHeadphones {
+                AudioRoutePicker().frame(width: 44, height: 44).accessibilityLabel("选择耳机输出")
             }
         }
         .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
@@ -402,6 +449,7 @@ struct ContentView: View {
     private var primaryTitle: String {
         if model.dialogueOwnsAudio { return "返回面对面对话" }
         if model.isReplaying { return "停止重播" }
+        if model.switchingLiveRoute { return "暂停听译" }
         if model.state == .buffering { return "暂停收音" }
         if model.isBusy { return "取消准备" }
         if model.isRunning { return "暂停听译" }

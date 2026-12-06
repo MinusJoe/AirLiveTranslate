@@ -62,8 +62,8 @@ private struct AdvancedListeningSettings: View {
                 } else if model.availableVariants.isEmpty {
                     LabeledContent("识别地区", value: "暂无可选地区")
                 } else {
-                    Picker("识别地区", selection: $model.sourceVariant) {
-                        ForEach(model.availableVariants) { Text($0.name).tag($0) }
+                    NavigationLink { SpeechRegionChooser(model: model) } label: {
+                        LabeledContent("识别地区", value: model.sourceVariant.name)
                     }.disabled(!model.canConfigure)
                 }
                 Toggle("快速响应", isOn: $model.lowLatencyEnabled).disabled(!model.canConfigure)
@@ -229,7 +229,7 @@ private struct CaptionSizeControl: View {
     }
 }
 
-private struct AudioRoutePicker: UIViewRepresentable {
+struct AudioRoutePicker: UIViewRepresentable {
     func makeUIView(context: Context) -> AVRoutePickerView {
         let view = AVRoutePickerView()
         view.tintColor = UIColor(AudioTheme.accent)

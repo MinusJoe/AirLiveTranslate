@@ -6,6 +6,10 @@ struct MeetingLine: Identifiable, Sendable {
     let original: String
     var translated = ""
     var participant: String?
+    var sourceLanguage: AppLanguage?
+    var targetLanguage: AppLanguage?
+    var separateReadingTurn = false
+    var replacedInReading = false
 }
 
 enum MeetingFactKind: String, CaseIterable {
@@ -58,14 +62,15 @@ struct MeetingMinutes: Identifiable, Sendable {
 
     init(limit: Int = 10_000) { self.limit = limit }
 
-    mutating func ingest(_ batch: CommitBatch, audioOrigin: Date) {
+    mutating func ingest(_ batch: CommitBatch, audioOrigin: Date, source: AppLanguage? = nil, target: AppLanguage? = nil) {
         for id in batch.revisedIDs { pending.removeValue(forKey: id) }
         for id in batch.confirmedIDs {
             if let line = pending.removeValue(forKey: id) { confirm(line) }
         }
         for item in batch.segments {
             let segment = item.segment
-            let line = MeetingLine(id: segment.id, time: audioOrigin.addingTimeInterval(segment.start), original: segment.text)
+            let line = MeetingLine(id: segment.id, time: audioOrigin.addingTimeInterval(segment.start), original: segment.text,
+                                   sourceLanguage: source ?? segment.sourceLanguage, targetLanguage: target)
             if item.isProvisional { pending[segment.id] = line }
             else { confirm(line) }
         }
@@ -84,15 +89,22 @@ struct MeetingMinutes: Identifiable, Sendable {
     }
 
     mutating func recordDialogue(_ row: DialogueEntry, at date: Date = Date()) {
-        var participant = row.participantLabel ?? (row.speaker == .me ? "我" : "对方")
-        if case .correction = row.kind { participant += " · 更正" }
-        if row.kind == .typed { participant += " · 填写" }
-        confirm(MeetingLine(id: row.id, time: date, original: row.original, translated: row.translated, participant: participant))
+        confirm(MeetingLine(id: row.id, time: date, original: row.original, translated: row.translated, participant: row.readingSpeaker,
+                            sourceLanguage: row.sourceLanguage, targetLanguage: row.translatedLanguage, separateReadingTurn: row.separateReadingTurn))
+        if case .correction(_, let oldID) = row.kind, positions[row.id] != nil, let old = positions[oldID] {
+            lines[old].replacedInReading = true
+        }
     }
+
+    func index(of id: UUID) -> Int? { positions[id] }
+    func time(of id: UUID) -> Date? { positions[id].map { lines[$0].time } }
 
     mutating func updateAttribution(_ row: DialogueEntry) {
         guard let index = positions[row.id] else { return }
-        lines[index].participant = row.participantLabel
+        lines[index].participant = row.readingSpeaker
+        lines[index].sourceLanguage = row.sourceLanguage
+        lines[index].targetLanguage = row.translatedLanguage
+        lines[index].separateReadingTurn = row.separateReadingTurn
         lines[index].translated = row.translated
         attributionRevision += 1
     }

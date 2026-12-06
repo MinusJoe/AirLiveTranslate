@@ -19,6 +19,7 @@ struct ConversationView: View {
     @State private var showingCounter = false
     @State private var followsGroup = true
     @State private var followsLive = true
+    @AppStorage(TranscriptLayout.preferenceKey) private var readingLayout: TranscriptLayout = .article
 
     init(model: TranslationViewModel) {
         listener = model
@@ -53,7 +54,7 @@ struct ConversationView: View {
             .toolbar {
                 if coordinator.editor == nil {
                     ToolbarItem(placement: .topBarLeading) {
-                        Button { notes = coordinator.minutes } label: { Image(airLive: .minutes) }
+                        Button { notes = coordinator.realtimeBusy ? listener.readableMinutes : coordinator.minutes } label: { Image(airLive: .minutes) }
                             .accessibilityLabel("对话记录与导出")
                     }
                     ToolbarItem(placement: .topBarTrailing) {
@@ -102,8 +103,7 @@ struct ConversationView: View {
 
     private var conversationOptions: some View {
         VStack(alignment: .leading, spacing: 4) {
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout())
-            layout {
+            TranscriptToolsRow(layout: $readingLayout) {
                 NavigationLink {
                     let languages = listener.modelPreferences.remote(for: .dialogue) == nil ? localPartnerLanguages : AppLanguage.allCases
                     LanguageChooser(title: "对方的语言", languages: languages.filter { $0 != .chinese },
@@ -112,8 +112,9 @@ struct ConversationView: View {
                 } label: {
                     Label(coordinator.automaticLanguage ? "自动识别" : coordinator.language.localizedName,
                           systemImage: AirLiveSymbol.speakerChoice.rawValue)
+                        .frame(minHeight: 44)
                 }.disabled(!coordinator.canConfigureDialogue)
-                if !typeSize.isAccessibilitySize { Spacer() }
+            } tool: {
                 Menu {
                     Button(coordinator.enrolled ? "重新登记我的声音" : "登记我的声音") { additionalSample = false; confirmEnroll = true }
                         .disabled(!coordinator.canConfigureDialogue)
@@ -166,63 +167,83 @@ struct ConversationView: View {
                         VStack(spacing: 12) {
                             Image(airLive: .participants).font(.largeTitle).foregroundStyle(AudioTheme.accent)
                             Text(coordinator.automaticLanguage ? "自动识别对方语言" : "中文 ⇄ \(coordinator.language.name)").font(AudioTheme.headline)
-                            Text(coordinator.device == .phone
+                            Text(coordinator.playbackDevice == .phone
                                  ? "把手机放在你们之间。双方译文显示在这里，点喇叭就能用手机播放。"
                                  : "你说的话点喇叭才会外放，对方的中文译音自动送到耳机。")
                                 .font(.subheadline).foregroundStyle(AudioTheme.secondary)
                         }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 34)
                     }
-                    ForEach(coordinator.entries) { entry in
-                        VStack(alignment: .leading, spacing: 7) {
-                            AdaptiveRow {
-                                DialogueSpeakerLabel(entry: entry, coordinator: coordinator)
-                                if coordinator.automaticLanguage, entry.kind == .heard {
-                                    Text(entry.sourceLanguage?.name ?? "语种未确定")
-                                }
-                                if entry.kind == .typed { Text("手动填写") }
-                                if case .correction = entry.kind { Text("更正回复") }
-                                if entry.supersededBy != nil { Text("已更正") }
-                                if entry.correctionLanguage != nil {
-                                    Button { coordinator.beginCorrection(of: entry.id) } label: {
-                                        Label("更正", systemImage: AirLiveSymbol.edit.rawValue).frame(minHeight: 44)
-                                    }
-                                        .disabled(!coordinator.canAct || coordinator.pendingSpeakers[entry.id] != nil)
-                                }
-                            }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-                            HStack(alignment: .top, spacing: 8) {
-                                Text(entry.translated.isEmpty ? entry.original : entry.translated)
-                                    .captionLine().textSelection(.enabled)
-                                if let destination = entry.playback(in: coordinator.device) {
-                                    playbackButton(entry, destination: destination)
-                                }
-                            }
-                            if !entry.translated.isEmpty && entry.translated != entry.original {
-                                Divider().accessibilityHidden(true)
-                                Text(entry.original).captionLine().foregroundStyle(AudioTheme.secondary).textSelection(.enabled)
-                            }
-                            if let pair = entry.missingPack {
-                                MissingPackTranslation(library: listener.modelLibrary, pair: pair, original: entry.original) {
-                                    coordinator.completeLocalEntry(entry.id, pair: pair, text: $0)
-                                }
-                            }
+                    if readingLayout == .article {
+                        if coordinator.minutes.lines.count > coordinator.entries.count {
+                            Button("完整记录") { notes = coordinator.minutes }
                         }
-                        .captionCard(emphasized: entry.id == coordinator.entries.last?.id)
-                        if entry.id == latestPartner, let question = coordinator.amountQuestion {
-                            Button { ask(question) } label: {
-                                Label(question.label, systemImage: AirLiveSymbol.followUp.rawValue).frame(minHeight: 44)
-                            }.disabled(!coordinator.canAct)
+                        ForEach(coordinator.readingParagraphs) { paragraph in
+                            TranscriptParagraphView(paragraph: paragraph, onInspect: { followsGroup = false }, accessory: missingPackControl) { entry in entryBody(entry) }
+                            if let latestPartner, paragraph.rows.contains(where: { $0.id == latestPartner }),
+                               let question = coordinator.amountQuestion { amountButton(question) }
+                        }
+                    } else {
+                        ForEach(coordinator.entries) { entry in
+                            entryBody(entry).captionCard(emphasized: entry.id == coordinator.entries.last?.id)
+                            if entry.id == latestPartner, let question = coordinator.amountQuestion { amountButton(question) }
                         }
                     }
                     conversationStatus
                     Color.clear.frame(height: 1).id("group-bottom")
                 }.padding(.horizontal, 20).padding(.vertical, 10)
             }
-            .trackTranscriptScroll(following: $followsGroup)
+            .trackTranscriptScroll(following: $followsGroup, hasContent: !coordinator.entries.isEmpty, proxy: proxy, bottom: "group-bottom")
             .onChange(of: coordinator.entries.last?.id) { _, id in
                 if id == nil { followsGroup = true }
                 else if followsGroup { proxy.scrollTo("group-bottom", anchor: .bottom) }
             }
             .onAppear { if followsGroup && !coordinator.entries.isEmpty { proxy.scrollTo("group-bottom", anchor: .bottom) } }
+        }
+    }
+
+    private func amountButton(_ question: DialogueQuestion) -> some View {
+        Button { ask(question) } label: {
+            Label(question.label, systemImage: AirLiveSymbol.followUp.rawValue).frame(minHeight: 44)
+        }.disabled(!coordinator.canAct)
+    }
+
+    private func entryBody(_ entry: DialogueEntry) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            AdaptiveRow {
+                DialogueSpeakerLabel(entry: entry, coordinator: coordinator)
+                if coordinator.automaticLanguage, entry.kind == .heard {
+                    Text(entry.sourceLanguage?.name ?? "语种未确定")
+                }
+                if entry.kind == .typed { Text("手动填写") }
+                if case .correction = entry.kind { Text("更正回复") }
+                if entry.supersededBy != nil { Text("已更正") }
+                if entry.correctionLanguage != nil {
+                    Button { coordinator.beginCorrection(of: entry.id) } label: {
+                        Label("更正", systemImage: AirLiveSymbol.edit.rawValue).frame(minHeight: 44)
+                    }
+                        .disabled(!coordinator.canAct || coordinator.pendingSpeakers[entry.id] != nil)
+                }
+            }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+            HStack(alignment: .top, spacing: 8) {
+                Text(entry.translated.isEmpty ? entry.original : entry.translated)
+                    .captionLine().textSelection(.enabled)
+                if let destination = entry.playback(in: coordinator.playbackDevice) {
+                    playbackButton(entry, destination: destination)
+                }
+            }
+            if !entry.translated.isEmpty && entry.translated != entry.original {
+                Divider().accessibilityHidden(true)
+                Text(entry.original).captionLine().foregroundStyle(AudioTheme.secondary).textSelection(.enabled)
+            }
+            missingPackControl(entry)
+        }
+    }
+
+    @ViewBuilder private func missingPackControl(_ entry: DialogueEntry) -> some View {
+        if let pair = entry.missingPack {
+            MissingPackTranslation(library: listener.modelLibrary, pair: pair, original: entry.original) {
+                coordinator.completeLocalEntry(entry.id, pair: pair, text: $0)
+            }
         }
     }
 
@@ -253,26 +274,44 @@ struct ConversationView: View {
                         .font(.headline)
                     Text("实时听译正在使用音频。停止后可以开始面对面对话。")
                         .font(.footnote).foregroundStyle(AudioTheme.secondary)
-                    ForEach(listener.captions.filter { $0.status != .superseded }) { row in
-                        VStack(alignment: .leading, spacing: 4) {
-                            if !row.translated.isEmpty {
-                                Text(row.translated).captionLine()
-                                Divider().accessibilityHidden(true)
-                            }
-                            Text(row.original).captionLine().foregroundStyle(AudioTheme.secondary)
-                        }.textSelection(.enabled).captionCard()
+                    if readingLayout == .article {
+                        if listener.hasEarlierReading { Button("完整记录") { notes = listener.readableMinutes } }
+                        ForEach(listener.readingParagraphs) { paragraph in
+                            TranscriptParagraphView(paragraph: paragraph, onInspect: { followsLive = false }) { row in mirrorCaption(row) }
+                        }
+                    } else {
+                        ForEach(listener.captions.filter { $0.status != .superseded }) { row in
+                            mirrorCaption(row).captionCard()
+                        }
                     }
-                    if !listener.draft.isEmpty { Text(listener.draft).captionLine().foregroundStyle(AudioTheme.secondary).captionCard() }
+                    if !listener.draft.isEmpty {
+                        Text(listener.draft).captionLine().foregroundStyle(AudioTheme.secondary)
+                            .accessibilityLabel("识别中，" + listener.draft)
+                    }
                     Color.clear.frame(height: 1).id("live-bottom")
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
             }
             .onAppear {
                 if followsLive && !listener.captions.isEmpty { proxy.scrollTo("live-bottom", anchor: .bottom) }
             }
-            .trackTranscriptScroll(following: $followsLive)
+            .trackTranscriptScroll(following: $followsLive, hasContent: !listener.captions.isEmpty, proxy: proxy, bottom: "live-bottom")
+            .onChange(of: listener.captions.last?.id) { _, id in
+                if id == nil { followsLive = true }
+                else if followsLive { proxy.scrollTo("live-bottom", anchor: .bottom) }
+            }
             .onChange(of: listener.captions.last?.translated) { _, _ in if followsLive { proxy.scrollTo("live-bottom", anchor: .bottom) } }
             .onChange(of: listener.draft) { _, _ in if followsLive { proxy.scrollTo("live-bottom", anchor: .bottom) } }
         }
+    }
+
+    private func mirrorCaption(_ row: Caption) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            if !row.translated.isEmpty {
+                Text(row.translated).captionLine()
+                Divider().accessibilityHidden(true)
+            }
+            Text(row.original).captionLine().foregroundStyle(AudioTheme.secondary)
+        }.textSelection(.enabled)
     }
 
     @ViewBuilder private var conversationStatus: some View {

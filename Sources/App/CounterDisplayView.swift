@@ -54,7 +54,7 @@ struct CounterDisplayView: View {
                         .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }.disabled(row == nil)
                 Spacer()
-                if let row, let route = row.playback(in: coordinator.device) {
+                if let row, let route = row.playback(in: coordinator.playbackDevice) {
                     Button { coordinator.play(row) } label: {
                         Image(airLive: route.symbol).frame(width: 44, height: 44)
                     }

@@ -41,6 +41,27 @@ final class DialogueOwnershipTests: XCTestCase {
     }
 
     @MainActor
+    func testControlRefusesToInterruptDialogueOrStartScreenSharing() async throws {
+        let suite = "AirLiveControl." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let live = TranslationViewModel(defaults: defaults)
+        XCTAssertTrue(live.reserveDialogueAudio())
+        do {
+            try await live.toggleFromControl { _ in XCTFail("Unexpected confirmation") }
+            XCTFail("A system control must respect dialogue ownership")
+        } catch { XCTAssertTrue(live.dialogueOwnsAudio) }
+        live.releaseDialogueAudio()
+        live.liveInput = .appPlayback
+        do {
+            try await live.toggleFromControl { _ in XCTFail("Unexpected confirmation") }
+            XCTFail("Screen sharing requires its own system picker")
+        } catch { XCTAssertEqual(live.state, .idle) }
+        live.pauseFromActivity("expired-session")
+        XCTAssertEqual(live.state, .idle)
+    }
+
+    @MainActor
     func testSelectingPhoneModeChangesOnlyTheDialogueAndDoesNotTakeAudio() throws {
         let suite = "DialogueOwnershipTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

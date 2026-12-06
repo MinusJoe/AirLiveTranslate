@@ -5,18 +5,60 @@ struct RoutePortIdentity: Equatable {
     let name: String
 }
 
+struct CaptureRouteIdentity: Equatable {
+    let input: String
+    let output: String
+    let headphones: Bool
+}
+
+enum LiveSpeechDelivery {
+    case captions, waitForRoute, play
+
+    init(starting: Bool, switching: Bool, headphones: Bool) {
+        if switching { self = .waitForRoute }
+        else if starting || !headphones { self = .captions }
+        else { self = .play }
+    }
+}
+
 /// Prefer the microphone belonging to the routed headset. With several
 /// unselected headsets, leave the choice to the system and use the phone.
 func preferredListeningMic(headsets: [RoutePortIdentity], output: RoutePortIdentity?,
                            active: RoutePortIdentity?) -> RoutePortIdentity? {
     if let output {
+        // currentRoute may already contain both ports before availableInputs
+        // advertises the active microphone. Keep that verified pair.
+        if let active, active.uid == output.uid { return active }
         if let exact = headsets.first(where: { $0.uid == output.uid }) { return exact }
         let named = headsets.filter { $0.name == output.name }
+        if let active, active.name == output.name, named.isEmpty || named.contains(active) { return active }
         if named.count == 1 { return named[0] }
         return nil
     }
     if let active, headsets.contains(active) { return active }
     return headsets.count == 1 ? headsets[0] : nil
+}
+
+/// Request a newly available input on the running session. Bluetooth may advertise
+/// HFP before it can activate it. Retry without repeatedly stopping phone capture.
+struct HeadsetInputRetry {
+    private var candidate: String?
+    private var routedToHeadphones = false
+    private var nextAttempt: TimeInterval = 0
+    private var delay: TimeInterval = 1
+
+    mutating func shouldRequest(_ uid: String?, routed: Bool, now: TimeInterval) -> Bool {
+        if uid != candidate || (routed && !routedToHeadphones) {
+            candidate = uid
+            delay = 1
+            nextAttempt = now
+        }
+        routedToHeadphones = routed
+        guard uid != nil, now >= nextAttempt else { return false }
+        nextAttempt = now + delay
+        delay = min(30, delay * 2)
+        return true
+    }
 }
 
 /// The caller supplies only inputs of the requested kind. Once selected, never
@@ -54,7 +96,8 @@ struct CaptureRouteNegotiation {
             return nil
         }
         if let selectedHeadphones {
-            if let same = available.first(where: { $0.uid == selectedHeadphones.uid }) { target = same }
+            if let active, active.uid == selectedHeadphones.uid { target = active }
+            else if let same = available.first(where: { $0.uid == selectedHeadphones.uid }) { target = same }
             else {
                 let named = available.filter { $0.name == selectedHeadphones.name }
                 if named.count == 1 { target = named[0] }
