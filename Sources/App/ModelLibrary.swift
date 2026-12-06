@@ -28,7 +28,7 @@ enum ModelResource: Hashable, Sendable {
 enum ModelResourceState: Equatable, Sendable {
     case checking, missing, cached, installed, unavailable(String), preparing(String, Double?), failed(String)
 
-    static func activity(for update: FluidAudio.DownloadProgress) -> (label: String, fraction: Double?) {
+    static func activity(for update: DownloadProgress) -> (label: String, fraction: Double?) {
         switch update.phase {
         case .listing: return ("正在检查模型文件", nil)
         case .downloading(let completed, let total):
