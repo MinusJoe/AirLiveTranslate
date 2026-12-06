@@ -47,6 +47,7 @@ enum ClauseBoundary {
         case .english: restart = englishRestart
         case .chinese: restart = chineseRestart
         case .japanese: restart = japaneseRestart
+        default: return [] // Sentence punctuation and final results still commit Korean.
         }
         var offsets: [Int] = []
         for match in restart.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
@@ -73,6 +74,7 @@ enum ClauseBoundary {
                       matches(chineseStandaloneEnd, clause) || (matches(chinesePredicate, clause) && !clause.hasSuffix("的")) else { continue }
             case .japanese:
                 guard matches(japaneseEnd, clause), !matches(japaneseDependent, clause) else { continue }
+            default: continue
             }
             offsets.append(start + text.distance(from: text.startIndex, to: cut))
         }

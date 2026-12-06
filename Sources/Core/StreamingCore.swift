@@ -260,7 +260,7 @@ struct SpeechPlaybackQueue {
 
 enum SpeechPacing {
     static func estimatedDuration(text: String, language: AppLanguage) -> Double {
-        if language == .english {
+        if ![AppLanguage.chinese, .japanese, .korean].contains(language) && !["th", "lo", "my", "km", "bo"].contains(language.rawValue) {
             return max(0.6, Double(text.split(whereSeparator: { $0.isWhitespace }).count) / 2.8)
         }
         return max(0.6, Double(text.filter { !$0.isWhitespace && !$0.isPunctuation }.count) / 5)

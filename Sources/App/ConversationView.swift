@@ -8,6 +8,9 @@ struct ConversationView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.dismiss) private var dismiss
     @State private var confirmStart = false
+    @State private var localPartnerLanguages: [AppLanguage] = []
+    @State private var pendingQuestion: DialogueQuestion?
+    @State private var confirmQuestion = false
     @State private var confirmEnroll = false
     @State private var additionalSample = false
     @State private var confirmDelete = false
@@ -65,6 +68,7 @@ struct ConversationView: View {
             .audioPage()
         }
         .onAppear { coordinator.open() }
+        .task { localPartnerLanguages = await ModelLibrary.translationLanguages() }
         .sheet(item: $notes) { snapshot in
             MeetingMinutesView(minutes: snapshot, listening: listener.dialogueOwnsAudio || coordinator.realtimeBusy, savedSummary: $summary)
         }
@@ -75,6 +79,14 @@ struct ConversationView: View {
             Text("请先告知所有参与者。返回其他页面后仍会收音，直到点「结束对话」。新对话会替换上次对话记录。")
             if let remote = listener.modelPreferences.remote(for: .dialogue) {
                 Text("识别出的待译文字会发送到 \(remote.baseURL)，使用 \(remote.model)。录音与声纹留在本机。")
+            }
+        }
+        .confirmationDialog("使用提供商翻译这句追问？", isPresented: $confirmQuestion, titleVisibility: .visible) {
+            Button("翻译并播放") { if let pendingQuestion { coordinator.ask(pendingQuestion) } }
+            Button("取消", role: .cancel) {}
+        } message: {
+            if let pendingQuestion, let service = coordinator.textConnection {
+                Text("发送到 \(service.baseURL)：\(pendingQuestion.prompt)")
             }
         }
         .confirmationDialog("登记我的声音", isPresented: $confirmEnroll, titleVisibility: .visible) {
@@ -92,8 +104,14 @@ struct ConversationView: View {
         VStack(alignment: .leading, spacing: 4) {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout())
             layout {
-                Picker("对方的语言", selection: Binding(get: { coordinator.language }, set: coordinator.selectLanguage)) {
-                    ForEach(AppLanguage.allCases.filter { $0 != .chinese }) { Text($0.name).tag($0) }
+                NavigationLink {
+                    let languages = listener.modelPreferences.remote(for: .dialogue) == nil ? localPartnerLanguages : AppLanguage.allCases
+                    LanguageChooser(title: "对方的语言", languages: languages.filter { $0 != .chinese },
+                                    selected: coordinator.automaticLanguage ? nil : coordinator.language,
+                                    allowsAutomatic: true, choose: coordinator.selectLanguage)
+                } label: {
+                    Label(coordinator.automaticLanguage ? "自动识别" : coordinator.language.localizedName,
+                          systemImage: AirLiveSymbol.speakerChoice.rawValue)
                 }.disabled(!coordinator.canConfigureDialogue)
                 if !typeSize.isAccessibilitySize { Spacer() }
                 Menu {
@@ -109,6 +127,9 @@ struct ConversationView: View {
                     Label(coordinator.enrolled ? "已登记声纹" : "我的声纹", systemImage: AirLiveSymbol.voiceprint.rawValue)
                         .font(.subheadline).frame(minHeight: 44)
                 }
+            }
+            if coordinator.automaticLanguage && !coordinator.realtimeBusy {
+                Text("中文回复译成 \(coordinator.language.name)").font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
             }
             if !coordinator.realtimeBusy {
                 if typeSize.isAccessibilitySize {
@@ -144,7 +165,7 @@ struct ConversationView: View {
                     if coordinator.entries.isEmpty {
                         VStack(spacing: 12) {
                             Image(airLive: .participants).font(.largeTitle).foregroundStyle(AudioTheme.accent)
-                            Text("中文 ⇄ \(coordinator.language.name)").font(AudioTheme.headline)
+                            Text(coordinator.automaticLanguage ? "自动识别对方语言" : "中文 ⇄ \(coordinator.language.name)").font(AudioTheme.headline)
                             Text(coordinator.device == .phone
                                  ? "把手机放在你们之间。双方译文显示在这里，点喇叭就能用手机播放。"
                                  : "你说的话点喇叭才会外放，对方的中文译音自动送到耳机。")
@@ -155,6 +176,9 @@ struct ConversationView: View {
                         VStack(alignment: .leading, spacing: 7) {
                             AdaptiveRow {
                                 DialogueSpeakerLabel(entry: entry, coordinator: coordinator)
+                                if coordinator.automaticLanguage, entry.kind == .heard {
+                                    Text(entry.sourceLanguage?.name ?? "语种未确定")
+                                }
                                 if entry.kind == .typed { Text("手动填写") }
                                 if case .correction = entry.kind { Text("更正回复") }
                                 if entry.supersededBy != nil { Text("已更正") }
@@ -176,16 +200,20 @@ struct ConversationView: View {
                                 Divider().accessibilityHidden(true)
                                 Text(entry.original).captionLine().foregroundStyle(AudioTheme.secondary).textSelection(.enabled)
                             }
+                            if let pair = entry.missingPack {
+                                MissingPackTranslation(library: listener.modelLibrary, pair: pair, original: entry.original) {
+                                    coordinator.completeLocalEntry(entry.id, pair: pair, text: $0)
+                                }
+                            }
                         }
                         .captionCard(emphasized: entry.id == coordinator.entries.last?.id)
                         if entry.id == latestPartner, let question = coordinator.amountQuestion {
-                            Button { coordinator.ask(question) } label: {
+                            Button { ask(question) } label: {
                                 Label(question.label, systemImage: AirLiveSymbol.followUp.rawValue).frame(minHeight: 44)
                             }.disabled(!coordinator.canAct)
                         }
                     }
                     conversationStatus
-                    if typeSize.isAccessibilitySize { followUpButtons }
                     Color.clear.frame(height: 1).id("group-bottom")
                 }.padding(.horizontal, 20).padding(.vertical, 10)
             }
@@ -221,7 +249,7 @@ struct ConversationView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if typeSize.isAccessibilitySize { conversationOptions }
-                    Text("实时听译 · \(listener.source.name) → \(listener.target.name)")
+                    Text("实时听译 · \(listener.sourceLabel) → \(listener.target.name)")
                         .font(.headline)
                     Text("实时听译正在使用音频。停止后可以开始面对面对话。")
                         .font(.footnote).foregroundStyle(AudioTheme.secondary)
@@ -247,25 +275,6 @@ struct ConversationView: View {
         }
     }
 
-    @ViewBuilder private var followUpButtons: some View {
-        if coordinator.phase == .capturing || !coordinator.entries.isEmpty {
-            if typeSize.isAccessibilitySize {
-                VStack(alignment: .leading, spacing: 6) { questionChoices }
-            } else {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 8) { questionChoices }
-                }.scrollIndicators(.hidden)
-            }
-        }
-    }
-
-    private var questionChoices: some View {
-        ForEach(DialogueQuestion.allCases) { question in
-            Button { coordinator.ask(question) } label: { Text(question.label).frame(minHeight: 44) }
-                .buttonStyle(.glass).disabled(!coordinator.canAct)
-        }
-    }
-
     @ViewBuilder private var conversationStatus: some View {
         if coordinator.canShowTypingFallback { Button { coordinator.showTypingFallback() } label: { Label("直接递给对方填写", systemImage: AirLiveSymbol.typeReply.rawValue) } }
         if !coordinator.message.isEmpty {
@@ -281,20 +290,26 @@ struct ConversationView: View {
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        Group {
             if coordinator.realtimeBusy {
                 Button { listener.stop(reason: "实时听译已手动停止。") } label: {
                     AudioActionLabel(title: "停止实时听译", symbol: .stop)
                 }.buttonStyle(.plain)
             } else {
-                if !typeSize.isAccessibilitySize { followUpButtons }
-                Button(action: toggleCapture) {
-                    AudioActionLabel(title: coordinator.phase == .idle ? "开始连续对话" :
-                                        (coordinator.phase == .capturing ? "结束对话" : "取消"),
-                                     symbol: coordinator.phase == .idle ? .microphone : .stop)
-                }.buttonStyle(.plain)
+                DialogueActionBar(title: coordinator.phase == .idle ? "开始连续对话" :
+                                    (coordinator.phase == .capturing ? "结束对话" : "取消"),
+                                  symbol: coordinator.phase == .idle ? .microphone : .stop,
+                                  showsQuestions: coordinator.phase == .capturing || !coordinator.entries.isEmpty,
+                                  questionsEnabled: coordinator.canAct, toggle: toggleCapture, ask: ask)
             }
         }.padding(.horizontal, 20).padding(.vertical, 8)
+    }
+
+    private func ask(_ question: DialogueQuestion) {
+        if coordinator.phase == .idle, question.phrase(in: coordinator.language) == nil, coordinator.textConnection != nil {
+            pendingQuestion = question
+            confirmQuestion = true
+        } else { coordinator.ask(question) }
     }
 
     private func toggleCapture() {
@@ -303,5 +318,75 @@ struct ConversationView: View {
                 coordinator.start()
             } else { confirmStart = true }
         } else { coordinator.end() }
+    }
+}
+
+struct DialogueActionBar: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let title: String
+    let symbol: AirLiveSymbol
+    let showsQuestions: Bool
+    let questionsEnabled: Bool
+    let toggle: () -> Void
+    let ask: (DialogueQuestion) -> Void
+
+    var body: some View {
+        if !showsQuestions {
+            primary
+        } else if typeSize.isAccessibilitySize {
+            HStack(spacing: 8) {
+                primary
+                questionMenu
+            }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    primary
+                    shortcuts
+                }
+                HStack(spacing: 8) {
+                    primary
+                    questionMenu
+                }
+            }
+        }
+    }
+
+    private var primary: some View {
+        Button(action: toggle) { AudioActionLabel(title: title, symbol: symbol) }.buttonStyle(.plain)
+    }
+
+    private var shortcuts: some View {
+        HStack(spacing: 0) {
+            ForEach(DialogueQuestion.allCases) { question in
+                Button { ask(question) } label: {
+                    VStack(spacing: 2) {
+                        Image(airLive: question.symbol).font(.subheadline.weight(.medium))
+                        Text(question.shortLabel).font(.caption2)
+                    }
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel(question.label)
+                .accessibilityShowsLargeContentViewer { Label(question.label, systemImage: question.symbol.rawValue) }
+            }
+        }
+        .padding(.horizontal, 4)
+        .fixedSize(horizontal: true, vertical: false)
+        .foregroundStyle(AudioTheme.accent).buttonStyle(.plain)
+        .glassSurface(in: Capsule(), role: .panel)
+        .disabled(!questionsEnabled)
+    }
+
+    private var questionMenu: some View {
+        Menu {
+            ForEach(DialogueQuestion.allCases) { question in
+                Button { ask(question) } label: { Label(question.label, systemImage: question.symbol.rawValue) }
+            }
+        } label: {
+            Label("追问", systemImage: AirLiveSymbol.followUp.rawValue)
+                .labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+        .glassSurface(in: Circle(), role: .tool).disabled(!questionsEnabled)
     }
 }

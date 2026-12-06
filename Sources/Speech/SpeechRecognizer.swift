@@ -8,6 +8,12 @@ final class SpeechRecognizer {
     private var capturedAudio: BufferedMicrophoneAudio?
     private var generation = UUID()
 
+    static func deviceVariants() async -> [SpeechVariant] {
+        guard SpeechTranscriber.isAvailable else { return [] }
+        let locales = await SpeechTranscriber.supportedLocales
+        return Set(locales.compactMap { SpeechVariant(rawValue: $0.identifier) }).sorted { $0.name < $1.name }
+    }
+
     static func availableVariants(for language: AppLanguage) async -> [SpeechVariant] {
         guard SpeechTranscriber.isAvailable else { return [] }
         let locales = await SpeechTranscriber.supportedLocales

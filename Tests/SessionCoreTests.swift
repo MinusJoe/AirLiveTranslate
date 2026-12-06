@@ -2,13 +2,20 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class SessionCoreTests: XCTestCase {
-    func testSettingsOfferEveryDistinctDirectionAndRestoreOnlySupportedPairs() {
-        let options = LiveLanguagePair.options
-        XCTAssertEqual(Set(options).count, AppLanguage.allCases.count * (AppLanguage.allCases.count - 1))
-        for pair in options {
-            XCTAssertNotEqual(pair.source, pair.target)
+    func testWhisperBaseLanguagesHaveStableUniqueIDsAndRestoreSupportedPairs() throws {
+        XCTAssertEqual(Set(AppLanguage.allCases.map(\.rawValue)).count, 99)
+        for language in AppLanguage.allCases where language != .chinese {
+            let pair = LiveLanguagePair(source: language, target: .chinese)
             XCTAssertEqual(LiveLanguagePair.restore([pair.source.rawValue, pair.target.rawValue]), pair)
         }
+        XCTAssertEqual(AppLanguage(rawValue: "zh"), .chinese)
+        XCTAssertEqual(AppLanguage(rawValue: "jw")?.rawValue, "jv")
+        XCTAssertEqual(AppLanguage(rawValue: "tl")?.rawValue, "fil")
+        XCTAssertNil(AppLanguage(rawValue: "yue")) // not in multilingual Base
+        let french = try XCTUnwrap(AppLanguage(rawValue: "fr"))
+        XCTAssertTrue(french.matchesSearch("法"))
+        XCTAssertTrue(french.matchesSearch("fran"))
+        XCTAssertEqual(SpeechVariant.supported(for: french, identifiers: ["fr_CA","en-US","fr-FR","fr_CA"]).count, 2)
         let invalid: [[String]?] = [nil, [], ["en"], ["ja", "ja"], ["unknown", "en"]]
         for saved in invalid {
             XCTAssertEqual(LiveLanguagePair.restore(saved), .standard)

@@ -2,6 +2,71 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class GroupSpeechTests: XCTestCase {
+    func testExtendedLanguageTagsUseTheDetectedTokenAndLogProbability() throws {
+        for code in ["fr", "es", "de", "ar", "th", "vi", "sw"] {
+            let lang = try XCTUnwrap(AppLanguage(rawValue: code))
+            XCTAssertEqual(SpokenLanguage.whisper(tag: code, logProbability: log(0.9)), lang)
+            XCTAssertNil(SpokenLanguage.whisper(tag: code, logProbability: log(0.3)))
+            let direction = GroupDirection(source: lang, partner: .english, party: .guest(0), enrolled: false, mixed: false, automatic: true)
+            XCTAssertEqual(direction.nextReplyLanguage, lang)
+            XCTAssertEqual(direction.target, .chinese)
+        }
+        XCTAssertNil(SpokenLanguage.whisper(tag: "en", logProbability: nil))
+        XCTAssertNil(SpokenLanguage.whisper(tag: "es", logProbability: .nan))
+        XCTAssertNil(SpokenLanguage.whisper(tag: "unknown", logProbability: 0))
+    }
+
+    func testAlternatingLanguagesStayWithEachQueuedUtterance() throws {
+        var queue = SegmentQueue()
+        let inputs = [("en", "Please sign here.", AppLanguage.english),
+                      ("ja", "ここに署名してください。", .japanese), ("ko", "여기에 서명해 주세요.", .korean)]
+        for (index, item) in inputs.enumerated() {
+            var segment = SpeechSegment(text: item.1, start: Double(index), end: Double(index + 1))
+            segment.sourceLanguage = SpokenLanguage.identify(tag: item.0, probability: 0.92)
+            XCTAssertNil(SpokenLanguage.originalOnlyReason(source: segment.sourceLanguage, target: .chinese))
+            try queue.append(segment)
+        }
+        for item in inputs {
+            let segment = try XCTUnwrap(queue.pop())
+            XCTAssertEqual(segment.sourceLanguage, item.2)
+            XCTAssertEqual(segment.text, item.1)
+        }
+        for tag in ["nospeech", "yue", "unknown"] { XCTAssertNil(SpokenLanguage.identify(tag: tag, probability: 0.99)) }
+        XCTAssertNil(SpokenLanguage.identify(tag: "ko", probability: 0.59))
+        XCTAssertNil(SpokenLanguage.identify(tag: "ja", probability: .nan))
+        XCTAssertNotNil(SpokenLanguage.originalOnlyReason(source: nil, target: .chinese))
+        XCTAssertNotNil(SpokenLanguage.originalOnlyReason(source: .korean, target: .korean))
+    }
+
+    func testFastWindowTimestampsIncludeSilenceAndBoundContinuousSpeech() throws {
+        var windows = UtteranceWindower(fast: true)
+        XCTAssertTrue(windows.appendTimed(Array(repeating: 0, count: 16_000)).isEmpty)
+        let long = windows.appendTimed(Array(repeating: 0.12, count: 80_000))
+        XCTAssertEqual(long.count, 1)
+        let first = try XCTUnwrap(long.first)
+        XCTAssertEqual(first.start, 0.84, accuracy: 0.001)
+        XCTAssertEqual(first.end - first.start, 4, accuracy: 0.001)
+        let last = try XCTUnwrap(windows.finishTimed())
+        XCTAssertEqual(last.start, first.end, accuracy: 0.001)
+        XCTAssertEqual(last.end, 6, accuracy: 0.001)
+    }
+
+    func testDialogueRepliesFollowTheLastClearGuestAndHistoryKeepsItsLanguage() {
+        var history = DialogueTranscript(existing: [])
+        var replyLanguage = AppLanguage.english
+        for language in [AppLanguage.english, .japanese, .korean] {
+            let direction = GroupDirection(source: language, partner: replyLanguage, party: .guest(0), enrolled: true, mixed: false, automatic: true)
+            XCTAssertEqual(direction.target, .chinese)
+            XCTAssertTrue(direction.automaticHeadphones)
+            replyLanguage = direction.nextReplyLanguage
+            history.addSpoken(GroupUtterance(text: language.name, source: language, embedding: nil, mixed: false),
+                              translation: "译文", party: .guest(0), direction: direction, partner: direction.partnerLanguage)
+        }
+        XCTAssertEqual(history.entries.map(\.partnerLanguage), [.english, .japanese, .korean])
+        XCTAssertEqual(GroupDirection(source: .chinese, partner: replyLanguage, party: .wearer, enrolled: true, mixed: false, automatic: true).target, .korean)
+        XCTAssertEqual(GroupDirection(source: .japanese, partner: replyLanguage, party: .unidentified, enrolled: true, mixed: true, automatic: true).nextReplyLanguage, .korean)
+    }
+
     private func voice(_ index: Int) -> [Float] {
         var vector = [Float](repeating: 0, count: VoiceGallery.dimension)
         vector[index] = 1
@@ -95,6 +160,25 @@ final class GroupSpeechTests: XCTestCase {
         XCTAssertNil(history.entries.last?.playback(in: .phone))
         XCTAssertTrue(history.addPartnerInput("0017", editor: DialogueEditor(purpose: .partnerInput, language: .english)))
         XCTAssertNil(history.entries.last?.playback(in: .phone))
+    }
+
+    func testLocalPackBackfillsOnlyTheMatchingEntryOnceWithoutStartingAudio() throws {
+        let french = try XCTUnwrap(AppLanguage(rawValue: "fr"))
+        let pair = LiveLanguagePair(source: french, target: .chinese)
+        var history = DialogueTranscript(existing: [])
+        let line = GroupUtterance(text: "Bonjour", source: french, embedding: nil, mixed: false)
+        let direction = GroupDirection(source: french, partner: french, party: .guest(0), enrolled: false, mixed: false)
+        history.addSpoken(line, translation: "", party: .guest(0), direction: direction, partner: french, missingPack: pair)
+        let id = try XCTUnwrap(history.entries.first?.id)
+        XCTAssertFalse(history.completeLocalEntry(id, pair: LiveLanguagePair(source: .english, target: .chinese), text: "错误方向"))
+        XCTAssertFalse(history.completeLocalEntry(id, pair: pair, text: ""))
+        XCTAssertTrue(history.completeLocalEntry(id, pair: pair, text: "你好"))
+        XCTAssertFalse(history.completeLocalEntry(id, pair: pair, text: "重复"))
+        let entry = try XCTUnwrap(history.entries.first)
+        XCTAssertEqual(entry.translated, "你好")
+        XCTAssertNil(entry.missingPack)
+        XCTAssertFalse(entry.audioStarted)
+        XCTAssertEqual(entry.playback(in: .phone), .phoneSpeaker(.chinese))
     }
 
     func testAcousticWindowsKeepLeadingAudioAndFinalWordsWithoutHoldingButton() {

@@ -50,7 +50,14 @@ final class ConversationReplyModel: ObservableObject {
         let result = response.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !result.isEmpty else { throw PipelineError.message("没有返回译文，请再试一次。") }
         translated = result
-        let introduction = language == .japanese ? "すみません、訂正します。" : "Sorry, let me correct that. "
+        let introduction: String
+        switch language {
+        case .japanese: introduction = "すみません、訂正します。"
+        case .korean: introduction = "죄송합니다. 정정하겠습니다. "
+        case .english: introduction = "Sorry, let me correct that. "
+        case .chinese: introduction = "更正一下。"
+        default: introduction = ""
+        }
         try await playOutLoud(result, introduction: introduction, token: token)
     }
 
@@ -58,7 +65,7 @@ final class ConversationReplyModel: ObservableObject {
                      rate: Float, onStopped: @escaping @MainActor () -> Void = {},
                      onFirstAudio: (@MainActor () -> Void)? = nil,
                      onPlayed: @escaping @MainActor () -> Void) {
-        guard phase == .idle, language != .chinese, !translated.isEmpty else { onStopped(); return }
+        guard phase == .idle, !translated.isEmpty else { onStopped(); return }
         cancel()
         let token = generation
         self.original = original

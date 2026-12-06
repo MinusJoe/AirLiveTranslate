@@ -6,6 +6,22 @@ import XCTest
 
 @MainActor
 final class InterfaceAppearanceTests: XCTestCase {
+    func testAutomaticInputSurvivesRelaunchAndCanReturnToAFixedPair() throws {
+        let suite = "AirLiveAutomaticSource." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let live = TranslationViewModel(defaults: defaults)
+        XCTAssertFalse(live.automaticSource)
+        live.selectDirection(.automatic(.chinese))
+        live.dialogue.selectLanguage(nil)
+        let restored = TranslationViewModel(defaults: defaults)
+        XCTAssertEqual(restored.direction, .automatic(.chinese))
+        XCTAssertTrue(restored.dialogue.automaticLanguage)
+        restored.selectLanguagePair(.standard)
+        XCTAssertEqual(restored.direction, .fixed(.standard))
+        XCTAssertEqual(restored.state, .idle)
+    }
+
     func testSettingsRelaunchRestoresPreferencesWithoutStartingAudio() throws {
         let suite = "AirLiveSettingsTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -32,6 +48,42 @@ final class InterfaceAppearanceTests: XCTestCase {
         XCTAssertFalse(restored.adaptiveRateEnabled)
         XCTAssertEqual(restored.state, .idle)
         XCTAssertFalse(restored.awarenessConfirmed)
+    }
+
+    func testFaceToFaceStartsInAutomaticAndRemembersExplicitOrLegacyFixedLanguages() throws {
+        let suite = "AirLiveFaceToFace." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let first = TranslationViewModel(defaults: defaults)
+        XCTAssertTrue(first.dialogue.automaticLanguage)
+        let french = try XCTUnwrap(AppLanguage(rawValue: "fr"))
+        first.dialogue.selectLanguage(french)
+        let fixed = TranslationViewModel(defaults: defaults)
+        XCTAssertFalse(fixed.dialogue.automaticLanguage)
+        XCTAssertEqual(fixed.dialogue.language, french)
+        defaults.removeObject(forKey: "dialogue.automaticLanguage")
+        let legacy = TranslationViewModel(defaults: defaults)
+        XCTAssertFalse(legacy.dialogue.automaticLanguage)
+        legacy.dialogue.selectLanguage(nil)
+        let restored = TranslationViewModel(defaults: defaults)
+        XCTAssertTrue(restored.dialogue.automaticLanguage)
+        XCTAssertEqual(restored.dialogue.phase, .idle)
+    }
+
+    func testFaceToFaceShortcutsAndPrimaryControlFitOneRow() {
+        let bar = DialogueActionBar(title: "结束对话", symbol: .stop, showsQuestions: true,
+                                    questionsEnabled: true, toggle: {}, ask: { _ in })
+        let normal = UIHostingController(rootView: bar.environment(\.dynamicTypeSize, .large))
+        for width: CGFloat in [280, 335, 390] {
+            let size = normal.sizeThatFits(in: CGSize(width: width, height: 200))
+            XCTAssertLessThanOrEqual(size.width, width)
+            XCTAssertGreaterThanOrEqual(size.height, 44)
+            XCTAssertLessThanOrEqual(size.height, 60)
+        }
+        let accessible = UIHostingController(rootView: bar.environment(\.dynamicTypeSize, .accessibility3))
+        let size = accessible.sizeThatFits(in: CGSize(width: 280, height: 400))
+        XCTAssertLessThanOrEqual(size.width, 280)
+        XCTAssertGreaterThanOrEqual(size.height, 44)
     }
 
     func testAllInterfaceSymbolsAndHeaderMarkExistOnTheRunningOS() {

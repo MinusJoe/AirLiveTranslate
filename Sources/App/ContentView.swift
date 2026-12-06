@@ -152,7 +152,7 @@ struct ContentView: View {
             let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
                 HStack(spacing: 6) {
-                    Text(model.source.name)
+                    Text(model.sourceLabel)
                     Image(airLive: .languageDirection).font(.caption).foregroundStyle(AudioTheme.secondary)
                     Text(model.target.name)
                 }.font(.subheadline.weight(.semibold))
@@ -186,8 +186,12 @@ struct ContentView: View {
                 if model.state == .preparing || (model.state == .failed && !model.preparationResources.isEmpty) {
                     ModelPreparationStatus(library: model.modelLibrary, resources: model.preparationResources)
                 } else if model.resourcesReady && (model.state == .starting || model.state == .buffering) {
-                    Label("本次听译模型已就绪", systemImage: AirLiveSymbol.ready.rawValue)
-                        .font(.caption).foregroundStyle(AudioTheme.secondary)
+                    if model.automaticSource {
+                        ModelPreparationStatus(library: model.modelLibrary, resources: [.worldSpeech])
+                    } else {
+                        Label("本次听译模型已就绪", systemImage: AirLiveSymbol.ready.rawValue)
+                            .font(.caption).foregroundStyle(AudioTheme.secondary)
+                    }
                 }
                 if model.state == .failed {
                     Button("查看设置") { showSettings = true }.font(.caption)
@@ -269,6 +273,9 @@ struct ContentView: View {
 
     private func captionView(_ caption: Caption, latest: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let detected = caption.detectedLanguage {
+                Text(detected.name).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+            }
             if latest || caption.status != .complete {
                 HStack(spacing: 7) {
                     if latest { Image(airLive: .speaking).foregroundStyle(AudioTheme.accent) }
@@ -289,7 +296,7 @@ struct ContentView: View {
             } else {
                 translatedText(caption).textSelection(.enabled)
             }
-            if showOriginal {
+            if showOriginal && caption.status != .originalOnly {
                 Divider().accessibilityHidden(true)
                 HighlightedCaptionText(text: caption.original, enabled: highlightInformation)
                     .equatable().captionLine().foregroundStyle(AudioTheme.secondary).textSelection(.enabled)
@@ -302,7 +309,11 @@ struct ContentView: View {
             if caption.isProvisional {
                 Text("提前译出 · 可能修订").font(.caption).foregroundStyle(AudioTheme.accent)
             }
-            if let note = caption.note, !note.isEmpty {
+            if let pair = caption.missingPack {
+                MissingPackTranslation(library: model.modelLibrary, pair: pair, original: caption.original) {
+                    model.completeLocalCaption(caption.id, pair: pair, text: $0)
+                }
+            } else if let note = caption.note, !note.isEmpty {
                 Text(note).font(.caption).foregroundStyle(AudioTheme.accent)
             }
         }
@@ -310,7 +321,7 @@ struct ContentView: View {
     }
 
     private func translatedText(_ caption: Caption) -> some View {
-        HighlightedCaptionText(text: caption.translated.isEmpty ? "正在组织译文…" : caption.translated,
+        HighlightedCaptionText(text: caption.status == .originalOnly ? caption.original : (caption.translated.isEmpty ? "正在组织译文…" : caption.translated),
                                enabled: highlightInformation && !caption.translated.isEmpty)
             .equatable()
             .captionLine()

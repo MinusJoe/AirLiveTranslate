@@ -62,6 +62,22 @@ final class DialogueFlowTests: XCTestCase {
         XCTAssertNil(DialogueQuestion.contextual(in: "The room has a wonderful view."))
     }
 
+    func testTravelShortcutsFollowThePartnerLanguageAndUseTranslationForOtherLanguages() throws {
+        let general = DialogueQuestion.allCases
+        XCTAssertEqual(general, [.repeatLast, .slower, .writeNumber])
+        for code in ["en", "ja", "ko", "es", "fr", "de", "it", "pt"] {
+            let lang = try XCTUnwrap(AppLanguage(rawValue: code))
+            let phrases = try general.map { try XCTUnwrap($0.phrase(in: lang)) }
+            XCTAssertEqual(Set(phrases).count, 3)
+            XCTAssertTrue(phrases.allSatisfy { !$0.isEmpty })
+        }
+        let swahili = try XCTUnwrap(AppLanguage(rawValue: "sw"))
+        for question in general {
+            XCTAssertNil(question.phrase(in: swahili))
+            XCTAssertEqual(question.prompt, question.label)
+        }
+    }
+
     func testAnExplicitSpokenAlternativeCarriesBothNumbers() throws {
         let english = try XCTUnwrap(DialogueQuestion.contextual(in: "Was that fifteen or fifty?"))
         let englishText = try XCTUnwrap(english.phrase(in: .english)).lowercased()

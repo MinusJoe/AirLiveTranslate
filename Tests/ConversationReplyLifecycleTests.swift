@@ -18,6 +18,15 @@ final class ConversationReplyLifecycleTests: XCTestCase {
     }
 
     @MainActor
+    func testPhonePlaybackAcceptsTheChineseTranslationOfAGuestUtterance() {
+        let reply = ConversationReplyModel()
+        reply.speakPrompt(original: "Bonjour", translated: "你好", language: .chinese, rate: 0.5) {}
+        XCTAssertEqual(reply.language, .chinese)
+        XCTAssertTrue(reply.phase == .playing)
+        reply.cancel()
+    }
+
+    @MainActor
     func testCancellingEditedReplyBeforeTranslationCannotCommitOrListen() async {
         let reply = ConversationReplyModel()
         var completed = false

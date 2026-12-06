@@ -1,25 +1,52 @@
 import Foundation
 
-enum AppLanguage: String, CaseIterable, Identifiable, Sendable {
-    case chinese = "zh-Hans"
-    case english = "en"
-    case japanese = "ja"
-
+struct AppLanguage: RawRepresentable, Hashable, CaseIterable, Identifiable, Sendable {
+    let rawValue: String
     var id: String { rawValue }
+
+    // Language tokens in multilingual Whisper Base (v1/v2 vocabulary).
+    private static let tokens = "en zh de es ru ko fr ja pt tr pl ca nl ar sv it id hi fi vi he uk el ms cs ro da hu ta no th ur hr bg lt la mi ml cy sk te fa lv bn sr az sl kn et mk br eu is hy ne mn bs kk sq sw gl mr pa si km sn yo so af oc ka be tg sd gu am yi lo uz fo ht ps tk nn mt sa lb my bo tl mg as tt haw ln ha ba jw su".split(separator: " ").map(String.init)
+    private static let aliases = ["zh": "zh-Hans", "tl": "fil", "jw": "jv", "nb": "no", "iw": "he", "in": "id"]
+    static let allCases = tokens.map { Self(code: aliases[$0] ?? $0) }
+    private static let supported = Set(allCases.map(\.rawValue))
+    static let chinese = Self(code: "zh-Hans"), english = Self(code: "en")
+    static let japanese = Self(code: "ja"), korean = Self(code: "ko")
+    static let eastAsianModelLanguages: Set<Self> = [.chinese, .english, .japanese, .korean]
+    static let common = ["en", "zh-Hans", "ja", "ko", "fr", "es", "de", "it", "pt", "ru", "ar", "th", "vi"].compactMap(Self.init(rawValue:))
+
+    private init(code: String) { rawValue = code }
+    init?(rawValue: String) {
+        let code = Self.aliases[rawValue] ?? rawValue
+        guard Self.supported.contains(code) else { return nil }
+        self.rawValue = code
+    }
+
+    var localizedName: String { Locale(identifier: "zh-Hans").localizedString(forLanguageCode: rawValue == "zh-Hans" ? "zh" : rawValue) ?? rawValue }
+    var nativeName: String { Locale(identifier: rawValue).localizedString(forLanguageCode: rawValue == "zh-Hans" ? "zh" : rawValue) ?? rawValue }
     var name: String {
         switch self {
         case .chinese: return "中文"
         case .english: return "English"
         case .japanese: return "日本語"
+        case .korean: return "한국어"
+        default: return localizedName
         }
+    }
+    func matchesSearch(_ query: String) -> Bool {
+        query.isEmpty || [localizedName, nativeName, rawValue, name].contains { $0.localizedCaseInsensitiveContains(query) }
     }
     var speechLocale: String {
-        switch self {
-        case .chinese: return "zh-CN"
-        case .english: return "en-US"
-        case .japanese: return "ja-JP"
+        let iso = self == .chinese ? "zh" : rawValue
+        if let region = Locale(identifier: Locale.Language(identifier: rawValue).maximalIdentifier).region?.identifier {
+            return iso + "-" + region
         }
+        return iso
     }
+}
+
+enum LiveDirection: Hashable {
+    case automatic(AppLanguage)
+    case fixed(LiveLanguagePair)
 }
 
 struct LiveLanguagePair: Hashable {
@@ -27,10 +54,11 @@ struct LiveLanguagePair: Hashable {
     let target: AppLanguage
 
     static let standard = Self(source: .english, target: .chinese)
-    static let options = AppLanguage.allCases.flatMap { from in
-        AppLanguage.allCases.filter { $0 != from }.map { Self(source: from, target: $0) }
-    }
     var label: String { "\(source.name) → \(target.name)" }
+
+    static func dialoguePairs(partner: AppLanguage) -> [Self] {
+        [Self(source: .chinese, target: partner), Self(source: partner, target: .chinese)]
+    }
 
     static func restore(_ values: [String]?) -> Self {
         guard let values, values.count == 2, let from = AppLanguage(rawValue: values[0]),
@@ -39,49 +67,32 @@ struct LiveLanguagePair: Hashable {
     }
 }
 
-enum SpeechVariant: String, CaseIterable, Identifiable, Sendable {
-    case chineseMainland = "zh-CN"
-    case chineseTaiwan = "zh-TW"
-    case englishUS = "en-US"
-    case englishUK = "en-GB"
-    case englishAustralia = "en-AU"
-    case englishIndia = "en-IN"
-    case japaneseJapan = "ja-JP"
+struct SpeechVariant: RawRepresentable, Hashable, Identifiable, Sendable {
+    let rawValue: String
+    let language: AppLanguage
     var id: String { rawValue }
     var localeIdentifier: String { rawValue }
-    var language: AppLanguage {
-        switch self {
-        case .chineseMainland, .chineseTaiwan: return .chinese
-        case .japaneseJapan: return .japanese
-        default: return .english
-        }
+    private init(language: AppLanguage, identifier: String) { self.language = language; rawValue = identifier }
+    init?(rawValue: String) {
+        let locale = Locale(identifier: rawValue)
+        guard let iso = locale.language.languageCode?.identifier, let lang = AppLanguage(rawValue: iso) else { return nil }
+        let base = lang == .chinese ? "zh" : lang.rawValue
+        self.init(language: lang, identifier: base + (locale.region.map { "-" + $0.identifier } ?? ""))
     }
-    var name: String {
-        switch self {
-        case .chineseMainland: return "普通话（中国大陆）"
-        case .chineseTaiwan: return "国语（台湾）"
-        case .englishUS: return "英语（美国）"
-        case .englishUK: return "英语（英国）"
-        case .englishAustralia: return "英语（澳大利亚）"
-        case .englishIndia: return "英语（印度）"
-        case .japaneseJapan: return "日语（日本）"
-        }
+    static let englishUS = Self(language: .english, identifier: "en-US"), englishUK = Self(language: .english, identifier: "en-GB")
+    static let englishAustralia = Self(language: .english, identifier: "en-AU"), englishIndia = Self(language: .english, identifier: "en-IN")
+    static let chineseMainland = Self(language: .chinese, identifier: "zh-CN"), chineseTaiwan = Self(language: .chinese, identifier: "zh-TW")
+    static let japaneseJapan = Self(language: .japanese, identifier: "ja-JP"), koreanKorea = Self(language: .korean, identifier: "ko-KR")
+    var name: String { Locale(identifier: "zh-Hans").localizedString(forIdentifier: rawValue) ?? rawValue }
+    static func defaultVariant(for language: AppLanguage) -> Self {
+        Self(language: language, identifier: language.speechLocale)
     }
-    static func defaultVariant(for language: AppLanguage) -> SpeechVariant {
-        switch language {
-        case .chinese: return .chineseMainland
-        case .english: return .englishUS
-        case .japanese: return .japaneseJapan
-        }
+    static func supported(for language: AppLanguage, identifiers: [String]) -> [Self] {
+        let matches = Set(identifiers.compactMap(Self.init(rawValue:)).filter { $0.language == language })
+        let preferred = defaultVariant(for: language)
+        return matches.sorted { a, b in a == preferred ? b != preferred : b != preferred && a.rawValue < b.rawValue }
     }
-    static func supported(for language: AppLanguage, identifiers: [String]) -> [SpeechVariant] {
-        allCases.filter { variant in variant.language == language && identifiers.contains(where: variant.matches) }
-    }
-    func matches(_ identifier: String) -> Bool {
-        let requested = Locale(identifier: rawValue)
-        let actual = Locale(identifier: identifier)
-        return requested.language.languageCode == actual.language.languageCode && requested.region == actual.region
-    }
+    func matches(_ identifier: String) -> Bool { Self(rawValue: identifier) == self }
 }
 
 enum CaptureSource: String, CaseIterable, Identifiable, Sendable {
@@ -124,6 +135,8 @@ struct SpeechSegment: Identifiable, Equatable, Sendable {
     let end: Double
     let receivedAt: Date
     let committedAtUptime: TimeInterval
+
+    var sourceLanguage: AppLanguage?
 
     init(text: String, start: Double, end: Double, receivedAt: Date = Date(),
          committedAtUptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {
@@ -197,6 +210,7 @@ struct SegmentQueue {
 }
 
 enum CaptionStatus: String, Sendable {
+    case originalOnly = "仅原文"
     case waiting = "待翻译"
     case translating = "翻译中"
     case speaking = "播报中"
@@ -212,6 +226,8 @@ enum CaptionStatus: String, Sendable {
 struct Caption: Identifiable, Sendable {
     let id: UUID
     let original: String
+    var detectedLanguage: AppLanguage?
+    var missingPack: LiveLanguagePair?
     let targetLanguage: AppLanguage
     var translated: String = ""
     var status: CaptionStatus = .waiting

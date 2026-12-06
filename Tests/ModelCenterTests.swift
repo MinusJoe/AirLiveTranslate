@@ -13,6 +13,17 @@ final class ModelCenterTests: XCTestCase {
                        [.translation(.chinese, .japanese), .translation(.japanese, .chinese), .speakers, .multilingual])
     }
 
+    func testAutomaticModeSharesOneModelAndDoesNotInstallAllLanguagePairs() throws {
+        for local in [false, true] {
+            XCTAssertEqual(ModelResource.live(variant: .englishUS, target: .chinese, localTranslation: local, automatic: true), [.worldSpeech])
+            XCTAssertEqual(ModelResource.dialogue(partner: .english, enrollment: false, localTranslation: local, automatic: true), [.speakers, .worldSpeech])
+        }
+        let spanish = try XCTUnwrap(AppLanguage(rawValue: "es"))
+        XCTAssertEqual(ModelResource.dialogue(partner: spanish, enrollment: false, localTranslation: true),
+                       [.translation(.chinese, spanish), .translation(spanish, .chinese), .speakers, .worldSpeech])
+        XCTAssertEqual(ModelResource.dialogue(partner: .english, enrollment: true, localTranslation: true, automatic: true), [.speakers])
+    }
+
     func testFluidCacheHitDoesNotSayDownloadingOrReportADownloadPercentage() {
         let cached = ModelResourceState.activity(for: .init(fractionCompleted: 0.5, phase: .downloading(completedFiles: 0, totalFiles: 0)))
         XCTAssertFalse(cached.label.contains("下载"))

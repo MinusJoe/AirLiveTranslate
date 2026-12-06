@@ -23,25 +23,36 @@ struct DialogueEntryEditor: View {
         if case .partnerInput = editor.purpose { return true }
         return false
     }
-    private var japanese: Bool { editor.language == .japanese }
+    private var hasReaderLabels: Bool {
+        [.english, .japanese, .korean].contains(editor.language)
+    }
+    private func readerText(_ english: String, _ japanese: String, _ korean: String) -> String {
+        switch editor.language {
+        case .japanese: return japanese
+        case .korean: return korean
+        default: return english
+        }
+    }
     private var title: String {
         guard partner else { return "更正我的发言" }
-        return japanese ? "こちらに入力してください" : "Please type here"
+        if let prompt = editor.partnerPrompt { return prompt }
+        if !hasReaderLabels { return editor.language.nativeName }
+        return readerText("Please type here", "こちらに入力してください", "여기에 입력해 주세요")
     }
     private var hint: String {
-        guard partner else { return japanese ? "修改中文后，将用日语播出更正。" : "修改中文后，将用英语播出更正。" }
-        return japanese ? "金額、時刻、名前、住所など" : "Amount, time, name or address"
+        guard partner else { return "修改中文后，将用 \(editor.language.name) 播出更正。" }
+        return readerText("Amount, time, name or address", "金額、時刻、名前、住所など", "금액, 시간, 이름 또는 주소")
     }
     private var confirmLabel: String {
         guard partner else { return "翻译并播报更正" }
-        return japanese ? "確定" : "Confirm"
+        return readerText("Confirm", "確定", "확인")
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 AudioPageTitle(title)
-                Text(hint).font(.subheadline).foregroundStyle(AudioTheme.secondary)
+                if !partner || hasReaderLabels { Text(hint).font(.subheadline).foregroundStyle(AudioTheme.secondary) }
                 TextField("", text: $text, axis: .vertical)
                     .accessibilityLabel(title)
                     .font(.body)
@@ -58,9 +69,7 @@ struct DialogueEntryEditor: View {
                             .allowsHitTesting(false)
                     }
                 if text.count > ReplayPolicy.maximumCaptionCharacters {
-                    Text(partner
-                         ? (japanese ? "1,800文字以内で入力してください。" : "Please use 1,800 characters or fewer.")
-                         : "请将这句中文控制在 1,800 字以内。")
+                    Text(verbatim: "\(text.count) / \(ReplayPolicy.maximumCaptionCharacters)")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 if !partner && !message.isEmpty {
@@ -69,22 +78,36 @@ struct DialogueEntryEditor: View {
                         Text(message).font(.footnote)
                     }
                 }
-                if partner {
-                    Text(japanese ? "確定すると会話に戻り、通訳を再開します。"
-                                  : "Tap Confirm to return to the conversation and resume listening.")
+                if partner && hasReaderLabels {
+                    Text(readerText("Tap Confirm to return to the conversation and resume listening.", "確定すると会話に戻り、通訳を再開します。",
+                                    "확인을 누르면 대화로 돌아가 통역을 재개합니다."))
                         .font(.footnote).foregroundStyle(.secondary)
                 }
                 Button {
                     focused = false
                     submit(text)
                 } label: {
-                    AudioActionLabel(title: confirmLabel, symbol: partner ? .confirm : .speaker)
+                    if partner && !hasReaderLabels {
+                        Image(airLive: .confirm).font(.title2)
+                            .frame(maxWidth: .infinity, minHeight: 48)
+                            .foregroundStyle(.white).glassSurface(in: Capsule(), role: .primary)
+                            .accessibilityLabel("确认输入")
+                    } else {
+                        AudioActionLabel(title: confirmLabel, symbol: partner ? .confirm : .speaker)
+                    }
                 }
                 .buttonStyle(.plain)
                 .opacity(busy || !editor.accepts(text) ? 0.5 : 1)
                 .disabled(busy || !editor.accepts(text))
-                Button(partner ? (japanese ? "キャンセル" : "Cancel") : "取消") { cancel() }
-                    .frame(maxWidth: .infinity, minHeight: 44)
+                Button(action: cancel) {
+                    if partner && !hasReaderLabels {
+                        Label("取消", systemImage: "xmark").labelStyle(.iconOnly)
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    } else {
+                        Text(partner ? readerText("Cancel", "キャンセル", "취소") : "取消")
+                            .frame(maxWidth: .infinity, minHeight: 44)
+                    }
+                }
             }
             .padding(22)
         }

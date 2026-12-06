@@ -124,7 +124,7 @@ struct CounterDisplayView: View {
                 } else if key != nil {
                     ProgressView()
                 } else {
-                    Text(language == .chinese ? "等待发言" : language == .japanese ? "発言を待っています" : "Waiting for speech")
+                    Text(waitingLabel(language))
                         .font(.title2).foregroundStyle(AudioTheme.secondary)
                 }
             }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(18)
@@ -134,11 +134,23 @@ struct CounterDisplayView: View {
         .id(language.rawValue + (key?.id.uuidString ?? ""))
     }
 
+    private func waitingLabel(_ lang: AppLanguage) -> String {
+        switch lang {
+        case .chinese: return "等待发言"
+        case .english: return "Waiting for speech"
+        case .japanese: return "発言を待っています"
+        case .korean: return "발언 대기 중"
+        default: return "…"
+        }
+    }
+
     private func originalLabel(_ lang: AppLanguage) -> String {
         switch lang {
         case .chinese: return "原文 · 暂无译文"
         case .english: return "Original · Translation unavailable"
         case .japanese: return "原文 · 翻訳なし"
+        case .korean: return "원문 · 번역 없음"
+        default: return lang.nativeName
         }
     }
 

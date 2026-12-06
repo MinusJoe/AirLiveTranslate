@@ -61,7 +61,7 @@ struct MeetingMinutesView: View {
                 } else {
                     Section {
                         if linksToModelCenter {
-                            NavigationLink("模型中心 · " + (preferences.remote(for: .summary)?.model ?? "Apple 智能")) { ModelCenterDestination() }
+                            NavigationLink("模型中心 · " + (preferences.remote(for: .summary)?.model ?? "Apple 智能")) { ModelCenterDestination(showServices: true) }
                                 .disabled(request != nil)
                         } else {
                             VStack(alignment: .leading, spacing: 4) {

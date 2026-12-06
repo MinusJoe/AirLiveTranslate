@@ -42,6 +42,7 @@ struct DialogueEntry: Identifiable, Equatable {
     var party: VoiceParty?
     var sourceLanguage: AppLanguage?
     var translatedLanguage: AppLanguage?
+    var missingPack: LiveLanguagePair?
     var partnerLanguage: AppLanguage?
     var overlapping = false
     var manuallyAssigned = false
@@ -99,6 +100,7 @@ struct DialogueEditor: Identifiable {
     let purpose: Purpose
     let language: AppLanguage
     var initialText = ""
+    var partnerPrompt: String? = nil
 
     func accepts(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -140,11 +142,11 @@ struct DialogueTranscript {
     }
 
     mutating func addSpoken(_ line: GroupUtterance, translation: String, party: VoiceParty,
-                            direction: GroupDirection?, partner: AppLanguage) {
+                            direction: GroupDirection?, partner: AppLanguage, missingPack: LiveLanguagePair? = nil) {
         let kind: DialogueEntry.Kind = direction.flatMap { $0.isOutgoingReply ? .reply($0.target) : nil } ?? .heard
         entries.append(DialogueEntry(id: UUID(), original: line.text, translated: translation,
                                      kind: kind, party: party, sourceLanguage: line.source,
-                                     translatedLanguage: direction?.target, partnerLanguage: partner, overlapping: line.mixed))
+                                     translatedLanguage: direction?.target, missingPack: missingPack, partnerLanguage: partner, overlapping: line.mixed))
         trim()
     }
 
@@ -193,8 +195,18 @@ struct DialogueTranscript {
         entries[index].sourceLanguage = source
         entries[index].translatedLanguage = target
         entries[index].translated = translation
+        entries[index].missingPack = nil
         entries[index].manuallyAssigned = true
         return entries[index]
+    }
+
+    mutating func completeLocalEntry(_ id: UUID, pair: LiveLanguagePair, text: String) -> Bool {
+        guard !text.isEmpty, let i = entries.firstIndex(where: { $0.id == id }),
+              entries[i].missingPack == pair, entries[i].supersededBy == nil, entries[i].translated.isEmpty else { return false }
+        entries[i].translated = text
+        entries[i].translatedLanguage = pair.target
+        entries[i].missingPack = nil
+        return true
     }
 
     private mutating func trim() {
@@ -207,6 +219,15 @@ enum DialogueQuestion: Identifiable, Equatable, CaseIterable {
     static let allCases: [Self] = [.repeatLast, .slower, .writeNumber]
     var id: String { label }
 
+    var shortLabel: String {
+        switch self {
+        case .repeatLast: return "重复"
+        case .slower: return "慢一点"
+        case .writeNumber: return "写数字"
+        case .confirm: return label
+        }
+    }
+
     var label: String {
         switch self {
         case .repeatLast: return "请再说一遍"
@@ -216,19 +237,43 @@ enum DialogueQuestion: Identifiable, Equatable, CaseIterable {
         }
     }
 
+    var prompt: String {
+        if case .confirm(let value) = self { return "请问，您刚才说的是 \(value) 吗？" }
+        return label
+    }
+
     func phrase(in language: AppLanguage) -> String? {
         switch (self, language) {
         case (.repeatLast, .english): return "Could you say that again, please?"
         case (.repeatLast, .japanese): return "すみません、もう一度言っていただけますか。"
         case (.slower, .english): return "Could you speak a little more slowly, please?"
         case (.slower, .japanese): return "もう少しゆっくり話していただけますか。"
-        case (.writeNumber, .english): return "Could you type that on my phone, please?"
-        case (.writeNumber, .japanese): return "こちらの画面に入力していただけますか。"
+        case (.writeNumber, .english): return "Could you type the number on my phone, please?"
+        case (.writeNumber, .japanese): return "こちらの画面に数字を入力していただけますか。"
         case (.confirm(let value), .english): return "Just to check, did you say \(value)?"
         case (.confirm(let value), .japanese): return "確認ですが、\(value)とおっしゃいましたか。"
-        case (_, .chinese): return nil
+        case (.repeatLast, .korean): return "다시 한번 말씀해 주시겠어요?"
+        case (.slower, .korean): return "조금만 더 천천히 말씀해 주시겠어요?"
+        case (.writeNumber, .korean): return "제 휴대폰에 숫자를 입력해 주시겠어요?"
+        case (.confirm(let value), .korean): return "\(value)라고 하셨나요?"
+        default:
+            guard let phrases = Self.travelPhrases[language.rawValue] else { return nil }
+            switch self {
+            case .repeatLast: return phrases.again
+            case .slower: return phrases.slower
+            case .writeNumber: return phrases.number
+            case .confirm: return nil
+            }
         }
     }
+
+    private static let travelPhrases: [String: (again: String, slower: String, number: String)] = [
+        "fr": ("Pourriez-vous répéter, s’il vous plaît ?", "Pourriez-vous parler un peu plus lentement ?", "Pourriez-vous saisir le nombre sur mon téléphone ?"),
+        "es": ("¿Podría repetirlo, por favor?", "¿Podría hablar un poco más despacio?", "¿Podría escribir el número en mi teléfono?"),
+        "de": ("Könnten Sie das bitte wiederholen?", "Könnten Sie bitte etwas langsamer sprechen?", "Könnten Sie die Zahl bitte auf meinem Handy eingeben?"),
+        "it": ("Potrebbe ripetere, per favore?", "Potrebbe parlare un po’ più lentamente?", "Potrebbe digitare il numero sul mio telefono?"),
+        "pt": ("Pode repetir, por favor?", "Pode falar um pouco mais devagar?", "Pode digitar o número no meu telefone?")
+    ]
 
     private static let spokenNumber = { () -> NSRegularExpression? in
         let words = "(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand|million)"

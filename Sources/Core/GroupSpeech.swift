@@ -66,18 +66,53 @@ struct GroupUtterance: Sendable {
     let mixed: Bool
 }
 
+enum SpokenLanguage {
+    static func whisper(tag: String, logProbability: Float?) -> AppLanguage? {
+        guard let score = logProbability, score.isFinite, score <= 0, score >= log(Float(0.60)) else { return nil }
+        return AppLanguage(rawValue: tag)
+    }
+
+    static func identify(tag: String?, probability: Float) -> AppLanguage? {
+        guard probability.isFinite, probability >= 0.60, probability <= 1 else { return nil }
+        switch tag {
+        case "en": return .english
+        case "ja": return .japanese
+        case "ko": return .korean
+        case "zh": return .chinese
+        default: return nil
+        }
+    }
+
+    static func originalOnlyReason(source: AppLanguage?, target: AppLanguage) -> String? {
+        guard let source else { return "语种未确定" }
+        return source == target ? "与目标语言相同" : nil
+    }
+}
+
+struct TimedSpeechClip {
+    let samples: [Float]
+    let endFrame: Int64
+    var start: Double { Double(endFrame - Int64(samples.count)) / 16_000 }
+    var end: Double { Double(endFrame) / 16_000 }
+}
+
 struct GroupDirection {
     let target: AppLanguage
+    let partnerLanguage: AppLanguage
+    let nextReplyLanguage: AppLanguage
     let isOutgoingReply: Bool
     let automaticHeadphones: Bool
 
     init(source: AppLanguage, partner: AppLanguage, party: VoiceParty, enrolled: Bool, mixed: Bool,
-         device: DialogueDevice = .headphones) {
+         device: DialogueDevice = .headphones, automatic: Bool = false) {
         let outgoing = party == .wearer || party == .chineseSide || (party == .unidentified && source == .chinese)
-        target = outgoing ? partner : .chinese
+        let foreignGuest = automatic && !outgoing && source != .chinese
+        partnerLanguage = foreignGuest ? source : partner
+        nextReplyLanguage = foreignGuest && !mixed && (!enrolled || party != .unidentified) ? source : partner
+        target = outgoing ? partnerLanguage : .chinese
         isOutgoingReply = outgoing && !mixed
         // A poor embedding in an enrolled conversation might actually be the wearer.
-        automaticHeadphones = device == .headphones && !outgoing && source == partner && !mixed
+        automaticHeadphones = device == .headphones && !outgoing && source == partnerLanguage && !mixed
             && (party != .unidentified || !enrolled)
     }
 }
@@ -92,16 +127,26 @@ struct UtteranceWindower {
     private var voicedFrames = 0
     private var noise: Float = 0.001
     let enrollment: Bool
+    private let fast: Bool
+    private var processedFrames: Int64 = 0
 
-    init(enrollment: Bool = false) { self.enrollment = enrollment }
+    init(enrollment: Bool = false, fast: Bool = false) {
+        self.enrollment = enrollment
+        self.fast = fast
+    }
 
     mutating func append(_ samples: [Float]) -> [[Float]] {
+        appendTimed(samples).map(\.samples)
+    }
+
+    mutating func appendTimed(_ samples: [Float]) -> [TimedSpeechClip] {
         remainder.append(contentsOf: samples)
-        var result: [[Float]] = []
+        var result: [TimedSpeechClip] = []
         var offset = 0
         while offset + frameSize <= remainder.count {
             let frame = Array(remainder[offset..<offset + frameSize])
             offset += frameSize
+            processedFrames += Int64(frameSize)
             let rms = sqrt(frame.reduce(0) { $0 + $1 * $1 } / Float(frameSize))
             let voiced = rms > max(0.0025, noise * 2.6)
             if audio.isEmpty && !voiced {
@@ -113,7 +158,7 @@ struct UtteranceWindower {
             if audio.isEmpty { audio = lead.flatMap { $0 }; lead.removeAll(keepingCapacity: true) }
             audio.append(contentsOf: frame)
             if voiced { voicedFrames += 1; quietFrames = 0 } else { quietFrames += 1 }
-            if quietFrames >= (enrollment ? 50 : 23) || audio.count >= (enrollment ? 9 : 7) * 16_000 {
+            if quietFrames >= (enrollment ? 50 : fast ? 15 : 23) || audio.count >= (enrollment ? 9 : fast ? 4 : 7) * 16_000 {
                 if let clip = take() { result.append(clip) }
             }
         }
@@ -122,14 +167,19 @@ struct UtteranceWindower {
     }
 
     mutating func finish() -> [Float]? {
+        finishTimed()?.samples
+    }
+
+    mutating func finishTimed() -> TimedSpeechClip? {
+        processedFrames += Int64(remainder.count)
         if !audio.isEmpty { audio.append(contentsOf: remainder) }
         remainder.removeAll()
         return take()
     }
 
-    private mutating func take() -> [Float]? {
+    private mutating func take() -> TimedSpeechClip? {
         defer { audio = []; quietFrames = 0; voicedFrames = 0 }
         guard voicedFrames >= (enrollment ? 135 : 9) else { return nil }
-        return audio
+        return TimedSpeechClip(samples: audio, endFrame: processedFrames)
     }
 }

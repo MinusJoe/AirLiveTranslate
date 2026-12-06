@@ -11,10 +11,8 @@ struct SettingsView: View {
     var body: some View {
         List {
             Section {
-                Picker("翻译方向", selection: Binding(get: { model.languagePair }, set: model.selectLanguagePair)) {
-                    ForEach(LiveLanguagePair.options, id: \.self) { pair in
-                        Text(verbatim: pair.label).tag(pair)
-                    }
+                NavigationLink { LiveDirectionSettings(model: model) } label: {
+                    LabeledContent("翻译方向", value: model.sourceLabel + " → " + model.target.name)
                 }.disabled(!model.canConfigure)
                 if LiveAudioInput.supportsAppPlayback {
                     Picker("听译来源", selection: $model.liveInput) {
@@ -59,7 +57,9 @@ private struct AdvancedListeningSettings: View {
                         ForEach(CaptureSource.allCases) { Text($0.name).tag($0) }
                     }.disabled(!model.canSelectMicrophone)
                 }
-                if model.availableVariants.isEmpty {
+                if model.automaticSource {
+                    LabeledContent("识别模型", value: "Whisper Base")
+                } else if model.availableVariants.isEmpty {
                     LabeledContent("识别地区", value: "暂无可选地区")
                 } else {
                     Picker("识别地区", selection: $model.sourceVariant) {
@@ -119,7 +119,7 @@ private struct ListeningDeviceStatus: View {
                 }
                 LabeledContent("输入", value: model.snapshot.inputName)
                 LabeledContent("输出", value: model.snapshot.outputName)
-                LabeledContent("实际识别地区", value: model.actualLocaleIdentifier)
+                LabeledContent(model.automaticSource ? "最近识别语种" : "实际识别地区", value: model.actualLocaleIdentifier)
                 Text(model.inputActive ? "本次启动检测" : "上次检测结果，当前未收音")
                     .font(.caption).foregroundStyle(.secondary)
                 Text(model.snapshot.detail).font(.caption).foregroundStyle(.secondary)
@@ -198,6 +198,8 @@ private struct CaptionSizeControl: View {
         case .chinese: return "请在上午 9:00 前还车。"
         case .english: return "Please return the car by 9:00 AM."
         case .japanese: return "午前9:00までに車を返してください。"
+        case .korean: return "오전 9:00까지 차를 반납해 주세요."
+        default: return language.nativeName + " · 09:00"
         }
     }
 

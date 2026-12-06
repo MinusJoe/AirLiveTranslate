@@ -32,8 +32,15 @@ enum AirLiveSymbol: String, CaseIterable {
     case models = "square.3.layers.3d"
     case more = "ellipsis.circle"
     case followUp = "questionmark.bubble"
+    case repeatQuestion = "arrow.counterclockwise"
+    case slowQuestion = "tortoise"
+    case writeNumber = "number"
     case typeReply = "keyboard"
     case download = "arrow.down.circle"
+    case cached = "internaldrive"
+    case retry = "arrow.clockwise.circle"
+    case unavailable = "minus.circle"
+    case languages = "globe"
     case edit = "pencil.circle"
 }
 
@@ -46,6 +53,17 @@ extension DialoguePlayback {
         switch self {
         case .earpiece: return .headphones
         case .phoneSpeaker: return .speaker
+        }
+    }
+}
+
+extension DialogueQuestion {
+    var symbol: AirLiveSymbol {
+        switch self {
+        case .repeatLast: return .repeatQuestion
+        case .slower: return .slowQuestion
+        case .writeNumber: return .writeNumber
+        case .confirm: return .followUp
         }
     }
 }

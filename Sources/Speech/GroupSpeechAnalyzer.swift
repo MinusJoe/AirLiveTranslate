@@ -4,24 +4,32 @@ import FluidAudio
 /// One microphone FIFO, one ordered consumer. Neither audio nor speaker vectors
 /// are sent to model hosting services.
 actor GroupSpeechAnalyzer {
-    private var asr: SenseVoiceManager?
+    private var asr: MultilingualSpeech?
     private var speakerModels: DiarizerModels?
 
-    func prepare(enrollment: Bool, library: ModelLibrary) async throws {
+    func prepare(enrollment: Bool, wide: Bool, library: ModelLibrary) async throws {
         if speakerModels == nil { speakerModels = try await library.loadSpeakers() }
         try Task.checkCancellation()
-        if !enrollment, asr == nil { asr = try await library.loadMultilingual() }
+        if !enrollment, asr == nil {
+            if wide {
+                let engine = try await library.loadWorldSpeech()
+                asr = MultilingualSpeech(whisper: engine)
+            } else {
+                let manager = try await library.loadMultilingual()
+                asr = MultilingualSpeech(manager: manager)
+            }
+        }
         try Task.checkCancellation()
     }
 
-    func consume(_ fifo: BufferedMicrophoneAudio, enrollment: Bool,
+    func consume(_ fifo: BufferedMicrophoneAudio, enrollment: Bool, fast: Bool = false,
                  receive: @escaping @MainActor (GroupUtterance) async throws -> Void,
                  register: @escaping @MainActor ([Float]) throws -> Void) async throws {
         guard let speakerModels, let fmt = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)
         else { throw PipelineError.message("声纹模型尚未就绪。") }
         let converter = PCMConverter(to: fmt)
         var reader = fifo.makeReader()
-        var windows = UtteranceWindower(enrollment: enrollment)
+        var windows = UtteranceWindower(enrollment: enrollment, fast: fast && !enrollment)
         var frames = 0
         func ingest(_ pcm: AVAudioPCMBuffer) async throws -> Bool {
             guard let data = pcm.floatChannelData?[0] else { throw PipelineError.message("无法读取对话音频。") }
@@ -98,22 +106,8 @@ actor GroupSpeechAnalyzer {
     private func transcribe(_ audio: [Float], embedding: [Float]?, mixed: Bool,
                             receive: @MainActor (GroupUtterance) async throws -> Void) async throws {
         guard let asr else { throw PipelineError.message("多语种识别模型尚未就绪。") }
-        let result = try await asr.transcribeDetailed(audio: audio)
-        try Task.checkCancellation()
-        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty, result.language != "nospeech" else { return }
-        let scored = result.scores.language.first
-        if scored?.tag == "nospeech", (scored?.probability ?? 0) >= 0.60 { return }
-        if let event = result.event, event.probability >= 0.9,
-           ["BGM", "Laughter", "Applause", "Cough", "Sneeze", "Breath"].contains(event.tag) { return }
-        let source: AppLanguage?
-        let tag = (scored?.probability ?? 0) >= 0.60 ? scored?.tag : nil
-        switch tag {
-        case "zh": source = .chinese
-        case "en": source = .english
-        case "ja": source = .japanese
-        default: source = nil
+        if let line = try await asr.recognize(audio, embedding: embedding, mixed: mixed) {
+            try await receive(line)
         }
-        try await receive(GroupUtterance(text: text, source: source, embedding: embedding, mixed: mixed))
     }
 }

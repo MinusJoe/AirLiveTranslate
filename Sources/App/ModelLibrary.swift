@@ -4,24 +4,36 @@ import FluidAudio
 import Translation
 
 enum ModelResource: Hashable, Sendable {
-    case multilingual, speakers, speech(SpeechVariant), translation(AppLanguage, AppLanguage)
+    case multilingual, worldSpeech, speakers, speech(SpeechVariant), translation(AppLanguage, AppLanguage)
+
+    var verificationKey: String? {
+        switch self {
+        case .worldSpeech: return "models.verified.whisperkit-1.1.1-base"
+        case .multilingual: return "models.verified.sensevoice-small-fp16-v1"
+        case .speakers: return "models.verified.pyannote-wespeaker-v2"
+        case .speech, .translation: return nil
+        }
+    }
     var title: String {
         switch self {
         case .multilingual: return "SenseVoice Small · FP16"
+        case .worldSpeech: return "Whisper Base · 多语种"
         case .speakers: return "Pyannote 分段 + WeSpeaker v2"
         case .speech(let variant): return "Apple 语音识别 · " + variant.name
         case .translation(let from, let to): return "Apple 翻译 · \(from.name) → \(to.name)"
         }
     }
 
-    static func live(variant: SpeechVariant, target: AppLanguage, localTranslation: Bool) -> [Self] {
-        [.speech(variant)] + (localTranslation ? [.translation(variant.language, target)] : [])
+    static func live(variant: SpeechVariant, target: AppLanguage, localTranslation: Bool, automatic: Bool = false) -> [Self] {
+        if automatic { return [.worldSpeech] }
+        return [.speech(variant)] + (localTranslation ? [.translation(variant.language, target)] : [])
     }
 
-    static func dialogue(partner: AppLanguage, enrollment: Bool, localTranslation: Bool) -> [Self] {
+    static func dialogue(partner: AppLanguage, enrollment: Bool, localTranslation: Bool, automatic: Bool = false) -> [Self] {
         if enrollment { return [.speakers] }
-        let pairs: [Self] = localTranslation ? [.translation(.chinese, partner), .translation(partner, .chinese)] : []
-        return pairs + [.speakers, .multilingual]
+        let pairs: [Self] = localTranslation && !automatic ? [.translation(.chinese, partner), .translation(partner, .chinese)] : []
+        let engine: Self = automatic || !AppLanguage.eastAsianModelLanguages.contains(partner) ? .worldSpeech : .multilingual
+        return pairs + [.speakers, engine]
     }
 }
 
@@ -68,6 +80,11 @@ final class SharedModelLoad<Value: Sendable> {
 
 @MainActor
 final class ModelLibrary: ObservableObject {
+    static func translationLanguages() async -> [AppLanguage] {
+        let locales = await LanguageAvailability().supportedLanguages
+        let languages = Set(locales.compactMap { $0.languageCode?.identifier }.compactMap(AppLanguage.init(rawValue:)))
+        return AppLanguage.allCases.filter { languages.contains($0) }
+    }
     @Published private(set) var states: [ModelResource: ModelResourceState] = [:]
     @Published private(set) var translationRequest: TranslationSession.Configuration?
     private var manualPair: ModelResource?
@@ -75,6 +92,9 @@ final class ModelLibrary: ObservableObject {
     private var versions: [ModelResource: UUID] = [:]
     private let speakerLoad = SharedModelLoad<DiarizerModels>()
     private let recognizerLoad = SharedModelLoad<SenseVoiceManager>()
+    private let worldLoad = SharedModelLoad<WhisperSpeech>()
+    private weak var worldRecognizer: WhisperSpeech?
+    private weak var loadedRecognizer: SenseVoiceManager?
     private var speechLoads: [SpeechVariant: SharedModelLoad<Void>] = [:]
     private var pairLoads: [ModelResource: SharedModelLoad<Void>] = [:]
 
@@ -94,6 +114,7 @@ final class ModelLibrary: ObservableObject {
     private func finish(_ kind: ModelResource, _ id: UUID, error: Error? = nil) {
         guard versions[kind] == id else { return }
         versions[kind] = UUID()
+        if let key = kind.verificationKey { UserDefaults.standard.set(error == nil, forKey: key) }
         states[kind] = error.map { .failed($0.localizedDescription) } ?? .installed
     }
 
@@ -127,13 +148,47 @@ final class ModelLibrary: ObservableObject {
     }
 
     func loadMultilingual() async throws -> SenseVoiceManager {
-        try await recognizerLoad.run {
+        if let loadedRecognizer, states[.multilingual] == .cached || states[.multilingual] == .installed {
+            states[.multilingual] = .installed
+            return loadedRecognizer
+        }
+        return try await recognizerLoad.run {
             let id = self.beginLoading(.multilingual)
             do {
                 let manager = try await SenseVoiceManager.load(progressHandler: self.handler(.multilingual, id))
+                self.loadedRecognizer = manager
                 self.finish(.multilingual, id)
                 return manager
             } catch { throw self.failure(.multilingual, id, error) }
+        }
+    }
+
+    func loadWorldSpeech() async throws -> WhisperSpeech {
+        if let worldRecognizer, states[.worldSpeech] == .installed || states[.worldSpeech] == .cached {
+            states[.worldSpeech] = .installed
+            return worldRecognizer
+        }
+        return try await worldLoad.run {
+            let retry: Bool
+            if case .failed = self.states[.worldSpeech] { retry = true } else { retry = false }
+            let id = self.beginLoading(.worldSpeech)
+            do {
+                let model = try await WhisperSpeech.load(recheckWeights: retry) { [weak self] phase, fraction in
+                    Task { @MainActor in
+                        guard let self, self.versions[.worldSpeech] == id else { return }
+                        switch phase {
+                        case .loading:
+                            self.states[.worldSpeech] = .preparing(phase.label, nil)
+                        case .weights:
+                            if self.states[.worldSpeech] == .preparing(WhisperSpeech.PreparationPhase.loading.label, nil) { return }
+                            self.progress(.worldSpeech, id: id, label: phase.label, fraction: fraction)
+                        }
+                    }
+                }
+                self.worldRecognizer = model
+                self.finish(.worldSpeech, id)
+                return model
+            } catch { throw self.failure(.worldSpeech, id, error) }
         }
     }
 
@@ -194,6 +249,7 @@ final class ModelLibrary: ObservableObject {
     func request(_ kind: ModelResource) {
         if case .preparing = states[kind] { return }
         switch kind {
+        case .worldSpeech: Task { _ = try? await loadWorldSpeech() }
         case .multilingual: Task { _ = try? await loadMultilingual() }
         case .speakers: Task { _ = try? await loadSpeakers() }
         case .speech(let variant): Task { try? await installSpeech(variant) }
@@ -231,12 +287,16 @@ final class ModelLibrary: ObservableObject {
                 case .supported: status = .missing
                 default: status = .unavailable("系统不支持这个语言对")
                 }
-            case .multilingual, .speakers:
+            case .multilingual, .worldSpeech, .speakers:
                 let cached = await Task.detached(priority: .utility) { Self.cached(kind) }.value
-                status = cached ? .cached : .missing
+                let verified = kind.verificationKey.map { UserDefaults.standard.bool(forKey: $0) } ?? false
+                status = cached ? (verified ? .installed : .cached) : .missing
             }
             guard !Task.isCancelled else { return }
             if versions[kind] == version {
+                if status == .missing, let key = kind.verificationKey {
+                    UserDefaults.standard.removeObject(forKey: key)
+                }
                 if case .failed = states[kind], status == .missing || status == .cached { continue }
                 if states[kind] == .installed && status == .cached { continue }
                 states[kind] = status
@@ -245,7 +305,7 @@ final class ModelLibrary: ObservableObject {
     }
 
     /// Check only resources used by this session. These probes do not install anything.
-    func checkForStartup(_ kinds: [ModelResource]) async throws {
+    func checkForStartup(_ kinds: [ModelResource], allowUnavailablePairs: Bool = false) async throws {
         await withTaskGroup(of: Void.self) { group in
             for kind in kinds {
                 if case .failed = states[kind] { states[kind] = .checking }
@@ -254,6 +314,7 @@ final class ModelLibrary: ObservableObject {
         }
         try Task.checkCancellation()
         for kind in kinds {
+            if allowUnavailablePairs, case .translation = kind { continue }
             if case .unavailable(let reason) = states[kind] { throw PipelineError.message("\(kind.title)：\(reason)") }
         }
     }
@@ -264,6 +325,7 @@ final class ModelLibrary: ObservableObject {
     }
 
     nonisolated private static func cached(_ kind: ModelResource) -> Bool {
+        if kind == .worldSpeech { return WhisperSpeech.hasLocalAssets() }
         if kind == .multilingual {
             return SenseVoiceModels.modelsExist(at: MLModelConfigurationUtils.defaultModelsDirectory(for: .senseVoiceSmall))
         }
