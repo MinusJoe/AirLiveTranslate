@@ -68,15 +68,17 @@ actor UpdateFileCache {
     }
 
     private func matches(_ file: URL, _ release: AppRelease) throws -> Bool {
-        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize
-        guard let size, Int64(size) == release.bytes else { return false }
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
         var hash = SHA256()
+        var bytesRead: Int64 = 0
         while let block = try input.read(upToCount: 256 * 1024), !block.isEmpty {
             try Task.checkCancellation()
+            bytesRead += Int64(block.count)
+            guard bytesRead <= release.bytes else { return false }
             hash.update(data: block)
         }
+        guard bytesRead == release.bytes else { return false }
         return hash.finalize().map { String(format: "%02x", $0) }.joined() == release.sha256
     }
 
