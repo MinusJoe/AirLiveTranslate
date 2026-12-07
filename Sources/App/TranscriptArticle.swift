@@ -27,7 +27,9 @@ struct TranscriptToolsRow<Language: View, Tool: View>: View {
                     wrapped
                 }
             }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .transcriptToolFont()
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var wrapped: some View {
@@ -43,7 +45,6 @@ struct TranscriptToolsRow<Language: View, Tool: View>: View {
 
 struct TranscriptLayoutTags: View {
     @Binding var layout: TranscriptLayout
-    @ScaledMetric(relativeTo: .caption2) private var labelSize: CGFloat = 10
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
 
     var body: some View {
@@ -59,7 +60,7 @@ struct TranscriptLayoutTags: View {
                         }
                         Text(item.title)
                     }
-                    .font(.system(size: labelSize, weight: selected ? .bold : .medium))
+                    .transcriptToolFont(selected ? .bold : .medium)
                     .foregroundStyle(selected ? Color.white : AudioTheme.secondary)
                     .padding(.horizontal, 5).padding(.vertical, 12)
                     .frame(minWidth: 36, minHeight: 44)

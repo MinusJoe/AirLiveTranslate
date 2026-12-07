@@ -18,6 +18,9 @@ enum ClauseBoundary {
     private static let englishDependent = rule(#"\b(?:if|unless|whether|although|because|until|when|while|either|between|that|which|who|whose|not\s+only|as\s+long\s+as)\b"#)
     private static let englishOpenEnd = rule(#"(?:\b(?:a|an|the|my|your|our|their|this|these|to|of|for|from|at|by|with|into|about|on|as|than|and|but|or|not|no|only|is|are|was|were|can|could|will|would|should|must|have|has|had|think|thought|said|told|believe|believed|know|knew|sure|mean)|[-+.$£¥€])$"#)
     private static let englishStandaloneEnd = rule(#"\b(?:ready|complete|completed|finished|done|approved|available|closed|open|over|started|delivered|arrived)$"#)
+    private static let englishContrast = rule(#"\b(?:but|however|whereas)\s+(?:(?:the|your|our|their|this|that)\s+)?[a-z]+\s+(?:is|are|was|were|can|will|starts?|ends?|opens?|closes?|costs?|includes?|requires?)\s+[a-z0-9]+"#)
+    private static let koreanRestart = rule(#"(?:그리고|하지만|그런데|그래서|다만)\s+[가-힣]{2,}"#)
+    private static let koreanEnding = rule(#"(?:습니다|입니다|합니다|됩니다|있어요|없어요|예요|이에요|해요|세요)$"#)
 
     private static let chineseRestart = rule(#"(?:(?:但(?:是)?|不过|不過|然后|然後|所以|因此|接下来|接下來|同时|同時|而且|另外)[，,、\s]*)?(?:我们|我們|他们|他們|你们|你們|我|他|她|你|大家|团队|團隊)(?:接下来|接下來|现在|現在|明天|随后|隨後|已经|已經|还|還|也|就|再|将|將)*(?:可以|会|會|计划|計劃|准备|準備|要|需要|开始|開始|决定|決定|进行|進行)\p{Han}"#)
     private static let chineseStandaloneEnd = rule(#"(?:了|完毕|完畢|完成|结束|結束|通过|通過|就绪|就緒|到齐|到齊|收到|到达|到達|生效|公布|确定|確定)$"#)
@@ -38,19 +41,40 @@ enum ClauseBoundary {
         regex.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
     }
 
-    static func candidates(in characters: [Character], after start: Int, language: AppLanguage) -> [Int] {
+    static func needsMoreContext(_ text: String, language: AppLanguage) -> Bool {
+        let clause = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch language {
+        case .english: return matches(englishDependent, clause) || matches(englishOpenEnd, clause)
+        case .chinese: return matches(chineseDependent, clause)
+        case .japanese: return matches(japaneseDependent, clause)
+        default: return false
+        }
+    }
+
+    static func candidates(in characters: [Character], after start: Int, language: AppLanguage, simultaneous: Bool = false) -> [Int] {
         // Scope grammar work per partial. Unusually long/ambiguous clauses can still
         // be delivered by the existing sentence/final paths without truncating text.
         let text = String(characters.dropFirst(start).prefix(512))
-        let restart: NSRegularExpression
+        let restarts: [NSRegularExpression]
         switch language {
-        case .english: restart = englishRestart
-        case .chinese: restart = chineseRestart
-        case .japanese: restart = japaneseRestart
-        default: return [] // Sentence punctuation and final results still commit Korean.
+        case .english: restarts = simultaneous ? [englishRestart, englishContrast] : [englishRestart]
+        case .chinese: restarts = [chineseRestart]
+        case .japanese: restarts = [japaneseRestart]
+        case .korean where simultaneous: restarts = [koreanRestart]
+        default: restarts = []
         }
         var offsets: [Int] = []
-        for match in restart.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
+        if simultaneous {
+            // The recognizer also supplies punctuation for locales without a clause grammar.
+            for cut in text.indices where ";；؛".contains(text[cut]) {
+                let left = text[..<cut], right = text[text.index(after: cut)...]
+                guard left.filter(\.isLetter).count >= 6, right.filter(\.isLetter).count >= 3 else { continue }
+                if needsMoreContext(String(left), language: language) { continue }
+                offsets.append(start + text.distance(from: text.startIndex, to: text.index(after: cut)))
+            }
+        }
+        let range = NSRange(text.startIndex..., in: text)
+        for match in restarts.flatMap({ $0.matches(in: text, range: range) }) {
             guard let range = Range(match.range, in: text) else { continue }
             let left = text[..<range.lowerBound]
             // Keep separators on the draft side: punctuation insertion at the cut
@@ -66,7 +90,7 @@ enum ClauseBoundary {
                       !matches(englishDependent, clause),
                       !matches(englishOpenEnd, clause) else { continue }
                 let marker = text[range].lowercased().split(whereSeparator: \.isWhitespace).first
-                let explicit = ["and", "but", "so", "then", "however", "meanwhile"].contains(String(marker ?? ""))
+                let explicit = ["and", "but", "so", "then", "however", "meanwhile", "whereas"].contains(String(marker ?? ""))
                 let hasSeparator = left[cut...].contains { ",;".contains($0) }
                 guard explicit || hasSeparator || matches(englishStandaloneEnd, clause) else { continue }
             case .chinese:
@@ -74,10 +98,12 @@ enum ClauseBoundary {
                       matches(chineseStandaloneEnd, clause) || (matches(chinesePredicate, clause) && !clause.hasSuffix("的")) else { continue }
             case .japanese:
                 guard matches(japaneseEnd, clause), !matches(japaneseDependent, clause) else { continue }
+            case .korean:
+                guard matches(koreanEnding, clause) else { continue }
             default: continue
             }
             offsets.append(start + text.distance(from: text.startIndex, to: cut))
         }
-        return offsets
+        return simultaneous ? Array(Set(offsets)).sorted() : offsets
     }
 }

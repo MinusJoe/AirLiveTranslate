@@ -135,6 +135,13 @@ struct UtteranceWindower {
         self.fast = fast
     }
 
+    var maximumSeconds: Int { enrollment ? 9 : fast ? 4 : 7 }
+
+    var partialClip: TimedSpeechClip? {
+        guard !enrollment, voicedFrames >= 9, quietFrames == 0 else { return nil }
+        return TimedSpeechClip(samples: audio, endFrame: processedFrames)
+    }
+
     mutating func append(_ samples: [Float]) -> [[Float]] {
         appendTimed(samples).map(\.samples)
     }
@@ -158,7 +165,7 @@ struct UtteranceWindower {
             if audio.isEmpty { audio = lead.flatMap { $0 }; lead.removeAll(keepingCapacity: true) }
             audio.append(contentsOf: frame)
             if voiced { voicedFrames += 1; quietFrames = 0 } else { quietFrames += 1 }
-            if quietFrames >= (enrollment ? 50 : fast ? 15 : 23) || audio.count >= (enrollment ? 9 : fast ? 4 : 7) * 16_000 {
+            if quietFrames >= (enrollment ? 50 : fast ? 15 : 23) || audio.count >= maximumSeconds * 16_000 {
                 if let clip = take() { result.append(clip) }
             }
         }

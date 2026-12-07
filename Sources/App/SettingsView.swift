@@ -36,6 +36,7 @@ struct SettingsView: View {
                 NavigationLink("更多设置") {
                     AdvancedListeningSettings(model: model, highlightInformation: $highlightInformation)
                 }
+                NavigationLink("软件更新") { SoftwareUpdateView() }
             }.surfaceRow()
         }
         .settingsList()
@@ -66,7 +67,11 @@ private struct AdvancedListeningSettings: View {
                         LabeledContent("识别地区", value: model.sourceVariant.name)
                     }.disabled(!model.canConfigure)
                 }
-                Toggle("快速响应", isOn: $model.lowLatencyEnabled).disabled(!model.canConfigure)
+                if model.interpretationMode == .simultaneous {
+                    LabeledContent("同声传译", value: "稳定分句提前播出")
+                } else {
+                    Toggle("快速响应", isOn: $model.lowLatencyEnabled).disabled(!model.canConfigure)
+                }
                 Button(model.resourcesReady ? "重新检查语言资源" : "准备离线语言") { model.requestPreparation() }
                     .disabled(!model.canConfigure)
                 if model.state == .preparing || model.state == .failed {
@@ -93,6 +98,7 @@ private struct AdvancedListeningSettings: View {
             } header: { AudioSectionTitle("字幕") }.surfaceRow()
             Section {
                 NavigationLink("设备状态") { ListeningDeviceStatus(model: model) }
+                NavigationLink("控制中心听译") { ListeningControlStatus(model: model) }
             }.surfaceRow()
         }
         .settingsList().navigationTitle("更多设置").navigationBarTitleDisplayMode(.inline)

@@ -50,6 +50,16 @@ enum AudioTheme {
     static let headline = Font.title.weight(.bold)
 }
 
+private struct TranscriptToolTypography: ViewModifier {
+    let weight: Font.Weight
+    @ScaledMetric(relativeTo: .subheadline) private var points: CGFloat = 14
+    @Environment(\.airLiveTypeface) private var typeface
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: points, weight: weight, design: typeface.design))
+    }
+}
+
 private struct CaptionTypography: ViewModifier {
     let scale: CGFloat
     @AppStorage(CaptionSize.key) private var points = CaptionSize.standard
@@ -203,6 +213,10 @@ extension View {
     }
 
     func captionLine(scale: CGFloat = 1) -> some View { modifier(CaptionTypography(scale: scale)) }
+
+    func transcriptToolFont(_ weight: Font.Weight = .regular) -> some View {
+        modifier(TranscriptToolTypography(weight: weight))
+    }
 
     func captionCard(emphasized: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)

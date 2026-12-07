@@ -2,6 +2,12 @@ import ActivityKit
 import AppIntents
 import Foundation
 
+enum ListeningControlIdentity {
+    // Keep this stable so previously added Control Center tiles can reload.
+    static let kind = "AirLive.ListeningControl"
+    static let symbol = "mic.fill"
+}
+
 struct ListeningActivityAttributes: ActivityAttributes {
     enum Phase: String, Codable, Hashable {
         case connecting, buffering, listening, paused, failed
@@ -27,6 +33,8 @@ private enum ControlHostError: LocalizedError {
 struct ToggleListeningIntent: AudioRecordingIntent, LiveActivityIntent {
     static let title: LocalizedStringResource = "开始或暂停实时听译"
     static let supportedModes: IntentModes = .background
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
 
     @MainActor func perform() async throws -> some IntentResult {
         try await toggle()
@@ -53,6 +61,8 @@ struct ToggleListeningIntent: AudioRecordingIntent, LiveActivityIntent {
 struct PauseListeningIntent: LiveActivityIntent {
     static let title: LocalizedStringResource = "暂停这次听译"
     static let supportedModes: IntentModes = .background
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
     static let isDiscoverable = false
     @Parameter(title: "听译会话") var sessionID: String
 

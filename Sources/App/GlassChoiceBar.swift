@@ -125,7 +125,8 @@ private struct LensTouchSurface: UIViewRepresentable {
 }
 
 struct GlassChoiceBar<Value: Hashable>: View {
-    @ScaledMetric(relativeTo: .footnote) private var segmentWidth: CGFloat = 106
+    @ScaledMetric private var segmentWidth: CGFloat
+    let labelStyle: Font.TextStyle
     let title: String
     @Binding var selection: Value
     let choices: [GlassChoice<Value>]
@@ -134,8 +135,10 @@ struct GlassChoiceBar<Value: Hashable>: View {
     @Environment(\.isEnabled) private var enabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    init(_ title: String, selection: Binding<Value>, choices: [GlassChoice<Value>]) {
+    init(_ title: String, selection: Binding<Value>, labelStyle: Font.TextStyle = .footnote, choices: [GlassChoice<Value>]) {
         self.title = title
+        self.labelStyle = labelStyle
+        _segmentWidth = ScaledMetric(wrappedValue: 106, relativeTo: labelStyle)
         _selection = selection
         self.choices = choices
     }
@@ -169,7 +172,7 @@ struct GlassChoiceBar<Value: Hashable>: View {
                         if let symbol = choice.symbol { Image(airLive: symbol).accessibilityHidden(true) }
                         Text(choice.title).multilineTextAlignment(.center)
                     }
-                    .font(.footnote.weight(.semibold))
+                    .font(.system(labelStyle, weight: .semibold))
                     .foregroundStyle(i == highlighted ? AudioTheme.accent : AudioTheme.secondary)
                     .padding(.horizontal, 4).padding(.vertical, 9)
                     .frame(maxWidth: .infinity, minHeight: 44).contentShape(Rectangle())

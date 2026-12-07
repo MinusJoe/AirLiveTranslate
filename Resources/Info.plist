@@ -3,6 +3,7 @@
 <plist version="1.0"><dict>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
   <key>CFBundleDisplayName</key><string>AirLive</string>
+  <key>AirLiveUpdateFeedURL</key><string>https://github.com/MinusJoe/AirLiveTranslate/releases/latest/download/AirLiveTranslate-unsigned.json</string>
   <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>

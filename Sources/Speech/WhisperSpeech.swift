@@ -1,6 +1,12 @@
 import Foundation
 import WhisperKit
 
+struct WhisperTranscript: Sendable {
+    let text: String
+    let source: AppLanguage?
+    let boundaries: [TextAudioBoundary]
+}
+
 /// Multilingual Base weights and tokenizer stay in the application's model cache.
 actor WhisperSpeech {
     enum PreparationPhase: Sendable {
@@ -14,7 +20,7 @@ actor WhisperSpeech {
     }
 
     private let engine: WhisperKit
-    private var inFlight: Task<(String, AppLanguage?)?, Error>?
+    private var inFlight: Task<WhisperTranscript?, Error>?
     private var generation = UUID()
     private init(engine: WhisperKit) { self.engine = engine }
 
@@ -64,27 +70,32 @@ actor WhisperSpeech {
         return WhisperSpeech(engine: engine)
     }
 
-    func recognize(_ samples: [Float]) async throws -> (String, AppLanguage?)? {
+    func recognize(_ samples: [Float], alignWords: Bool = false) async throws -> WhisperTranscript? {
         // Route changes can cancel an in-flight clip and immediately start the next FIFO.
         // WhisperKit uses shared decoder buffers, so wait for the old call to actually exit.
         let previous = inFlight
         let token = UUID()
         generation = token
-        let task = Task<(String, AppLanguage?)?, Error> {
+        let task = Task<WhisperTranscript?, Error> {
             _ = try? await previous?.value
             try Task.checkCancellation()
             // This spelling is the public audio-array API in WhisperKit 1.1.1.
             let detected = try await engine.detectLangauge(audioArray: samples)
             try Task.checkCancellation()
             let source = SpokenLanguage.whisper(tag: detected.language, logProbability: detected.langProbs[detected.language])
-            let options = DecodingOptions(language: detected.language, temperatureFallbackCount: 1,
-                                          detectLanguage: false, skipSpecialTokens: true, concurrentWorkerCount: 1)
+            let timed = alignWords && engine.textDecoder.supportsWordTimestamps
+            let options = DecodingOptions(language: detected.language, temperatureFallbackCount: alignWords ? 0 : 1,
+                                          detectLanguage: false, skipSpecialTokens: true, wordTimestamps: timed,
+                                          concurrentWorkerCount: 1)
             let results: [TranscriptionResult] = try await engine.transcribe(audioArray: samples, decodeOptions: options)
             try Task.checkCancellation()
-            let text = results.flatMap(\.segments)
+            let segments = results.flatMap(\.segments)
                 .filter { !($0.noSpeechProb >= 0.6 && $0.avgLogprob < -1) }
-                .map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
-            return text.isEmpty ? nil : (text, source)
+            let text = segments.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { return nil }
+            let words = timed ? segments.flatMap { $0.words ?? [] }.map { TimedWord(text: $0.word, end: Double($0.end)) } : []
+            let boundaries = alignedWordEnds(text: text, words: words, duration: Double(samples.count) / 16_000)
+            return WhisperTranscript(text: text, source: source, boundaries: boundaries)
         }
         inFlight = task
         defer { if generation == token { inFlight = nil } }

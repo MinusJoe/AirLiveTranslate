@@ -8,6 +8,7 @@ from pathlib import Path
 import plistlib
 import stat
 import struct
+from urllib.parse import quote, urlsplit
 import zipfile
 
 
@@ -47,7 +48,17 @@ def validate_app(app):
     return info
 
 
-def package(app, destination):
+DEFAULT_DOWNLOAD_BASE = 'https://github.com/MinusJoe/AirLiveTranslate/releases/download'
+
+
+def release_asset_url(base, tag, filename):
+    parts = urlsplit(base)
+    if parts.scheme != 'https' or not parts.hostname or parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+        raise ValueError('The update download base must be an HTTPS URL without credentials, query or fragment')
+    return f"{base.rstrip('/')}/{quote(tag, safe='')}/{quote(filename, safe='')}"
+
+
+def package(app, destination, download_base=DEFAULT_DOWNLOAD_BASE):
     app = app.resolve(strict=True)
     if not app.is_dir() or app.suffix != '.app':
         raise ValueError('Input must be an archived .app directory')
@@ -86,8 +97,11 @@ def package(app, destination):
         widget_executable = (prefix / widget.relative_to(app) / widget_info['CFBundleExecutable']).as_posix()
         if not (archive.getinfo(widget_executable).external_attr >> 16) & stat.S_IXUSR:
             raise ValueError('Control Center executable lost its executable permission')
+    tag = f"v{info['CFBundleShortVersionString']}-build{info['CFBundleVersion']}"
     summary = {
         'artifact': destination.name,
+        'release_tag': tag,
+        'download_url': release_asset_url(download_base, tag, destination.name),
         'platform': 'iPhoneOS',
         'architecture': 'arm64',
         'signed_for_installation': False,
@@ -106,5 +120,6 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('app', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--download-base', default=os.environ.get('AIRLIVE_UPDATE_DOWNLOAD_BASE', DEFAULT_DOWNLOAD_BASE))
     args = parser.parse_args()
-    package(args.app, args.output)
+    package(args.app, args.output, args.download_base)

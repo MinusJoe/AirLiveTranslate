@@ -1,4 +1,5 @@
 #if os(iOS)
+import AppIntents
 import SwiftUI
 import UIKit
 import XCTest
@@ -6,6 +7,26 @@ import XCTest
 
 @MainActor
 final class InterfaceAppearanceTests: XCTestCase {
+    func testSimultaneousModePersistsWithoutTakingAudioOrChangingOrdinaryFastResponse() throws {
+        let suite = "AirLiveSimultaneous." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let model = TranslationViewModel(defaults: defaults)
+        XCTAssertEqual(model.interpretationMode, .live)
+        model.lowLatencyEnabled = false
+        model.selectInterpretationMode(.simultaneous)
+        let next = TranslationViewModel(defaults: defaults)
+        XCTAssertEqual(next.interpretationMode, .simultaneous)
+        XCTAssertFalse(next.lowLatencyEnabled)
+        XCTAssertEqual(next.state, .idle)
+        XCTAssertTrue(next.reserveDialogueAudio())
+        next.selectInterpretationMode(.live)
+        XCTAssertEqual(next.interpretationMode, .simultaneous)
+        next.releaseDialogueAudio()
+        next.selectInterpretationMode(.live)
+        XCTAssertEqual(next.interpretationMode, .live)
+    }
+
     func testAutomaticInputSurvivesRelaunchAndCanReturnToAFixedPair() throws {
         let suite = "AirLiveAutomaticSource." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -105,10 +126,19 @@ final class InterfaceAppearanceTests: XCTestCase {
     }
 
     func testAllInterfaceSymbolsAndHeaderMarkExistOnTheRunningOS() {
+        XCTAssertNotNil(UIImage(systemName: ListeningControlIdentity.symbol))
+        if #available(iOS 27.0, *) {
+            XCTAssertEqual(ToggleListeningIntent.allowedExecutionTargets, .main)
+            XCTAssertEqual(PauseListeningIntent.allowedExecutionTargets, .main)
+        }
         for symbol in AirLiveSymbol.allCases {
             XCTAssertNotNil(UIImage(systemName: symbol.rawValue), symbol.rawValue)
         }
         XCTAssertNotNil(UIImage(named: "BrandMark", in: .main, compatibleWith: nil))
+    }
+
+    func testHostContainsControlExecutableAndExtensionDeclaration() {
+        XCTAssertEqual(ListeningControlStatus.extensionStatus(in: .main), "已随 App 安装")
     }
 
     func testAdaptiveRowStacksWholeLabelsWhenSpaceRunsOut() {

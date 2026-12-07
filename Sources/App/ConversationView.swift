@@ -112,6 +112,7 @@ struct ConversationView: View {
                 } label: {
                     Label(coordinator.automaticLanguage ? "自动识别" : coordinator.language.localizedName,
                           systemImage: AirLiveSymbol.speakerChoice.rawValue)
+                        .transcriptToolFont()
                         .frame(minHeight: 44)
                 }.disabled(!coordinator.canConfigureDialogue)
             } tool: {
@@ -126,7 +127,7 @@ struct ConversationView: View {
                     }
                 } label: {
                     Label(coordinator.enrolled ? "已登记声纹" : "我的声纹", systemImage: AirLiveSymbol.voiceprint.rawValue)
-                        .font(.subheadline).frame(minHeight: 44)
+                        .transcriptToolFont().frame(minHeight: 44)
                 }
             }
             if coordinator.automaticLanguage && !coordinator.realtimeBusy {
@@ -270,9 +271,9 @@ struct ConversationView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if typeSize.isAccessibilitySize { conversationOptions }
-                    Text("实时听译 · \(listener.sourceLabel) → \(listener.target.name)")
+                    Text("\(listener.interpretationMode.title) · \(listener.sourceLabel) → \(listener.target.name)")
                         .font(.headline)
-                    Text("实时听译正在使用音频。停止后可以开始面对面对话。")
+                    Text("\(listener.interpretationMode.title)正在使用音频。停止后可以开始面对面对话。")
                         .font(.footnote).foregroundStyle(AudioTheme.secondary)
                     if readingLayout == .article {
                         if listener.hasEarlierReading { Button("完整记录") { notes = listener.readableMinutes } }
@@ -331,8 +332,8 @@ struct ConversationView: View {
     private var controls: some View {
         Group {
             if coordinator.realtimeBusy {
-                Button { listener.stop(reason: "实时听译已手动停止。") } label: {
-                    AudioActionLabel(title: "停止实时听译", symbol: .stop)
+                Button { listener.stop(reason: listener.interpretationMode.title + "已手动停止。") } label: {
+                    AudioActionLabel(title: "停止" + listener.interpretationMode.title, symbol: .stop)
                 }.buttonStyle(.plain)
             } else {
                 DialogueActionBar(title: coordinator.phase == .idle ? "开始连续对话" :

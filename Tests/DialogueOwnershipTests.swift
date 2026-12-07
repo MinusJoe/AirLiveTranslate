@@ -50,13 +50,22 @@ final class DialogueOwnershipTests: XCTestCase {
         do {
             try await live.toggleFromControl { _ in XCTFail("Unexpected confirmation") }
             XCTFail("A system control must respect dialogue ownership")
-        } catch { XCTAssertTrue(live.dialogueOwnsAudio) }
+        } catch {
+            XCTAssertTrue(live.dialogueOwnsAudio)
+            XCTAssertEqual(live.lastControlTap?.status, "请先结束当前对话或重播。")
+        }
         live.releaseDialogueAudio()
         live.liveInput = .appPlayback
         do {
             try await live.toggleFromControl { _ in XCTFail("Unexpected confirmation") }
             XCTFail("Screen sharing requires its own system picker")
-        } catch { XCTAssertEqual(live.state, .idle) }
+        } catch {
+            XCTAssertEqual(live.state, .idle)
+            XCTAssertTrue(live.lastControlTap?.status.contains("系统共享") == true)
+            let restored = TranslationViewModel(defaults: defaults)
+            XCTAssertEqual(restored.lastControlTap?.id, live.lastControlTap?.id)
+            XCTAssertEqual(restored.lastControlTap?.status, live.lastControlTap?.status)
+        }
         live.pauseFromActivity("expired-session")
         XCTAssertEqual(live.state, .idle)
     }

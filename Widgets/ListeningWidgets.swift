@@ -13,9 +13,10 @@ struct AirLiveWidgets: WidgetBundle {
 
 private struct ListeningControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "AirLive.ListeningControl") {
-            ControlWidgetButton(action: ToggleListeningIntent()) {
-                Label("实时听译", systemImage: "waveform")
+        StaticControlConfiguration(kind: ListeningControlIdentity.kind) {
+            ControlWidgetButton("实时听译", action: ToggleListeningIntent()) { isPerforming in
+                Image(systemName: ListeningControlIdentity.symbol)
+                if isPerforming { Text("正在处理…") }
             }
         }
         .displayName("实时听译")

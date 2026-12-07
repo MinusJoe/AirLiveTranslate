@@ -25,6 +25,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "00EA2BFE88A2C3E255604410";
 		};
+		"ADFA13B36BD36E2F42432934" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/App/AppUpdates.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"3181F1190021A4903BCA20F3" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "ADFA13B36BD36E2F42432934";
+		};
 		"B06EF6D364DE0A4CBD20A392" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -155,6 +165,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "47D8B93F212E9239B7370D8C";
 		};
+		"418C8C86CA3AF76743BE70B9" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/App/ListeningControlStatus.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"33F094271DE690BB4EB92858" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "418C8C86CA3AF76743BE70B9";
+		};
 		"D17C0E6FBBFF47B13EECC3BA" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -255,6 +275,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "E4549F79C9246F559CA1DA6A";
 		};
+		"696A6EECF7D23B52D3383549" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/App/SoftwareUpdateView.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"78B5D8027F230FF436589E1A" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "696A6EECF7D23B52D3383549";
+		};
 		"29C9B86A9BF6992613502694" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -338,6 +368,16 @@
 		"1AC0C271D316BD97A1CA6E79" = {
 			"isa" = "PBXBuildFile";
 			"fileRef" = "76AB86910AD5A102CAF7263A";
+		};
+		"8131E2D22D0DF4F6258CC7F2" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/Core/AppRelease.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"2A8EA25F56A545FB8269664F" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "8131E2D22D0DF4F6258CC7F2";
 		};
 		"8BAE41B5EFFB264275979BAE" = {
 			"isa" = "PBXFileReference";
@@ -469,6 +509,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "C8C2690D147019ACAAA46A2D";
 		};
+		"DF96979E90DC2C4BCA97E6A3" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/Core/SimultaneousRecognition.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"28E70EFE993F57637C8A8B94" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "DF96979E90DC2C4BCA97E6A3";
+		};
 		"6E6BD3803C2C64387086F0FC" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -548,6 +598,16 @@
 		"2D8B535A1B360FA4BD943FAE" = {
 			"isa" = "PBXBuildFile";
 			"fileRef" = "8DC085CE68797E114CA53B47";
+		};
+		"FFE9BF858C50AAF0718A6F79" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Tests/AppReleaseTests.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"A98D4B66000885D1C3025E31" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "FFE9BF858C50AAF0718A6F79";
 		};
 		"C125FC2004A563F9C3B0C9FB" = {
 			"isa" = "PBXFileReference";
@@ -759,6 +819,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "DDAF0B87D0DABF5AF0F2A914";
 		};
+		"38B4D4E1ABC1E0223A4B32D4" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Tests/SimultaneousRecognitionTests.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"419D2E690535135E43C94FA5" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "38B4D4E1ABC1E0223A4B32D4";
+		};
 		"165EE3D6086EBF4F87EE24D7" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -887,6 +957,7 @@
 			"children" = (
 				"6A6625C85E7342F2506D39ED",
 				"00EA2BFE88A2C3E255604410",
+				"ADFA13B36BD36E2F42432934",
 				"B06EF6D364DE0A4CBD20A392",
 				"CBA2BB2AC9DB10CF959467B4",
 				"6F81D60DFFE39F565F43B001",
@@ -900,6 +971,7 @@
 				"CEB839A6998F53E446B988DC",
 				"F83DE436050BCBECD98172E2",
 				"47D8B93F212E9239B7370D8C",
+				"418C8C86CA3AF76743BE70B9",
 				"D17C0E6FBBFF47B13EECC3BA",
 				"D29FB7BADC0C2BED7D31B30E",
 				"5D9A65003AD66D856A128257",
@@ -910,6 +982,7 @@
 				"11BD70297BE7275F314DE526",
 				"DB76D48EDBA85C67A61BB430",
 				"E4549F79C9246F559CA1DA6A",
+				"696A6EECF7D23B52D3383549",
 				"29C9B86A9BF6992613502694",
 				"9A98E3F0C9C7CBE692EE9336",
 				"9493F601C17924F9AFD4841F",
@@ -918,6 +991,7 @@
 				"4F84BB61021F39567A4AF376",
 				"9B8245D18A0E9BD4ED412E12",
 				"76AB86910AD5A102CAF7263A",
+				"8131E2D22D0DF4F6258CC7F2",
 				"8BAE41B5EFFB264275979BAE",
 				"9C8F5A5C82169278955C85DA",
 				"F1FC3FC92A603C505477A8E9",
@@ -931,6 +1005,7 @@
 				"0134BBA97B38EAEC56F53FFF",
 				"8AE67E1059FDAAD70E8BDB81",
 				"C8C2690D147019ACAAA46A2D",
+				"DF96979E90DC2C4BCA97E6A3",
 				"6E6BD3803C2C64387086F0FC",
 				"874DF8938E6464A2670039FA",
 				"7F2DA8E58F5B0EC902465858",
@@ -946,6 +1021,7 @@
 			"isa" = "PBXGroup";
 			"children" = (
 				"8DC085CE68797E114CA53B47",
+				"FFE9BF858C50AAF0718A6F79",
 				"C125FC2004A563F9C3B0C9FB",
 				"BCCB93C9E30FE151A738F96C",
 				"D6EBD75D4E9EE30A2C385922",
@@ -967,6 +1043,7 @@
 				"324827185E2BE2A77B6B633D",
 				"B188848D8C85DB1A56D30B4A",
 				"DDAF0B87D0DABF5AF0F2A914",
+				"38B4D4E1ABC1E0223A4B32D4",
 				"165EE3D6086EBF4F87EE24D7",
 				"5DD296FCFF6BFF8D4FE95A78",
 				"A912370A7BF78377A72A55C5",
@@ -1046,6 +1123,7 @@
 			"files" = (
 				"F4741BFE8359A30DECF12DD1",
 				"7E8425ACE0C52E825073D6D6",
+				"3181F1190021A4903BCA20F3",
 				"5E64D1165C541CACA063368A",
 				"B08550F2D9BAA3EF51C2C8C1",
 				"A2AF292A221C5674D1047ECB",
@@ -1059,6 +1137,7 @@
 				"5A85A7856B1FC23EC0A9C51E",
 				"1A02020B7B29B74EAC5A96ED",
 				"ECD80C13257D7192DA9B0472",
+				"33F094271DE690BB4EB92858",
 				"E60D5147496D37ACF50EB930",
 				"A07C69832A6277ADE788B2CD",
 				"3C7D2395E259E453E93A6B19",
@@ -1069,6 +1148,7 @@
 				"C458C89154F19836EF151C09",
 				"19C2BA9B6047DEEC2CBCFADA",
 				"CA8A3FE6F62106BB8717107B",
+				"78B5D8027F230FF436589E1A",
 				"BB313B40563B4EF0D83CDC2B",
 				"E5CE7CF2780D8BF45459600B",
 				"1F62CF264A11BB514D3FB7D2",
@@ -1077,6 +1157,7 @@
 				"431301AC372EBC517749CEFB",
 				"B766988D2EEEED196D34C8C8",
 				"204A68EF6EFBD66716AD1A9C",
+				"2A8EA25F56A545FB8269664F",
 				"8876414D8486CB48739D6C24",
 				"3C0ED71C86AE76E0EBAEAF89",
 				"9A77735F4C661A8035575E3B",
@@ -1090,6 +1171,7 @@
 				"E349B37E3D0D20FE081F6B22",
 				"ADB68426660F8DCF12742E2A",
 				"4C078E60C703AADC79B296DE",
+				"28E70EFE993F57637C8A8B94",
 				"60E7015E9046F32B73F08A79",
 				"1FC42D68A27AEDD6B90F9F75",
 				"8A8B6C88C85E6C4BD6751B6B",
@@ -1172,6 +1254,7 @@
 			"buildActionMask" = 2147483647;
 			"files" = (
 				"2D8B535A1B360FA4BD943FAE",
+				"A98D4B66000885D1C3025E31",
 				"7617A340DCC87DF92434A7A8",
 				"0BC8596E6D41483A4295DBAC",
 				"CEBF032C10D5FC1BBCAF7605",
@@ -1193,6 +1276,7 @@
 				"F501AC273630DC405F881CAC",
 				"DC1790C8832D0FE8B7CDEE18",
 				"DF0B12CE2973C3EDB247AEAC",
+				"419D2E690535135E43C94FA5",
 				"EB6B1DB936D133A98D4A10D5",
 				"CA6FCC98C7C0CC2F6DA9FBD0",
 				"42F5B44F30F3291A5A64E31D",
@@ -1271,7 +1355,7 @@
 				"SUPPORTS_MACCATALYST" = "NO";
 				"SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD" = "NO";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "0.1.16";
+				"MARKETING_VERSION" = "0.1.17";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1300,7 +1384,7 @@
 				"SUPPORTS_MACCATALYST" = "NO";
 				"SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD" = "NO";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "0.1.16";
+				"MARKETING_VERSION" = "0.1.17";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1338,7 +1422,7 @@
 				"SUPPORTS_MACCATALYST" = "NO";
 				"SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD" = "NO";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "0.1.16";
+				"MARKETING_VERSION" = "0.1.17";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1365,7 +1449,7 @@
 				"SUPPORTS_MACCATALYST" = "NO";
 				"SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD" = "NO";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "0.1.16";
+				"MARKETING_VERSION" = "0.1.17";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1401,7 +1485,7 @@
 				"SUPPORTS_MACCATALYST" = "NO";
 				"SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD" = "NO";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "0.1.16";
+				"MARKETING_VERSION" = "0.1.17";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1426,7 +1510,7 @@
 				"SUPPORTS_MACCATALYST" = "NO";
 				"SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD" = "NO";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "0.1.16";
+				"MARKETING_VERSION" = "0.1.17";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

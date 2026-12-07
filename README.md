@@ -1,5 +1,7 @@
 # AirLive
 
+首页可选「实时听译」「同声传译」「面对面对话」。「同声传译」会在讲话继续时，把连续识别中已稳定的句子或分句送译，再按顺序播到耳机。固定语种使用系统的中间识别结果；自动语种使用同一个 Whisper Base 对当前音频窗口做增量复核。识别积压时优先处理完整窗口。语种或文本修订会撤回待播旧句，已开始播出的旧译文在字幕中更正。普通听译的「快速响应」偏好独立保存。实际延迟和口音效果以真机为准。
+
 ### 控制中心实时听译
 
 首次在 App 中允许麦克风并准备所选语种的资源，然后在 iPhone 控制中心长按空白处，选「添加控制」，搜索 AirLive，添加「实时听译」。点控件开始周围讲话听译，再点暂停。首次本机启动会提示告知参与者；选择自定义翻译服务时，每次启动都会确认接收文字的服务地址和模型。听译期间可以留在当前 App，锁屏或灵动岛的实时活动显示状态并提供暂停。跨 App 播放声音仍需在 AirLive 内确认系统共享。
@@ -73,6 +75,18 @@
 补听只使用当前内存中的字幕，不保存或回放原始录音。结束会话会清空字幕。高亮使用有限文本规则，可能遗漏或误匹配，不识别人名或验证事实。
 
 ## Windows → Codemagic → iPhone
+
+### 应用内更新
+
+首次手动签名安装带更新器的版本。此后打开 AirLive，首页空闲时会检查新版本。也可进入「设置 → 软件更新」手动检查。点下载后可查看进度，文件大小和 SHA-256 校验通过后，点「导入签名 App」。签名工具只支持从文件导入时，选「分享或存储到『文件』」再从该工具导入。覆盖安装请沿用原签名团队和 Bundle ID，并保留控件扩展。
+
+发布者使用以下步骤上架一个可更新版本：
+
+1. 用 Codemagic 的 `ios-unsigned-ipa` 工作流构建版本号或构建号更高的真机包。取出同次构建的 `AirLiveTranslate-unsigned.ipa` 和 `AirLiveTranslate-unsigned.json`（清单可能在构建附带的 artifacts ZIP 内）。
+2. 在 `MinusJoe/AirLiveTranslate` 创建正式 GitHub Release，标签使用 JSON 的 `release_tag`（例如 `v0.1.17-build22`）。上传上述两个原名文件，将该 Release 发布为 Latest。可在 JSON 中加 `notes` 字符串作为更新说明。
+3. 在已装旧版且含更新器的 iPhone 上点「检查更新」。App 通过 HTTPS 读取 Latest 的 JSON，并从其中的版本专属 `download_url` 直接下载 IPA。开发分支构建和 PR 不会自动发布到这个渠道。
+
+若使用自有 HTTPS 站点，将 `Resources/Info.plist` 中的 `AirLiveUpdateFeedURL` 指向该站点固定的 JSON 地址，在 Codemagic 配置 `AIRLIVE_UPDATE_DOWNLOAD_BASE` 为版本目录的父 URL。先把 IPA 上传到清单指定的版本 URL，再替换固定地址的清单。所有文件应允许手机直接下载。
 
 已有自己的签名证书、只需要IPA时，在功能分支选择 `ios-unsigned-ipa`。它使用 iPhoneOS SDK 生成 arm64 Release archive，验证平台后打包 `Payload/*.app` 为 `AirLiveTranslate-unsigned.ipa`。这是真机应用包，需由你另行签名后安装；流程不会读取或上传你的证书。不要把 `ios-verify` 的模拟器 `.app.zip` 改后缀当作真机IPA。
 

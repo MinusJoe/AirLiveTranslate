@@ -22,11 +22,19 @@ final class TranslationViewModel: ObservableObject {
     }()
     private let controlActivity = ControlRecordingActivity()
     private var controlRequest: UUID?
+    @Published private(set) var lastControlTap: ControlTapReceipt? {
+        didSet {
+            if let receipt = lastControlTap, let data = try? JSONEncoder().encode(receipt) {
+                defaults.set(data, forKey: ControlTapReceipt.key)
+            }
+        }
+    }
     let modelPreferences: MeetingModelPreferences
     private let defaults: UserDefaults
     let modelLibrary = ModelLibrary()
     @Published private(set) var languagePair: LiveLanguagePair
     @Published private(set) var automaticSource: Bool
+    @Published private(set) var interpretationMode: InterpretationMode
     var direction: LiveDirection { automaticSource ? .automatic(target) : .fixed(languagePair) }
     var sourceLabel: String { automaticSource ? "自动识别" : source.name }
     var source: AppLanguage { languagePair.source }
@@ -71,10 +79,13 @@ final class TranslationViewModel: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        _lastControlTap = Published(initialValue: defaults.data(forKey: ControlTapReceipt.key)
+            .flatMap { try? JSONDecoder().decode(ControlTapReceipt.self, from: $0) })
         modelPreferences = MeetingModelPreferences(defaults: defaults)
         let pair = LiveLanguagePair.restore(defaults.stringArray(forKey: "live.languagePair"))
         languagePair = pair
         automaticSource = defaults.bool(forKey: "live.automaticSource")
+        interpretationMode = defaults.string(forKey: "live.interpretationMode").flatMap(InterpretationMode.init(rawValue:)) ?? .live
         sourceVariant = Self.preferredVariant(for: pair.source, in: defaults)
         captureSource = CaptureSource(rawValue: defaults.string(forKey: "live.microphone") ?? "") ?? .automatic
         liveInput = LiveAudioInput.supportsAppPlayback && defaults.string(forKey: "live.input") == LiveAudioInput.appPlayback.rawValue ? .appPlayback : .microphone
@@ -93,6 +104,12 @@ final class TranslationViewModel: ObservableObject {
 
     func selectLanguagePair(_ pair: LiveLanguagePair) {
         selectDirection(.fixed(pair))
+    }
+
+    func selectInterpretationMode(_ mode: InterpretationMode) {
+        guard canConfigure, interpretationMode != mode else { return }
+        interpretationMode = mode
+        defaults.set(mode.rawValue, forKey: "live.interpretationMode")
     }
 
     func selectDirection(_ choice: LiveDirection) {
@@ -164,6 +181,7 @@ final class TranslationViewModel: ObservableObject {
     private var epoch = SessionEpoch()
     private var preparationEpoch: UInt64?
     private var committer = StreamingCommitter()
+    private var automaticInterpreter = AutomaticInterpretationStream()
     private var queue = SegmentQueue(capacity: 8, characterLimit: 2400)
     private var speechQueue = SpeechPlaybackQueue()
     private var invalidatedIDs: Set<UUID> = []
@@ -244,7 +262,7 @@ final class TranslationViewModel: ObservableObject {
     }
 
     private func finishUnconfirmedCaptions() {
-        let ids = Set(committer.pendingIDs)
+        let ids = Set(committer.pendingIDs + automaticInterpreter.pendingIDs)
         invalidatedIDs.formUnion(ids)
         queue.remove(ids: ids)
         pendingCount = queue.items.count
@@ -406,49 +424,77 @@ final class TranslationViewModel: ObservableObject {
 
     func pauseFromActivity(_ id: String) {
         guard controlActivity.sessionID == id else { return }
-        stop(reason: "已暂停实时听译。")
+        stop(reason: "已暂停" + interpretationMode.title + "。")
     }
 
     func toggleFromControl(confirm: @MainActor (MeetingConnection?) async throws -> Void) async throws {
-        guard !dialogueOwnsAudio, !isReplaying else { throw PipelineError.message("请先结束当前对话或重播。") }
-        guard liveInput == .microphone else { throw PipelineError.message("控制中心用于周围讲话。其他 App 音频需要在 AirLive 中确认系统共享。") }
+        let receipt = ControlTapReceipt(id: UUID(), time: Date(), status: "主 App 已收到点按")
+        lastControlTap = receipt
+        func report(_ status: String) {
+            guard lastControlTap?.id == receipt.id else { return }
+            lastControlTap?.status = status
+        }
+        do {
+            let outcome = try await handleControlTap(confirm: confirm, report: report)
+            report(outcome)
+        } catch {
+            if let readiness = error as? ControlReadinessError { report(readiness.reason) }
+            else if error is CancellationError { report("操作已取消") }
+            else if let latest = lastControlTap, latest.id == receipt.id {
+                let failure = error as NSError
+                // Store the failing stage and system code only. Recognition text and service responses stay out of this record.
+                report("\(latest.status)未完成（\(failure.domain) \(failure.code)）")
+            }
+            throw error
+        }
+    }
+
+    private func handleControlTap(confirm: @MainActor (MeetingConnection?) async throws -> Void,
+                                  report: (String) -> Void) async throws -> String {
+        guard !dialogueOwnsAudio, !isReplaying else { throw ControlReadinessError("请先结束当前对话或重播。") }
+        guard liveInput == .microphone else { throw ControlReadinessError("控制中心用于周围讲话。其他 App 音频需要在 AirLive 中确认系统共享。") }
         if inputActive || state == .starting {
             stop(reason: "已从控制中心暂停听译。")
-            return
+            return "已暂停听译"
         }
-        guard canConfigure, controlRequest == nil else { throw PipelineError.message("AirLive 正在准备，请稍后再试。") }
+        guard canConfigure, controlRequest == nil else { throw ControlReadinessError("AirLive 正在准备，请稍后再试。") }
         guard AVAudioApplication.shared.recordPermission == .granted else {
-            throw PipelineError.message("请先在 AirLive 中开始一次麦克风听译，允许使用麦克风。")
+            throw ControlReadinessError("请先在 AirLive 中开始一次麦克风听译，允许使用麦克风。")
         }
         let request = UUID()
         controlRequest = request
         defer { if controlRequest == request { controlRequest = nil } }
         let previousEpoch = epoch.value
         let key = languageKey
+        let mode = interpretationMode
         let remote = modelPreferences.remote(for: .live)
         func validateRequest() throws {
             try Task.checkCancellation()
             guard controlRequest == request, epoch.accepts(previousEpoch), canConfigure, liveInput == .microphone,
-                  languageKey == key, modelPreferences.remote(for: .live) == remote else { throw CancellationError() }
+                  interpretationMode == mode, languageKey == key, modelPreferences.remote(for: .live) == remote else { throw CancellationError() }
         }
-        guard automaticSource || sourceVariant.language == source else { throw PipelineError.message("请先在 AirLive 中选择识别地区。") }
+        guard automaticSource || sourceVariant.language == source else { throw ControlReadinessError("请先在 AirLive 中选择识别地区。") }
         let required = ModelResource.live(variant: sourceVariant, target: target, localTranslation: remote == nil, automatic: automaticSource)
+        report("检查语种资源")
         await modelLibrary.refresh(required)
         try validateRequest()
         for resource in required {
             let state = modelLibrary.states[resource]
             guard state == .installed || state == .cached else {
-                throw PipelineError.message("请先在 AirLive 的模型中心准备「\(resource.title)」。")
+                throw ControlReadinessError("请先在 AirLive 的模型中心准备「\(resource.title)」。")
             }
         }
         let consentKey = "live.localControlConsent"
         if remote != nil || !defaults.bool(forKey: consentKey) {
+            report("等待系统确认")
             try await confirm(remote)
             try validateRequest()
             if remote == nil { defaults.set(true, forKey: consentKey) }
         }
+        report("创建实时活动")
         let id = try controlActivity.begin { [weak self] in self?.pauseFromActivity($0) }
         preparedKey = key
+        report("启动麦克风")
         launchSession(switchingMicrophone: false)
         do {
             // Keep the recording intent alive until AVAudioEngine has actually started.
@@ -457,9 +503,9 @@ final class TranslationViewModel: ObservableObject {
             while true {
                 try Task.checkCancellation()
                 guard controlActivity.sessionID == id else { throw PipelineError.message(message) }
-                if inputActive { return }
+                if inputActive { return "麦克风已开始收音" }
                 guard state == .starting, ProcessInfo.processInfo.systemUptime < deadline else {
-                    throw PipelineError.message("未能连接麦克风，请检查 iPhone 的音频输出后重试。")
+                    throw ControlReadinessError("未能连接麦克风，请检查 iPhone 的音频输出后重试。")
                 }
                 try await Task.sleep(for: .milliseconds(100))
             }
@@ -477,7 +523,8 @@ final class TranslationViewModel: ObservableObject {
         captureGeneration = generation
         let requestedSource = source
         let requestedVariant = sourceVariant
-        let requestedLowLatency = lowLatencyEnabled
+        let simultaneous = interpretationMode == .simultaneous
+        let requestedLowLatency = lowLatencyEnabled || simultaneous
         let requestedTarget = target
         let requestedCapture = captureSource
         let automatic = automaticSource
@@ -490,7 +537,8 @@ final class TranslationViewModel: ObservableObject {
         if switchingMicrophone { message = "正在切换音频设备…" }
         else { message = requestedInput == .appPlayback ? "正在连接耳机，稍后请在系统窗口确认共享。" : "正在连接麦克风。看到“已收音”后即可讲话。" }
         draft = ""
-        committer = StreamingCommitter(lowLatencyEnabled: requestedLowLatency, language: requestedSource)
+        committer = StreamingCommitter(lowLatencyEnabled: requestedLowLatency, language: requestedSource, simultaneous: simultaneous)
+        automaticInterpreter = AutomaticInterpretationStream()
         if !switchingMicrophone {
             latestSessionCaptionID = nil
             queue.removeAll()
@@ -548,17 +596,25 @@ final class TranslationViewModel: ObservableObject {
                     self.controlActivity.show(.listening)
                     self.phase = "正在自动识别语种"
                     self.message = self.snapshot.detail
-                    try await recognizer.listen(to: capture, fast: requestedLowLatency) { [weak self] line, start, end in
+                    try await recognizer.listen(to: capture, fast: requestedLowLatency, simultaneous: simultaneous) { [weak self] update, source in
                         guard let self, self.epoch.accepts(token), self.captureGeneration == generation else { return }
-                        self.actualLocaleIdentifier = line.source?.name ?? "未确定"
-                        guard line.text.count <= 12_000 else {
+                        self.actualLocaleIdentifier = source?.name ?? "未确定"
+                        guard update.text.count <= 12_000 else {
                             self.stop(reason: "识别片段过长，听译已暂停。", failed: true)
                             return
                         }
-                        let segment = SpeechSegment(text: line.text, start: start, end: end)
-                        let batch = CommitBatch(segments: [CommittedSegment(segment: segment, isProvisional: false, subtitleOnly: false)])
-                        self.latestMetrics.recognitionLagSeconds = max(0, capture.capturedSeconds - end)
-                        self.publish(batch, originalLanguage: line.source, token: token)
+                        let batch: CommitBatch
+                        if simultaneous {
+                            batch = self.automaticInterpreter.process(update, source: source, target: requestedTarget,
+                                                                      now: ProcessInfo.processInfo.systemUptime)
+                        } else {
+                            let segment = SpeechSegment(text: update.text, start: update.start, end: update.end)
+                            batch = CommitBatch(segments: [CommittedSegment(segment: segment, isProvisional: false, subtitleOnly: false)])
+                        }
+                        let captured = capture.capturedSeconds
+                        self.latestMetrics.recognitionLagSeconds = max(0, captured - update.end)
+                        if let last = batch.segments.last { self.latestMetrics.commitLagSeconds = max(0, captured - last.segment.end) }
+                        self.publish(batch, originalLanguage: source, token: token)
                     }
                     try Task.checkCancellation()
                     guard self.epoch.accepts(token), self.captureGeneration == generation else { return }
@@ -800,7 +856,7 @@ final class TranslationViewModel: ObservableObject {
             replayMessage = "所选内容不可重播。需有有效译文，且每条不超过 1800 字。"
             return
         }
-        stop(reason: "实时听译已暂停。现在只播放译文，不采集周围声音。")
+        stop(reason: interpretationMode.title + "已暂停。现在只播放译文，不采集周围声音。")
         let token = replayProgress.begin()
         let side = outputSide
         let rate = Float(speakingRate)
@@ -1144,6 +1200,7 @@ final class TranslationViewModel: ObservableObject {
     private func trimBookkeeping() {
         var live = Set(captions.map(\.id))
         live.formUnion(committer.pendingIDs)
+        live.formUnion(automaticInterpreter.pendingIDs)
         if let activeTranslationID { live.insert(activeTranslationID) }
         if let activeSpeechID { live.insert(activeSpeechID) }
         invalidatedIDs.formIntersection(live)
