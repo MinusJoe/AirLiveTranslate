@@ -328,9 +328,10 @@ extension TranslationWorkspace {
                 languageChoice(source?.localizedName ?? "自动识别")
             }
             languageDivider
-            Button {
-                if forText { swap() }
-                else if let old = source { source = target; target = old }
+            Button { [weak self] in
+                guard let self else { return }
+                if forText { self.swap() }
+                else if let old = self.source { self.source = self.target; self.target = old }
             } label: {
                 Image(systemName: "arrow.left.arrow.right")
                     .frame(width: 48, height: 48)
