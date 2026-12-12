@@ -28,12 +28,20 @@ private final class MeetingMockService: URLProtocol, @unchecked Sendable {
         let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
                                        headerFields: ["Content-Type": "text/event-stream"])!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        for chunk in chunks {
-            let frame = Data(("data: " + chunk + "\r\n\r\n").utf8)
+        let frames = chunks.map { "data: " + $0 + "\r\n\r\n" }
+        #if canImport(FoundationNetworking)
+        // The portable client uses data(for:). A URLProtocol fixture can lose
+        // earlier didLoad chunks there. Preserve the exact SSE body and EOF.
+        client?.urlProtocol(self, didLoad: Data(frames.joined().utf8))
+        #else
+        // Exercise URLSession.AsyncBytes across split UTF-8 scalars on Apple OSes.
+        for event in frames {
+            let frame = Data(event.utf8)
             let cut = frame.firstIndex(where: { $0 >= 0x80 }).map { $0 + 1 } ?? 7
             client?.urlProtocol(self, didLoad: Data(frame.prefix(cut)))
             client?.urlProtocol(self, didLoad: Data(frame.dropFirst(cut)))
         }
+        #endif
         client?.urlProtocolDidFinishLoading(self)
     }
 
