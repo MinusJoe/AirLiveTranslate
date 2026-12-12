@@ -17,10 +17,11 @@ final class TextTranslationPool {
     private let remote: CustomMeetingModel?
     private var closed = false
 
-    init(connection: MeetingConnection?, use: ModelUse) throws {
+    init(connection: MeetingConnection?, use: ModelUse, simultaneous: Bool = false) throws {
         if let connection {
             let key = try MeetingKeychain.read(connection.endpoint(), slot: connection.credentialSlot ?? .legacy(use))
-            remote = CustomMeetingModel(connection: connection, key: key, session: CustomMeetingModel.makeSession())
+            remote = CustomMeetingModel(connection: connection, key: key,
+                                        session: CustomMeetingModel.makeSession(for: use, simultaneous: simultaneous))
         } else { remote = nil }
     }
 

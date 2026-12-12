@@ -8,9 +8,16 @@ struct CounterText: Equatable {
     let original: String
     let chinese: String?
     let foreign: String?
+    let translationPending: Bool
+    let translationUnavailable: Bool
+    var needsSupplement: Bool {
+        !translationPending && !translationUnavailable && source != nil && (chinese == nil || foreign == nil)
+    }
 
     init(_ row: DialogueEntry, fallbackPartner: AppLanguage) {
         id = row.id
+        translationPending = row.translationPending
+        translationUnavailable = row.translationNotice != nil || row.missingPack != nil
         let other = row.counterPartner ?? fallbackPartner
         partner = other
         original = row.original

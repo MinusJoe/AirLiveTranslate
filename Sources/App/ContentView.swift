@@ -307,6 +307,9 @@ struct ContentView: View {
             .onChange(of: model.captions.last?.translated) { _, _ in
                 if followsTranscript { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
             }
+            .onChange(of: model.draftTranslation) { _, text in
+                if followsTranscript && !text.isEmpty { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
+            }
         }
     }
 
@@ -333,8 +336,14 @@ struct ContentView: View {
         }
         if !model.draft.isEmpty {
             let draft = VStack(alignment: .leading, spacing: 6) {
-                Text("识别中 · 文字可能修订").font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
-                if showOriginal { Text(model.draft).captionLine().foregroundStyle(AudioTheme.text) }
+                Text(model.draftTranslation.isEmpty ? "识别中 · 文字可能修订" : "预译 · 可能修订")
+                    .font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
+                if !model.draftTranslation.isEmpty {
+                    Text(model.draftTranslation).captionLine().foregroundStyle(AudioTheme.text)
+                }
+                if showOriginal {
+                    Text(model.draft).captionLine().foregroundStyle(model.draftTranslation.isEmpty ? AudioTheme.text : AudioTheme.secondary)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             if readingLayout == .article { draft } else { draft.captionCard() }

@@ -6,6 +6,7 @@ final class ControlRecordingActivity {
     private typealias Recording = Activity<ListeningActivityAttributes>
     private var activity: Recording?
     private var observer: Task<Void, Never>?
+    private var authorizationObserver: Task<Void, Never>?
     private var update: Task<Void, Never>?
     var sessionID: String? { activity?.attributes.sessionID }
 
@@ -22,7 +23,8 @@ final class ControlRecordingActivity {
     }
 
     func begin(onDismiss: @escaping @MainActor (String) -> Void) throws -> String {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled else {
+        let authorization = ActivityAuthorizationInfo()
+        guard authorization.areActivitiesEnabled else {
             throw ControlReadinessError("请在 iPhone 设置中为 AirLive 开启实时活动，再从控制中心开始听译。")
         }
         let id = UUID().uuidString
@@ -30,10 +32,19 @@ final class ControlRecordingActivity {
                                          content: .init(state: .init(phase: .connecting), staleDate: nil), pushType: nil)
         activity = item
         observer = Task {
+            guard !Task.isCancelled else { return }
             if item.activityState == .dismissed || item.activityState == .ended { onDismiss(id); return }
             for await state in item.activityStateUpdates {
                 guard !Task.isCancelled else { return }
                 if state == .dismissed || state == .ended { onDismiss(id); return }
+            }
+        }
+        authorizationObserver = Task {
+            guard !Task.isCancelled else { return }
+            if !authorization.areActivitiesEnabled { onDismiss(id); return }
+            for await enabled in authorization.activityEnablementUpdates {
+                guard !Task.isCancelled else { return }
+                if !enabled { onDismiss(id); return }
             }
         }
         return id
@@ -54,6 +65,8 @@ final class ControlRecordingActivity {
         self.activity = nil
         observer?.cancel()
         observer = nil
+        authorizationObserver?.cancel()
+        authorizationObserver = nil
         let previous = update
         update = nil
         Task {

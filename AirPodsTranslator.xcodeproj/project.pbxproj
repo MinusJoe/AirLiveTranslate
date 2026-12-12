@@ -789,6 +789,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "99FD325DF8CB4ABDF87EB6B1";
 		};
+		"0024CA3D98C1A060473D91F4" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Tests/PreviewSchedulingTests.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"1410EE12BD74333D6181FC88" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "0024CA3D98C1A060473D91F4";
+		};
 		"324827185E2BE2A77B6B633D" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1040,6 +1050,7 @@
 				"D215AEF95808D96A1BBEA6C7",
 				"9D483EA01D05F2BFE7116113",
 				"99FD325DF8CB4ABDF87EB6B1",
+				"0024CA3D98C1A060473D91F4",
 				"324827185E2BE2A77B6B633D",
 				"B188848D8C85DB1A56D30B4A",
 				"DDAF0B87D0DABF5AF0F2A914",
@@ -1273,6 +1284,7 @@
 				"72CEDA6D955B13D98C6ED2EB",
 				"AC3A2F52D99212A4949EB51C",
 				"DBA27BF0165F6ECFE9E9328A",
+				"1410EE12BD74333D6181FC88",
 				"F501AC273630DC405F881CAC",
 				"DC1790C8832D0FE8B7CDEE18",
 				"DF0B12CE2973C3EDB247AEAC",
@@ -1355,7 +1367,7 @@
 				"SUPPORTS_MACCATALYST" = "NO";
 				"SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD" = "NO";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "0.1.17";
+				"MARKETING_VERSION" = "0.1.18";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1384,7 +1396,7 @@
 				"SUPPORTS_MACCATALYST" = "NO";
 				"SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD" = "NO";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "0.1.17";
+				"MARKETING_VERSION" = "0.1.18";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1422,7 +1434,7 @@
 				"SUPPORTS_MACCATALYST" = "NO";
 				"SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD" = "NO";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "0.1.17";
+				"MARKETING_VERSION" = "0.1.18";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1449,7 +1461,7 @@
 				"SUPPORTS_MACCATALYST" = "NO";
 				"SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD" = "NO";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "0.1.17";
+				"MARKETING_VERSION" = "0.1.18";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1485,7 +1497,7 @@
 				"SUPPORTS_MACCATALYST" = "NO";
 				"SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD" = "NO";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "0.1.17";
+				"MARKETING_VERSION" = "0.1.18";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -1510,7 +1522,7 @@
 				"SUPPORTS_MACCATALYST" = "NO";
 				"SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD" = "NO";
 				"CURRENT_PROJECT_VERSION" = "1";
-				"MARKETING_VERSION" = "0.1.17";
+				"MARKETING_VERSION" = "0.1.18";
 				"LD_RUNPATH_SEARCH_PATHS" = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

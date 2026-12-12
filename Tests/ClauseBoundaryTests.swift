@@ -18,6 +18,46 @@ final class ClauseBoundaryTests: XCTestCase {
         XCTAssertEqual(engine.process(final, now: 11).segments.map { $0.segment.text }, ["but we can finish today"])
     }
 
+    func testSimultaneousEnglishRecognizesIndependentTravelAndMeetingClauses() {
+        for (prefix, continuation) in [
+            ("Welcome to our hotel", ", your room is on the third floor"),
+            ("The hotel is on the left", " and breakfast starts at seven"),
+            ("Your room is ready", ", breakfast starts at seven"),
+            ("Your rental includes insurance", " so the car is ready for pickup"),
+            ("The car is parked outside", " then the office opens at eight"),
+            ("Registration begins at nine", ", the meeting starts at ten"),
+            ("The meeting starts at nine", " and then the team will present"),
+            ("That sounds great", ", your room is ready")
+        ] {
+            let text = Array(prefix + continuation)
+            XCTAssertEqual(ClauseBoundary.candidates(in: text, after: 0, language: .english, simultaneous: true),
+                           [prefix.count], prefix + continuation)
+            XCTAssertTrue(ClauseBoundary.candidates(in: text, after: 0, language: .english).isEmpty,
+                          "Ordinary listening must keep its existing rules: " + prefix)
+        }
+    }
+
+    func testSimultaneousEnglishWaitsForListsAmountsNegationsAndDependentClauses() {
+        for text in [
+            "Your rental includes insurance and a spare key",
+            "Your room is ready, with a view of the park",
+            "The room is ready and breakfast starts",
+            "The charge is $12.50 and parking is free",
+            "We paid fifteen hundred dollars so the car is booked",
+            "Your room is not ready and breakfast starts at seven",
+            "Your car isn't ready then the office opens at eight",
+            "If your room is ready, breakfast starts at seven",
+            "I heard that breakfast starts at seven and the car is ready",
+            "We are waiting for, then the meeting starts at seven"
+        ] {
+            XCTAssertTrue(ClauseBoundary.candidates(in: Array(text), after: 0, language: .english,
+                                                    simultaneous: true).isEmpty, text)
+        }
+        XCTAssertFalse(ClauseBoundary.needsMoreContext("That sounds great", language: .english))
+        XCTAssertTrue(ClauseBoundary.needsMoreContext("I think that", language: .english))
+        XCTAssertTrue(ClauseBoundary.needsMoreContext("That sounds great if", language: .english))
+    }
+
     func testEnglishShortcutRequiresAdvancingSpeechAndAnUnchangedTimedPrefix() {
         let lhs = "we need more time"
         let initial = partial(lhs + " but we can finish", prefix: lhs, end: 2.5)

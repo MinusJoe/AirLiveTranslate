@@ -41,6 +41,21 @@ final class DialogueOwnershipTests: XCTestCase {
     }
 
     @MainActor
+    func testOldControlReceiptsDoNotClaimTheCurrentBuild() throws {
+        let id = UUID()
+        let recent = ControlTapReceipt(id: id, time: Date(), status: "记录")
+        let installed = try XCTUnwrap(ControlTapReceipt.installedVersion)
+        let data = try JSONEncoder().encode(recent)
+        XCTAssertEqual(try JSONDecoder().decode(ControlTapReceipt.self, from: data).appVersion, installed)
+        var old = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        old.removeValue(forKey: "appVersion")
+        let restored = try JSONDecoder().decode(ControlTapReceipt.self, from: JSONSerialization.data(withJSONObject: old))
+        XCTAssertNil(restored.appVersion)
+        XCTAssertEqual(restored.id, id)
+        XCTAssertEqual(restored.status, recent.status)
+    }
+
+    @MainActor
     func testControlRefusesToInterruptDialogueOrStartScreenSharing() async throws {
         let suite = "AirLiveControl." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

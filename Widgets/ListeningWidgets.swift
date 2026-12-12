@@ -14,9 +14,8 @@ struct AirLiveWidgets: WidgetBundle {
 private struct ListeningControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: ListeningControlIdentity.kind) {
-            ControlWidgetButton("实时听译", action: ToggleListeningIntent()) { isPerforming in
-                Image(systemName: ListeningControlIdentity.symbol)
-                if isPerforming { Text("正在处理…") }
+            ControlWidgetButton(action: ToggleListeningIntent()) {
+                Label("实时听译", systemImage: ListeningControlIdentity.symbol)
             }
         }
         .displayName("实时听译")

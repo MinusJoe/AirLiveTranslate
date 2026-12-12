@@ -73,7 +73,7 @@ struct CounterDisplayView: View {
             if coordinator.phase == .preparing {
                 ModelPreparationStatus(library: coordinator.listener.modelLibrary, resources: coordinator.preparationResources)
             }
-            if !allowed, let key, key.source != nil, key.chinese == nil || key.foreign == nil,
+            if !allowed, let key, key.needsSupplement,
                extra?.finished != true, let service = selection.connection {
                 Button("发送此句到 \(service.baseURL) 补译") { approvedSupplement = selection }.font(.caption)
             }
@@ -97,7 +97,7 @@ struct CounterDisplayView: View {
             if let pinnedID, !rows.contains(where: { $0.id == pinnedID }) { self.pinnedID = nil }
         }
         .task(id: SupplementRequest(key: selection, allowed: allowed)) {
-            guard allowed, let key, let source = key.source, key.chinese == nil || key.foreign == nil else { return }
+            guard allowed, let key, key.needsSupplement, let source = key.source else { return }
             var result = Supplement(key: selection)
             for dest in [AppLanguage.chinese, key.partner] {
                 let existing = dest == .chinese ? key.chinese : key.foreign
@@ -114,7 +114,8 @@ struct CounterDisplayView: View {
     }
 
     private func panel(language: AppLanguage, value: String?, key: CounterText?, finished: Bool) -> some View {
-        let originalOnly = key != nil && value == nil && (key?.source == nil || finished)
+        let originalOnly = key != nil && value == nil && key?.translationPending != true
+            && (key?.needsSupplement == false || finished)
         return ScrollView {
             VStack(spacing: 12) {
                 Text(originalOnly ? originalLabel(language) : language.name)

@@ -198,6 +198,9 @@ struct ConversationView: View {
                 if id == nil { followsGroup = true }
                 else if followsGroup { proxy.scrollTo("group-bottom", anchor: .bottom) }
             }
+            .onChange(of: coordinator.entries.last(where: { !$0.translated.isEmpty })?.id) { _, _ in
+                if followsGroup { proxy.scrollTo("group-bottom", anchor: .bottom) }
+            }
             .onAppear { if followsGroup && !coordinator.entries.isEmpty { proxy.scrollTo("group-bottom", anchor: .bottom) } }
         }
     }
@@ -216,6 +219,7 @@ struct ConversationView: View {
                     Text(entry.sourceLanguage?.name ?? "语种未确定")
                 }
                 if entry.kind == .typed { Text("手动填写") }
+                if entry.translationPending { Text("翻译中") }
                 if case .correction = entry.kind { Text("更正回复") }
                 if entry.supersededBy != nil { Text("已更正") }
                 if entry.correctionLanguage != nil {
@@ -245,6 +249,8 @@ struct ConversationView: View {
             MissingPackTranslation(library: listener.modelLibrary, pair: pair, original: entry.original) {
                 coordinator.completeLocalEntry(entry.id, pair: pair, text: $0)
             }
+        } else if let notice = entry.translationNotice {
+            Text(notice).font(.caption).foregroundStyle(AudioTheme.secondary)
         }
     }
 

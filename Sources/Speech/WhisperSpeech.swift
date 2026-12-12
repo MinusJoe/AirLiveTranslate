@@ -1,12 +1,6 @@
 import Foundation
 import WhisperKit
 
-struct WhisperTranscript: Sendable {
-    let text: String
-    let source: AppLanguage?
-    let boundaries: [TextAudioBoundary]
-}
-
 /// Multilingual Base weights and tokenizer stay in the application's model cache.
 actor WhisperSpeech {
     enum PreparationPhase: Sendable {
@@ -20,7 +14,7 @@ actor WhisperSpeech {
     }
 
     private let engine: WhisperKit
-    private var inFlight: Task<WhisperTranscript?, Error>?
+    private var inFlight: Task<TimedHypothesis?, Error>?
     private var generation = UUID()
     private init(engine: WhisperKit) { self.engine = engine }
 
@@ -70,21 +64,32 @@ actor WhisperSpeech {
         return WhisperSpeech(engine: engine)
     }
 
-    func recognize(_ samples: [Float], alignWords: Bool = false) async throws -> WhisperTranscript? {
+    func recognize(_ samples: [Float], alignWords: Bool = false, previewLanguage: String? = nil) async throws -> TimedHypothesis? {
         // Route changes can cancel an in-flight clip and immediately start the next FIFO.
         // WhisperKit uses shared decoder buffers, so wait for the old call to actually exit.
         let previous = inFlight
         let token = UUID()
         generation = token
-        let task = Task<WhisperTranscript?, Error> {
+        let task = Task<TimedHypothesis?, Error> {
             _ = try? await previous?.value
             try Task.checkCancellation()
-            // This spelling is the public audio-array API in WhisperKit 1.1.1.
-            let detected = try await engine.detectLangauge(audioArray: samples)
+            let tag: String
+            let source: AppLanguage?
+            var nextHint: String?
+            if alignWords, let previewLanguage, let known = AppLanguage(rawValue: previewLanguage) {
+                tag = previewLanguage
+                source = known
+            } else {
+                // Every final and the first preview of each window get fresh language evidence.
+                let detected = try await engine.detectLangauge(audioArray: samples)
+                tag = detected.language
+                let score = detected.langProbs[tag]
+                source = SpokenLanguage.whisper(tag: tag, logProbability: score)
+                if alignWords { nextHint = SpokenLanguage.previewHint(tag: tag, logProbability: score) }
+            }
             try Task.checkCancellation()
-            let source = SpokenLanguage.whisper(tag: detected.language, logProbability: detected.langProbs[detected.language])
             let timed = alignWords && engine.textDecoder.supportsWordTimestamps
-            let options = DecodingOptions(language: detected.language, temperatureFallbackCount: alignWords ? 0 : 1,
+            let options = DecodingOptions(language: tag, temperatureFallbackCount: alignWords ? 0 : 1,
                                           detectLanguage: false, skipSpecialTokens: true, wordTimestamps: timed,
                                           concurrentWorkerCount: 1)
             let results: [TranscriptionResult] = try await engine.transcribe(audioArray: samples, decodeOptions: options)
@@ -95,7 +100,7 @@ actor WhisperSpeech {
             guard !text.isEmpty else { return nil }
             let words = timed ? segments.flatMap { $0.words ?? [] }.map { TimedWord(text: $0.word, end: Double($0.end)) } : []
             let boundaries = alignedWordEnds(text: text, words: words, duration: Double(samples.count) / 16_000)
-            return WhisperTranscript(text: text, source: source, boundaries: boundaries)
+            return TimedHypothesis(text: text, source: source, boundaries: boundaries, nextLanguageHint: nextHint)
         }
         inFlight = task
         defer { if generation == token { inFlight = nil } }

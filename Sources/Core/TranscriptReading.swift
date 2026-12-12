@@ -61,7 +61,8 @@ struct ReadingLine {
     init?(caption: Caption) {
         guard caption.status != .superseded else { return nil }
         let note: String?
-        if caption.isProvisional { note = caption.translated.isEmpty ? "暂定原文 · 可能修订" : "暂译 · 可能修订" }
+        if caption.status == .originalOnly { note = caption.note ?? "原文" }
+        else if caption.isProvisional { note = caption.translated.isEmpty ? "暂定原文 · 可能修订" : "暂译 · 可能修订" }
         else if caption.status == .unconfirmed { note = "未定稿" }
         else if caption.status == .corrected { note = "更正" }
         else if caption.translated.isEmpty && [.waiting, .translating].contains(caption.status) { note = "待译原文" }
@@ -75,7 +76,8 @@ struct ReadingLine {
         guard entry.supersededBy == nil else { return nil }
         self.init(original: entry.original, translated: entry.translated, speaker: entry.readingSpeaker,
                   source: entry.sourceLanguage, target: entry.translatedLanguage, time: time,
-                  separate: entry.separateReadingTurn)
+                  note: entry.translationPending ? "翻译中" : nil,
+                  separate: entry.translationPending || entry.separateReadingTurn)
     }
 
     init?(record: MeetingLine) {

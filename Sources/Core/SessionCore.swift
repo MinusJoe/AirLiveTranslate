@@ -180,6 +180,8 @@ struct SpeechSegment: Identifiable, Equatable, Sendable {
     let end: Double
     let receivedAt: Date
     let committedAtUptime: TimeInterval
+    var audioEndUptime: TimeInterval?
+    var localTranslation: String?
 
     var sourceLanguage: AppLanguage?
 

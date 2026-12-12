@@ -67,6 +67,13 @@ struct GroupUtterance: Sendable {
 }
 
 enum SpokenLanguage {
+    static func previewHint(tag: String, logProbability: Float?) -> String? {
+        guard let score = logProbability, score >= log(Float(0.90)),
+              whisper(tag: tag, logProbability: score) != nil else { return nil }
+        // Whisper's tags can differ from the system locale codes (e.g. zh vs zh-Hans).
+        return tag
+    }
+
     static func whisper(tag: String, logProbability: Float?) -> AppLanguage? {
         guard let score = logProbability, score.isFinite, score <= 0, score >= log(Float(0.60)) else { return nil }
         return AppLanguage(rawValue: tag)
@@ -89,7 +96,7 @@ enum SpokenLanguage {
     }
 }
 
-struct TimedSpeechClip {
+struct TimedSpeechClip: Sendable {
     let samples: [Float]
     let endFrame: Int64
     var start: Double { Double(endFrame - Int64(samples.count)) / 16_000 }

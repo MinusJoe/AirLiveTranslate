@@ -47,6 +47,8 @@ struct DialogueEntry: Identifiable, Equatable {
     var overlapping = false
     var manuallyAssigned = false
     var audioStarted = false
+    var translationPending = false
+    var translationNotice: String?
     var participantLabel: String? { overlapping && !manuallyAssigned ? "多人发言 · 待确认" : party?.label }
 
     var canAssignSpeaker: Bool { party != nil && partnerLanguage != nil && supersededBy == nil && !isProvisional }
@@ -92,6 +94,37 @@ struct DialogueEntry: Identifiable, Equatable {
         case .typed: return nil
         }
     }
+}
+
+/// A queued line owns only text and the direction determined at recognition time.
+/// Neither its microphone buffers nor its speaker embedding enter this queue.
+struct DialogueTranslationJob {
+    let id: UUID
+    let original: String
+    let pair: LiveLanguagePair
+    let capture: UUID
+    let automaticHeadphones: Bool
+    let queuedAt: TimeInterval
+
+    func canAutoPlay(during currentCapture: UUID, device: DialogueDevice, now: TimeInterval) -> Bool {
+        automaticHeadphones && device == .headphones && capture == currentCapture && (0...15).contains(now - queuedAt)
+    }
+}
+
+struct DialogueTranslationQueue {
+    private var waiting: [DialogueTranslationJob] = []
+    private let capacity: Int
+    init(capacity: Int = 12) { self.capacity = max(1, capacity) }
+
+    mutating func append(_ job: DialogueTranslationJob) -> DialogueTranslationJob? {
+        let skipped = waiting.count >= capacity ? waiting.removeFirst() : nil
+        waiting.append(job)
+        return skipped
+    }
+
+    mutating func next() -> DialogueTranslationJob? { waiting.isEmpty ? nil : waiting.removeFirst() }
+    mutating func remove(_ id: UUID) { waiting.removeAll { $0.id == id } }
+    mutating func removeAll() { waiting.removeAll() }
 }
 
 struct DialogueEditor: Identifiable {
@@ -141,13 +174,38 @@ struct DialogueTranscript {
         trim()
     }
 
-    mutating func addSpoken(_ line: GroupUtterance, translation: String, party: VoiceParty,
-                            direction: GroupDirection?, partner: AppLanguage, missingPack: LiveLanguagePair? = nil) {
+    @discardableResult
+    mutating func addSpoken(_ line: GroupUtterance, translation: String, party: VoiceParty, direction: GroupDirection?,
+                            partner: AppLanguage, missingPack: LiveLanguagePair? = nil, pending: Bool = false) -> UUID {
         let kind: DialogueEntry.Kind = direction.flatMap { $0.isOutgoingReply ? .reply($0.target) : nil } ?? .heard
-        entries.append(DialogueEntry(id: UUID(), original: line.text, translated: translation,
+        let id = UUID()
+        entries.append(DialogueEntry(id: id, original: line.text, translated: translation,
                                      kind: kind, party: party, sourceLanguage: line.source,
-                                     translatedLanguage: direction?.target, missingPack: missingPack, partnerLanguage: partner, overlapping: line.mixed))
+                                     translatedLanguage: direction?.target, missingPack: missingPack,
+                                     partnerLanguage: partner, overlapping: line.mixed, translationPending: pending))
         trim()
+        return id
+    }
+
+    /// The original row can be edited, reassigned or removed while its translation is in flight.
+    @discardableResult
+    mutating func finishTranslation(_ job: DialogueTranslationJob, text: String = "", missingPack: LiveLanguagePair? = nil,
+                                    notice: String? = nil) -> Bool {
+        guard let i = entries.firstIndex(where: { $0.id == job.id }), entries[i].translationPending,
+              entries[i].supersededBy == nil, entries[i].sourceLanguage == job.pair.source,
+              entries[i].translatedLanguage == job.pair.target else { return false }
+        entries[i].translated = text
+        entries[i].missingPack = missingPack
+        entries[i].translationNotice = notice
+        entries[i].translationPending = false
+        return true
+    }
+
+    mutating func cancelPendingTranslations() {
+        for index in entries.indices where entries[index].translationPending {
+            entries[index].translationPending = false
+            entries[index].translationNotice = "翻译已取消，已保留原文。"
+        }
     }
 
     mutating func addPartnerInput(_ text: String, editor: DialogueEditor) -> Bool {
@@ -172,6 +230,8 @@ struct DialogueTranscript {
                                 kind: .correction(editor.language, replaces: id), sourceLanguage: .chinese,
                                 translatedLanguage: editor.language, partnerLanguage: editor.language, audioStarted: true)
         entries[index].supersededBy = row.id
+        entries[index].translationPending = false
+        entries[index].translationNotice = nil
         entries.append(row)
         trim()
         return true
@@ -196,6 +256,8 @@ struct DialogueTranscript {
         entries[index].translatedLanguage = target
         entries[index].translated = translation
         entries[index].missingPack = nil
+        entries[index].translationPending = false
+        entries[index].translationNotice = nil
         entries[index].manuallyAssigned = true
         return entries[index]
     }
@@ -206,6 +268,7 @@ struct DialogueTranscript {
         entries[i].translated = text
         entries[i].translatedLanguage = pair.target
         entries[i].missingPack = nil
+        entries[i].translationNotice = nil
         return true
     }
 

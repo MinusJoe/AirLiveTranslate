@@ -33,6 +33,55 @@ struct CommitBatch: Sendable {
     var draft = ""
 }
 
+/// Map hypotheses back to the original String indices. Ignore presentation
+/// changes while retaining numbers, decimal separators, signs and contractions.
+private enum PrefixAlignment {
+    private static let words = try! NSRegularExpression(
+        pattern: #"\p{N}+(?:[.,:，．：٫٬]\p{N}+)*|[\p{Latin}\p{Greek}\p{Cyrillic}\p{M}]+|[^\s.,;，。；、]"#
+    )
+
+    private struct Word {
+        let key: String
+        let start: String.Index
+    }
+
+    private static func tokens(_ text: String) -> [Word] {
+        words.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap { match in
+            guard let range = Range(match.range, in: text) else { return nil }
+            return Word(key: text[range].lowercased(), start: range.lowerBound)
+        }
+    }
+
+    static func matchingEnd(of prefix: String, in text: String) -> String.Index? {
+        // Usual growing hypotheses need no tokenization. A boundary check keeps
+        // "12" from matching the beginning of "120" or "12.50".
+        if text.hasPrefix(prefix) {
+            let end = text.index(text.startIndex, offsetBy: prefix.count)
+            if end == text.endIndex || text[end].isWhitespace { return end }
+        }
+        let old = tokens(prefix)
+        let current = tokens(text)
+        guard !old.isEmpty, current.starts(with: old, by: { $0.key == $1.key }) else { return nil }
+        if current.count == old.count { return text.endIndex }
+        let following = current[old.count]
+        guard !["?", "？", "!", "！", "'", "’", "%", "％"].contains(following.key) else { return nil }
+        return following.start
+    }
+
+    /// Find the still-unspoken tail from the last matching hypothesis. Repeated
+    /// or very short fragments do not identify a safe cut in a corrected final.
+    static func tailStart(oldTail: String, in text: String) -> String.Index? {
+        let anchor = Array(tokens(oldTail).prefix(4))
+        guard anchor.count >= 2, anchor.map(\.key).joined().filter(\.isLetter).count >= 4 else { return nil }
+        let current = tokens(text)
+        let matches = current.indices.filter { index in
+            current[index...].starts(with: anchor, by: { $0.key == $1.key })
+        }
+        guard matches.count == 1, let index = matches.first, index > 0 else { return nil }
+        return current[index].start
+    }
+}
+
 /// Stable sentences and independently translatable clauses may be speculative.
 /// Final text is authoritative. A changed speculative prefix becomes an explicit subtitle correction.
 struct StreamingCommitter {
@@ -52,7 +101,8 @@ struct StreamingCommitter {
     private var candidateCount = 0
     private var firstTimedObservation: (text: String, audioEnd: Double, inputEnd: Double, uptime: TimeInterval)?
     private var timedCandidate: (audioEnd: Double, inputEnd: Double)?
-    private var priorPartial: RecognitionUpdate?
+    private var recentPreviews: [RecognitionUpdate] = []
+    private var priorPartial: RecognitionUpdate? { recentPreviews.last }
     var pendingIDs: [UUID] { committedIDs }
 
     init(lowLatencyEnabled: Bool = true, language: AppLanguage = .english, simultaneous: Bool = false,
@@ -81,9 +131,13 @@ struct StreamingCommitter {
             }
         }
         if phraseStart == nil { phraseStart = update.start }
-        if !committedPrefix.isEmpty && !update.text.hasPrefix(committedPrefix) && !revisionSeen {
-            batch.revisedIDs = committedIDs
-            revisionSeen = true
+        if !committedPrefix.isEmpty && !revisionSeen {
+            if simultaneous, let end = PrefixAlignment.matchingEnd(of: committedPrefix, in: update.text) {
+                committedPrefix = String(update.text[..<end])
+            } else if simultaneous || !update.text.hasPrefix(committedPrefix) {
+                batch.revisedIDs = committedIDs
+                revisionSeen = true
+            }
         }
 
         if update.isFinal {
@@ -94,17 +148,17 @@ struct StreamingCommitter {
                 batch.revisedIDs = committedIDs
                 revisionSeen = true
             }
-            let finalText = revisionSeen ? update.text : String(update.text.dropFirst(committedPrefix.count))
-            let text = committedPrefix.isEmpty || revisionSeen
-                ? finalText.trimmingCharacters(in: .whitespacesAndNewlines)
-                : ClauseBoundary.fragment(finalText)
-            if text.contains(where: { !$0.isWhitespace && !$0.isPunctuation }) {
+            if simultaneous, revisionSeen, let split = correctedSegments(update, now: now) {
+                batch.segments = split
+            } else {
+                let full = committedPrefix.isEmpty || revisionSeen
+                let text = full ? update.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    : ClauseBoundary.fragment(String(update.text.dropFirst(committedPrefix.count)))
                 let start = revisionSeen ? update.start : max(update.start, committedThrough)
-                if update.end > start {
-                    batch.segments.append(CommittedSegment(
+                if update.end > start, text.contains(where: { !$0.isWhitespace && !$0.isPunctuation }) {
+                    batch.segments = [CommittedSegment(
                         segment: SpeechSegment(text: text, start: start, end: update.end, committedAtUptime: now),
-                        isProvisional: false, subtitleOnly: revisionSeen,
-                        replacesIDs: revisionSeen ? committedIDs : []))
+                        isProvisional: false, subtitleOnly: revisionSeen, replacesIDs: revisionSeen ? committedIDs : [])]
                 }
             }
             if !revisionSeen { batch.confirmedIDs = committedIDs }
@@ -116,21 +170,47 @@ struct StreamingCommitter {
         guard lowLatencyEnabled, !revisionSeen else { return batch }
         let characters = Array(update.text)
         let earlier = priorPartial
-        if simultaneous { priorPartial = update }
+        let observations = recentPreviews
+        if simultaneous {
+            if let last = recentPreviews.last, last.end == update.end { recentPreviews.removeLast() }
+            if let last = recentPreviews.last, last.end > update.end { recentPreviews.removeAll() }
+            recentPreviews.append(update)
+            if recentPreviews.count > 4 { recentPreviews.removeFirst() }
+        }
         func previousCompletePrefix(at offset: Int) -> Double? {
-            guard simultaneous, let earlier, update.end - earlier.end >= 0.30 else { return nil }
-            // A growing statement may lose a trailing period, but a question
-            // becoming a statement is a meaningful revision.
-            let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".,;。；，、"))
-            guard String(characters[..<offset]).trimmingCharacters(in: trim) == earlier.text.trimmingCharacters(in: trim) else { return nil }
-            // The whole earlier hypothesis was already audible at this instant.
-            // This is an upper bound, not an interpolated word time.
-            return earlier.end
+            guard simultaneous, let earlier, update.end > earlier.end else { return nil }
+            let prefix = String(characters[..<offset])
+            let timed = reliableEnd(at: offset, text: characters, boundaries: update.boundaries)
+            var upperBound: Double?
+            // The next clause can take several passes to become recognizable.
+            // Require every intervening pass to agree. With missing word times
+            // the first clip that already contained this prefix is an upper
+            // bound; never interpolate from the number of characters.
+            for observation in observations.reversed() {
+                guard observation.end > max(update.start, committedThrough),
+                      let cut = PrefixAlignment.matchingEnd(of: prefix, in: observation.text) else { break }
+                if let timed {
+                    // Prefer the two word timestamps when available. A partial
+                    // that ended exactly here still provides independent evidence.
+                    let offset = observation.text.distance(from: observation.text.startIndex, to: cut)
+                    if let previous = reliableEnd(at: offset, text: Array(observation.text),
+                                                  boundaries: observation.boundaries),
+                       abs(previous - timed) > 0.18 { break }
+                    if observation.text[cut...].contains(where: { !$0.isWhitespace }) { continue }
+                }
+                if update.end - observation.end >= 0.30 { upperBound = observation.end }
+            }
+            return upperBound
         }
         let committedCount = committedPrefix.count
         guard committedCount <= characters.count else { return batch }
         batch.draft = ClauseBoundary.fragment(String(characters.dropFirst(committedCount)))
-        let sentence = sentenceBoundary(in: characters, after: committedCount)
+        let sentence = sentenceBoundary(in: characters, after: committedCount) { offset in
+            guard simultaneous else { return true }
+            guard let time = reliableEnd(at: offset, text: characters, boundaries: update.boundaries)
+                    ?? previousCompletePrefix(at: offset) else { return false }
+            return time > max(update.start, committedThrough) && update.end - time >= 0.15
+        }
         let candidates = ClauseBoundary.candidates(in: characters, after: committedCount, language: language, simultaneous: simultaneous)
         let clause = candidates.first { offset in
             guard offset < (sentence ?? Int.max),
@@ -212,8 +292,28 @@ struct StreamingCommitter {
         return batch
     }
 
+    private func correctedSegments(_ update: RecognitionUpdate, now: TimeInterval) -> [CommittedSegment]? {
+        guard let priorPartial, priorPartial.text.hasPrefix(committedPrefix),
+              abs(priorPartial.start - update.start) <= 0.05,
+              update.start < committedThrough, committedThrough < update.end else { return nil }
+        let oldTail = String(priorPartial.text.dropFirst(committedPrefix.count))
+        guard let cut = PrefixAlignment.tailStart(oldTail: oldTail, in: update.text) else { return nil }
+        let corrected = update.text[..<cut].trimmingCharacters(in: .whitespacesAndNewlines)
+        let tail = String(update.text[cut...])
+        guard corrected.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
+        let offset = update.text.distance(from: update.text.startIndex, to: cut)
+        let end = reliableEnd(at: offset, text: Array(update.text), boundaries: update.boundaries) ?? committedThrough
+        guard end > update.start, end < update.end else { return nil }
+        return [
+            CommittedSegment(segment: SpeechSegment(text: corrected, start: update.start, end: end, committedAtUptime: now),
+                             isProvisional: false, subtitleOnly: true, replacesIDs: committedIDs),
+            CommittedSegment(segment: SpeechSegment(text: tail, start: end, end: update.end, committedAtUptime: now),
+                             isProvisional: false, subtitleOnly: false)
+        ]
+    }
+
     private mutating func resetPhrase() {
-        priorPartial = nil
+        recentPreviews.removeAll()
         phraseStart = nil
         committedPrefix = ""
         committedIDs.removeAll()
@@ -225,7 +325,7 @@ struct StreamingCommitter {
         timedCandidate = nil
     }
 
-    private func sentenceBoundary(in text: [Character], after start: Int) -> Int? {
+    private func sentenceBoundary(in text: [Character], after start: Int, usable: (Int) -> Bool) -> Int? {
         guard start < text.count else { return nil }
         let abbreviations: Set<String> = ["mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "e.g", "i.e"]
         for index in start..<text.count where ".!?。！？".contains(text[index]) {
@@ -244,8 +344,9 @@ struct StreamingCommitter {
             let words = candidate.split(whereSeparator: { $0.isWhitespace }).count
             if language == .english, words <= 2,
                ["yes", "thank you", "of course", "i agree", "that's right", "that’s right"].contains(
-                candidate.dropLast().trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) { return index + 1 }
-            if letters >= 6 && (cjk || words >= 3) { return index + 1 }
+                candidate.dropLast().trimmingCharacters(in: .whitespacesAndNewlines).lowercased()),
+               usable(index + 1) { return index + 1 }
+            if letters >= 6 && (cjk || words >= 3) && usable(index + 1) { return index + 1 }
         }
         return nil
     }
@@ -332,7 +433,30 @@ enum SpeechPacing {
     }
 }
 
+struct FirstInterpretationTiming: Sendable {
+    let id: UUID
+    private let audioEnd: TimeInterval
+    let captionSeconds: TimeInterval
+    private(set) var playbackSeconds: TimeInterval?
+
+    init?(segment: SpeechSegment, translatedAt: TimeInterval) {
+        guard let end = segment.audioEndUptime, end.isFinite, translatedAt.isFinite, translatedAt >= end else { return nil }
+        id = segment.id
+        audioEnd = end
+        captionSeconds = translatedAt - end
+    }
+
+    mutating func scheduled(id: UUID, at time: TimeInterval) {
+        guard self.id == id, playbackSeconds == nil, time.isFinite, time - audioEnd >= captionSeconds else { return }
+        playbackSeconds = time - audioEnd
+    }
+}
+
 struct ProcessingMetrics: Sendable {
+    var automaticPreviews = 0
+    var localDraftsShown = 0
+    var earlyClauses = 0
+    var firstInterpretation: FirstInterpretationTiming?
     var recognitionLagSeconds: Double?
     var commitLagSeconds: Double?
     var translationSeconds: Double?

@@ -43,11 +43,18 @@ struct CustomMeetingModel {
     let key: String
     let session: URLSession
 
-    static func makeSession() -> URLSession {
+    static func makeSession(for use: ModelUse = .summary, simultaneous: Bool = false) -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.httpShouldSetCookies = false
         config.timeoutIntervalForRequest = 120
+        if use == .dialogue || (use == .live && simultaneous) {
+            // Bound the whole request, including streaming responses. Leave
+            // time for a fresh result before the live playback cutoff.
+            let limit: TimeInterval = use == .dialogue ? 15 : 12
+            config.timeoutIntervalForRequest = limit
+            config.timeoutIntervalForResource = limit
+        }
         return URLSession(configuration: config, delegate: SummaryRedirectPolicy(), delegateQueue: nil)
     }
 

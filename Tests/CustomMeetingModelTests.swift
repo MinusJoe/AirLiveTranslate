@@ -64,6 +64,23 @@ private final class MeetingMockService: URLProtocol, @unchecked Sendable {
 }
 
 final class CustomMeetingModelTests: XCTestCase {
+    func testTranslationTimeoutOnlyChangesForSimultaneousMode() {
+        let simultaneous = CustomMeetingModel.makeSession(for: .live, simultaneous: true)
+        let ordinary = CustomMeetingModel.makeSession(for: .live)
+        defer { simultaneous.invalidateAndCancel(); ordinary.invalidateAndCancel() }
+        XCTAssertEqual(simultaneous.configuration.timeoutIntervalForResource, 12)
+        XCTAssertEqual(simultaneous.configuration.timeoutIntervalForRequest, 12)
+        XCTAssertEqual(ordinary.configuration.timeoutIntervalForRequest, 120)
+    }
+
+    func testSlowDialogueIsBoundedIndependentlyOfMeetingSummaries() {
+        let dialogue = CustomMeetingModel.makeSession(for: .dialogue)
+        let summary = CustomMeetingModel.makeSession()
+        defer { dialogue.invalidateAndCancel(); summary.invalidateAndCancel() }
+        XCTAssertEqual(dialogue.configuration.timeoutIntervalForResource, 15)
+        XCTAssertEqual(summary.configuration.timeoutIntervalForRequest, 120)
+    }
+
     private func client(_ api: MeetingAPI = .responses, effort: ReasoningEffort = .high,
                         base: String = "https://example.invalid/api/v1/", key: String = "fixture-only") -> CustomMeetingModel {
         let config = URLSessionConfiguration.ephemeral

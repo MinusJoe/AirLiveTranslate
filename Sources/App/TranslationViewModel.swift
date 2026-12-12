@@ -22,6 +22,7 @@ final class TranslationViewModel: ObservableObject {
     }()
     private let controlActivity = ControlRecordingActivity()
     private var controlRequest: UUID?
+    private var activeControlReceipt: UUID?
     @Published private(set) var lastControlTap: ControlTapReceipt? {
         didSet {
             if let receipt = lastControlTap, let data = try? JSONEncoder().encode(receipt) {
@@ -158,6 +159,23 @@ final class TranslationViewModel: ObservableObject {
     }
     private(set) var latestSessionCaptionID: UUID?
     @Published private(set) var draft = ""
+    @Published private(set) var draftTranslation = ""
+    private var previewPool: TextTranslationPool?
+    private lazy var previewTranslator = LocalPreviewTranslator(translate: { [weak self] input in
+        guard let self, self.activeLiveConnection == nil, self.automaticSource,
+              self.interpretationMode == .simultaneous, self.activeTranslationID == nil,
+              self.queue.items.isEmpty else { throw CancellationError() }
+        if self.previewPool == nil { self.previewPool = try TextTranslationPool(connection: nil, use: .live) }
+        guard let pool = self.previewPool else { throw CancellationError() }
+        return try await pool.translate(input.original, from: input.source, to: input.target)
+    }, cancelSession: { [weak self] in
+        self?.previewPool?.cancel()
+        self?.previewPool = nil
+    }, display: { [weak self] text in
+        guard let self else { return }
+        self.draftTranslation = text
+        if !text.isEmpty { self.latestMetrics.localDraftsShown += 1 }
+    })
     @Published private(set) var pendingCount = 0
     @Published private(set) var pendingSpeechCount = 0
     @Published private(set) var skippedAudioCount = 0
@@ -202,6 +220,7 @@ final class TranslationViewModel: ObservableObject {
     private var replayProgress = ReplayProgress()
     private var replayPlanIDs: [UUID] = []
     private var audioOrigin = Date()
+    private var audioOriginUptime: TimeInterval = 0
     private var minutes = MeetingMinutes()
     private var finishedMinutes: MeetingMinutes?
     var readableMinutes: MeetingMinutes { minutes.lines.isEmpty ? (finishedMinutes ?? minutes) : minutes }
@@ -259,12 +278,13 @@ final class TranslationViewModel: ObservableObject {
         }
         finishUnconfirmedCaptions()
         launchSession(switchingMicrophone: true)
+        // A cancelled preview may have had valid final phrases behind it.
+        if !queue.items.isEmpty { drainTranslations(token: epoch.value) }
     }
 
     private func finishUnconfirmedCaptions() {
         let ids = Set(committer.pendingIDs + automaticInterpreter.pendingIDs)
-        invalidatedIDs.formUnion(ids)
-        queue.remove(ids: ids)
+        invalidateTranslations(ids)
         pendingCount = queue.items.count
         for i in captions.indices where captions[i].isProvisional {
             captions[i].finishUnconfirmed()
@@ -428,6 +448,9 @@ final class TranslationViewModel: ObservableObject {
     }
 
     func toggleFromControl(confirm: @MainActor (MeetingConnection?) async throws -> Void) async throws {
+        guard controlRequest == nil || inputActive || state == .starting else {
+            throw ControlReadinessError("AirLive 正在准备，请稍后再试。")
+        }
         let receipt = ControlTapReceipt(id: UUID(), time: Date(), status: "主 App 已收到点按")
         lastControlTap = receipt
         func report(_ status: String) {
@@ -435,8 +458,7 @@ final class TranslationViewModel: ObservableObject {
             lastControlTap?.status = status
         }
         do {
-            let outcome = try await handleControlTap(confirm: confirm, report: report)
-            report(outcome)
+            try await handleControlTap(receiptID: receipt.id, confirm: confirm, report: report)
         } catch {
             if let readiness = error as? ControlReadinessError { report(readiness.reason) }
             else if error is CancellationError { report("操作已取消") }
@@ -449,13 +471,19 @@ final class TranslationViewModel: ObservableObject {
         }
     }
 
-    private func handleControlTap(confirm: @MainActor (MeetingConnection?) async throws -> Void,
-                                  report: (String) -> Void) async throws -> String {
+    private func reportControlStage(_ status: String) {
+        guard let activeControlReceipt, lastControlTap?.id == activeControlReceipt else { return }
+        lastControlTap?.status = status
+    }
+
+    private func handleControlTap(receiptID: UUID, confirm: @MainActor (MeetingConnection?) async throws -> Void,
+                                  report: (String) -> Void) async throws {
         guard !dialogueOwnsAudio, !isReplaying else { throw ControlReadinessError("请先结束当前对话或重播。") }
         guard liveInput == .microphone else { throw ControlReadinessError("控制中心用于周围讲话。其他 App 音频需要在 AirLive 中确认系统共享。") }
         if inputActive || state == .starting {
             stop(reason: "已从控制中心暂停听译。")
-            return "已暂停听译"
+            report("已暂停听译")
+            return
         }
         guard canConfigure, controlRequest == nil else { throw ControlReadinessError("AirLive 正在准备，请稍后再试。") }
         guard AVAudioApplication.shared.recordPermission == .granted else {
@@ -493,6 +521,7 @@ final class TranslationViewModel: ObservableObject {
         }
         report("创建实时活动")
         let id = try controlActivity.begin { [weak self] in self?.pauseFromActivity($0) }
+        activeControlReceipt = receiptID
         preparedKey = key
         report("启动麦克风")
         launchSession(switchingMicrophone: false)
@@ -502,8 +531,14 @@ final class TranslationViewModel: ObservableObject {
             let deadline = ProcessInfo.processInfo.systemUptime + 15
             while true {
                 try Task.checkCancellation()
-                guard controlActivity.sessionID == id else { throw PipelineError.message(message) }
-                if inputActive { return "麦克风已开始收音" }
+                guard controlActivity.sessionID == id else {
+                    // stop() has already recorded the stage for this specific run.
+                    if let receipt = lastControlTap, receipt.id == receiptID {
+                        throw ControlReadinessError(receipt.status)
+                    }
+                    throw CancellationError()
+                }
+                if inputActive { return }
                 guard state == .starting, ProcessInfo.processInfo.systemUptime < deadline else {
                     throw ControlReadinessError("未能连接麦克风，请检查 iPhone 的音频输出后重试。")
                 }
@@ -534,9 +569,11 @@ final class TranslationViewModel: ObservableObject {
         let requestedSide = outputSide
         state = .starting
         controlActivity.show(.connecting)
+        if switchingMicrophone { reportControlStage("正在切换音频设备") }
         if switchingMicrophone { message = "正在切换音频设备…" }
         else { message = requestedInput == .appPlayback ? "正在连接耳机，稍后请在系统窗口确认共享。" : "正在连接麦克风。看到“已收音”后即可讲话。" }
         draft = ""
+        previewTranslator.clear(release: true)
         committer = StreamingCommitter(lowLatencyEnabled: requestedLowLatency, language: requestedSource, simultaneous: simultaneous)
         automaticInterpreter = AutomaticInterpretationStream()
         if !switchingMicrophone {
@@ -561,9 +598,12 @@ final class TranslationViewModel: ObservableObject {
                                                            side: requestedSide, token: token)
                 try Task.checkCancellation()
                 guard self.epoch.accepts(token) else { return }
-                self.audioOrigin = Date().addingTimeInterval(-capture.capturedSeconds)
+                let capturedSeconds = capture.capturedSeconds
+                self.audioOrigin = Date().addingTimeInterval(-capturedSeconds)
+                self.audioOriginUptime = ProcessInfo.processInfo.systemUptime - capturedSeconds
                 self.state = .buffering
                 self.controlActivity.show(.buffering)
+                self.reportControlStage("已收音，正在准备识别")
                 if self.switchingLiveRoute {
                     self.switchingLiveRoute = false
                     if self.snapshot.output.isHeadphones {
@@ -579,7 +619,9 @@ final class TranslationViewModel: ObservableObject {
                 self.message = requestedInput == .appPlayback
                     ? "共享已开启。现在可以切到播放器，识别预热期间会暂存开头的声音。"
                     : (switchingMicrophone ? self.snapshot.detail : "可以讲话了。开头语音已开始在内存中暂存，识别就绪后会从头处理。")
-                if self.translationPool == nil { self.translationPool = try TextTranslationPool(connection: remote, use: .live) }
+                if self.translationPool == nil {
+                    self.translationPool = try TextTranslationPool(connection: remote, use: .live, simultaneous: simultaneous)
+                }
                 if automatic {
                     let recognizer: MultilingualSpeech
                     if let ready = self.multilingual { recognizer = ready }
@@ -594,6 +636,7 @@ final class TranslationViewModel: ObservableObject {
                     self.actualLocaleIdentifier = "等待识别语种"
                     self.state = .listening
                     self.controlActivity.show(.listening)
+                    self.reportControlStage("已开始" + self.interpretationMode.title)
                     self.phase = "正在自动识别语种"
                     self.message = self.snapshot.detail
                     try await recognizer.listen(to: capture, fast: requestedLowLatency, simultaneous: simultaneous) { [weak self] update, source in
@@ -607,6 +650,8 @@ final class TranslationViewModel: ObservableObject {
                         if simultaneous {
                             batch = self.automaticInterpreter.process(update, source: source, target: requestedTarget,
                                                                       now: ProcessInfo.processInfo.systemUptime)
+                            if !update.isFinal { self.latestMetrics.automaticPreviews += 1 }
+                            self.latestMetrics.earlyClauses += batch.segments.filter(\.isProvisional).count
                         } else {
                             let segment = SpeechSegment(text: update.text, start: update.start, end: update.end)
                             batch = CommitBatch(segments: [CommittedSegment(segment: segment, isProvisional: false, subtitleOnly: false)])
@@ -651,6 +696,7 @@ final class TranslationViewModel: ObservableObject {
                 guard self.epoch.accepts(token) else { return }
                 self.state = .listening
                 self.controlActivity.show(.listening)
+                self.reportControlStage("已开始" + self.interpretationMode.title)
                 self.phase = requestedLowLatency ? "正在听译，稳定的句子或分句可以先播。" : "正在听译，等待识别定稿。"
                 self.message = requestedInput == .appPlayback
                     ? "请在其他 App 播放内容，回到 AirLive 可查看字幕。如果播放器有声音但输入电平一直为零，内容可能限制捕获。"
@@ -724,6 +770,14 @@ final class TranslationViewModel: ObservableObject {
     }
 
     func stop(reason: String = "已暂停。尚未播完的片段不会自动重播。", failed: Bool = false, end: Bool = false) {
+        if failed {
+            switch state {
+            case .starting: reportControlStage("连接麦克风失败，请检查音频设备")
+            case .buffering: reportControlStage("收音已停止，语音识别或翻译未能就绪")
+            default: reportControlStage("听译已中断，请检查首页提示")
+            }
+        } else { reportControlStage(end ? "听译已结束" : "听译已暂停") }
+        activeControlReceipt = nil
         controlRequest = nil
         switchingLiveRoute = false
         stopReplay(reason: "已停止重播；尚未播完的内容可再次补听。")
@@ -760,6 +814,7 @@ final class TranslationViewModel: ObservableObject {
         pendingCount = 0
         pendingSpeechCount = 0
         draft = ""
+        previewTranslator.clear(release: true)
         phase = ""
         inputLevel = 0
         lastPlaybackSound = nil
@@ -956,7 +1011,17 @@ final class TranslationViewModel: ObservableObject {
 
     private func publish(_ batch: CommitBatch, originalLanguage: AppLanguage?, token: UInt64) {
         if draft != batch.draft { draft = batch.draft }
-        guard !batch.segments.isEmpty || !batch.revisedIDs.isEmpty || !batch.confirmedIDs.isEmpty else { return }
+        guard !batch.segments.isEmpty || !batch.revisedIDs.isEmpty || !batch.confirmedIDs.isEmpty else {
+            if interpretationMode == .simultaneous && automaticSource && activeLiveConnection == nil {
+                if let input = LocalPreviewText(draft, source: originalLanguage, target: target) {
+                    previewTranslator.submit(input)
+                } else { previewTranslator.clear() }
+            }
+            return
+        }
+        let preview = previewTranslator.visible
+        let previewText = draftTranslation
+        previewTranslator.clear()
         minutes.ingest(batch, audioOrigin: audioOrigin, source: originalLanguage, target: target)
         if !batch.revisedIDs.isEmpty { revoke(batch.revisedIDs, token: token) }
         for id in batch.confirmedIDs { update(id) { $0.isProvisional = false } }
@@ -964,6 +1029,13 @@ final class TranslationViewModel: ObservableObject {
             for committed in batch.segments {
                 var segment = committed.segment
                 segment.sourceLanguage = originalLanguage
+                if interpretationMode == .simultaneous {
+                    segment.audioEndUptime = min(audioOriginUptime + segment.end, segment.committedAtUptime)
+                    if let preview, activeLiveConnection == nil, preview.source == originalLanguage,
+                       preview.target == target, preview.original == segment.text, !previewText.isEmpty {
+                        segment.localTranslation = previewText
+                    }
+                }
                 var caption = Caption(id: segment.id, original: segment.text, targetLanguage: target, sourceLanguage: originalLanguage,
                                       speechTime: audioOrigin.addingTimeInterval(segment.start))
                 if automaticSource { caption.detectedLanguage = originalLanguage }
@@ -982,7 +1054,7 @@ final class TranslationViewModel: ObservableObject {
                     continue
                 }
                 captions.append(caption)
-                try queue.append(segment)
+                try enqueueTranslation(segment)
             }
             trimCaptions()
             trimBookkeeping()
@@ -1000,11 +1072,28 @@ final class TranslationViewModel: ObservableObject {
         minutes.setTranslation(text, for: id)
     }
 
+    private func invalidateTranslations(_ ids: Set<UUID>) {
+        invalidatedIDs.formUnion(ids)
+        queue.remove(ids: ids)
+        guard interpretationMode == .simultaneous, let id = activeTranslationID,
+              ids.contains(id), let worker = pipelineTask else { return }
+        // Cancel the in-flight request without waiting for its response. The old
+        // worker checks cancellation after its await, before touching shared state.
+        worker.cancel()
+        pipelineTask = nil
+        activeTranslationID = nil
+        if activeLiveConnection == nil {
+            // Cancel the old system session too. A late failure must not evict
+            // a replacement session for the same pair. Keep remote credentials.
+            translationPool?.cancel()
+            translationPool = nil
+        }
+    }
+
     private func revoke(_ ids: [UUID], token: UInt64) {
         let revised = Set(ids)
         let hadScheduledAudio = ids.contains(where: scheduledAudioIDs.contains)
-        invalidatedIDs.formUnion(revised)
-        queue.remove(ids: revised)
+        invalidateTranslations(revised)
         _ = speechQueue.remove(captionIDs: revised)
         for id in ids {
             update(id) {
@@ -1036,25 +1125,67 @@ final class TranslationViewModel: ObservableObject {
         pendingCount = queue.items.count
     }
 
+    private func keepOriginal(_ id: UUID, reason: String, missingPack: LiveLanguagePair? = nil) {
+        update(id) {
+            $0.status = .originalOnly
+            $0.note = reason
+            $0.missingPack = missingPack
+        }
+    }
+
+    /// In simultaneous mode keep hearing the speaker when translation falls
+    /// behind. Preserve omitted text in the transcript and confirmed minutes.
+    private func enqueueTranslation(_ segment: SpeechSegment) throws {
+        while true {
+            do {
+                try queue.append(segment)
+                return
+            } catch PipelineError.backlog where interpretationMode == .simultaneous {
+                guard let oldest = queue.items.first else { throw PipelineError.backlog }
+                queue.remove(ids: [oldest.id])
+                keepOriginal(oldest.id, reason: "翻译积压，这段保留原文，继续翻译后面的讲话。")
+            } catch PipelineError.oversizedSegment where interpretationMode == .simultaneous {
+                keepOriginal(segment.id, reason: "这段超过单次翻译长度，已保留原文。")
+                return
+            }
+        }
+    }
+
+    private func nextTranslation() throws -> SpeechSegment? {
+        while true {
+            do { return try queue.pop() }
+            catch PipelineError.staleSegment where interpretationMode == .simultaneous {
+                guard let oldest = queue.items.first else { return nil }
+                queue.remove(ids: [oldest.id])
+                pendingCount = queue.items.count
+                keepOriginal(oldest.id, reason: "这段等待翻译超过 20 秒，已保留原文。")
+            }
+        }
+    }
+
     /// This worker never waits for TTS playback; translations remain ordered while speech drains separately.
     private func drainTranslations(token: UInt64) {
         guard pipelineTask == nil else { return }
         pipelineTask = Task { [weak self] in
             guard let self else { return }
             do {
-                while self.epoch.accepts(token), let segment = try self.queue.pop() {
+                while self.epoch.accepts(token), let segment = try self.nextTranslation() {
                     try Task.checkCancellation()
                     guard !self.invalidatedIDs.contains(segment.id) else { continue }
                     self.activeTranslationID = segment.id
                     self.pendingCount = self.queue.items.count
                     guard let from = segment.sourceLanguage else { throw PipelineError.message("缺少片段语种。") }
+                    if self.translationPool == nil, self.activeLiveConnection == nil {
+                        self.translationPool = try TextTranslationPool(connection: nil, use: .live)
+                    }
                     guard let translator = self.translationPool else { throw CancellationError() }
                     self.phase = "正在识别与翻译，译音独立播放"
                     self.update(segment.id) { $0.status = .translating }
                     let began = ProcessInfo.processInfo.systemUptime
                     let response: String
                     do {
-                        response = try await translator.translate(segment.text, from: from, to: self.target)
+                        if let cached = segment.localTranslation { response = cached }
+                        else { response = try await translator.translate(segment.text, from: from, to: self.target) }
                     } catch {
                         try Task.checkCancellation()
                         guard self.epoch.accepts(token) else { return }
@@ -1062,12 +1193,10 @@ final class TranslationViewModel: ObservableObject {
                             self.activeTranslationID = nil
                             continue
                         }
-                        guard self.automaticSource, self.activeLiveConnection == nil else { throw error }
-                        self.update(segment.id) {
-                            $0.status = .originalOnly
-                            $0.note = error.localizedDescription
-                            $0.missingPack = (error as? MissingTranslationPack).flatMap { $0.supported ? $0.pair : nil }
-                        }
+                        guard self.interpretationMode == .simultaneous ||
+                                (self.automaticSource && self.activeLiveConnection == nil) else { throw error }
+                        let pack = (error as? MissingTranslationPack).flatMap { $0.supported ? $0.pair : nil }
+                        self.keepOriginal(segment.id, reason: error.localizedDescription, missingPack: pack)
                         self.activeTranslationID = nil
                         continue
                     }
@@ -1078,9 +1207,17 @@ final class TranslationViewModel: ObservableObject {
                         continue
                     }
                     let text = response.trimmingCharacters(in: .whitespacesAndNewlines)
-                    guard !text.isEmpty else { throw PipelineError.message("翻译未返回内容，已暂停。") }
+                    guard !text.isEmpty else {
+                        guard self.interpretationMode == .simultaneous else { throw PipelineError.message("翻译未返回内容，已暂停。") }
+                        self.keepOriginal(segment.id, reason: "翻译没有返回内容，这段保留原文。")
+                        self.activeTranslationID = nil
+                        continue
+                    }
                     let now = ProcessInfo.processInfo.systemUptime
                     self.latestMetrics.translationSeconds = now - began
+                    if self.latestMetrics.firstInterpretation == nil, segment.audioEndUptime != nil {
+                        self.latestMetrics.firstInterpretation = FirstInterpretationTiming(segment: segment, translatedAt: now)
+                    }
                     self.minutes.setTranslation(text, for: segment.id)
                     self.update(segment.id) {
                         $0.translated = text
@@ -1149,8 +1286,12 @@ final class TranslationViewModel: ObservableObject {
                     do {
                         try await self.audio.speak(job.text, language: self.target, rate: rate, onFirstBufferScheduled: { [weak self] in
                             guard let self, self.epoch.accepts(token), self.speechEpoch.accepts(playbackToken) else { return }
-                            if let id = job.captionID { self.scheduledAudioIDs.insert(id) }
-                            self.latestMetrics.firstBufferScheduledSeconds = ProcessInfo.processInfo.systemUptime - job.committedAtUptime
+                            let scheduled = ProcessInfo.processInfo.systemUptime
+                            if let id = job.captionID {
+                                self.scheduledAudioIDs.insert(id)
+                                self.latestMetrics.firstInterpretation?.scheduled(id: id, at: scheduled)
+                            }
+                            self.latestMetrics.firstBufferScheduledSeconds = scheduled - job.committedAtUptime
                         })
                     } catch PipelineError.synthesisBacklog {
                         guard self.epoch.accepts(token), self.speechEpoch.accepts(playbackToken) else { return }

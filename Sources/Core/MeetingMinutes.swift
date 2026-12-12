@@ -88,6 +88,15 @@ struct MeetingMinutes: Identifiable, Sendable {
         else { pending[id]?.translated = text }
     }
 
+    /// A delayed result may outlive the scrolling dialogue window. Keep the
+    /// archived row in sync without overwriting a correction or reassignment.
+    mutating func completeDialogueTranslation(_ job: DialogueTranslationJob, text: String) {
+        guard let index = positions[job.id], !lines[index].replacedInReading,
+              lines[index].sourceLanguage == job.pair.source, lines[index].targetLanguage == job.pair.target,
+              lines[index].translated.isEmpty else { return }
+        lines[index].translated = text
+    }
+
     mutating func recordDialogue(_ row: DialogueEntry, at date: Date = Date()) {
         confirm(MeetingLine(id: row.id, time: date, original: row.original, translated: row.translated, participant: row.readingSpeaker,
                             sourceLanguage: row.sourceLanguage, targetLanguage: row.translatedLanguage, separateReadingTurn: row.separateReadingTurn))

@@ -32,45 +32,47 @@ actor MultilingualSpeech {
     }
 
     func listen(to fifo: BufferedMicrophoneAudio, fast: Bool, simultaneous: Bool,
-                receive: @escaping @MainActor (RecognitionUpdate, AppLanguage?) -> Void) async throws {
+                receive: @escaping SpeechPreviewWorker.Receive) async throws {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1) else {
             throw PipelineError.message("无法建立多语种识别音频格式。")
         }
         let converter = PCMConverter(to: format)
         var reader = fifo.makeReader()
         var windower = UtteranceWindower(fast: fast)
-        var cadence = SpeechPreviewCadence()
-        func deliver(_ clip: TimedSpeechClip, final: Bool = true) async throws {
-            let result: WhisperTranscript?
-            switch backend {
-            case .whisper(let engine): result = try await engine.recognize(clip.samples, alignWords: !final)
-            case .senseVoice:
-                result = try await recognize(clip.samples).map { WhisperTranscript(text: $0.text, source: $0.source, boundaries: []) }
-            }
+        let previews: SpeechPreviewWorker?
+        if simultaneous, case .whisper(let engine) = backend {
+            previews = SpeechPreviewWorker(decode: { clip, hint in
+                try await engine.recognize(clip.samples, alignWords: true, previewLanguage: hint)
+            }, receive: receive)
+        } else { previews = nil }
+        func deliver(_ clip: TimedSpeechClip) async throws {
+            await previews?.endWindow()
+            let result = try await recognize(clip.samples)
             try Task.checkCancellation()
-            guard result != nil || (simultaneous && final) else { return }
-            let times = (result?.boundaries ?? []).map { TextAudioBoundary(characterOffset: $0.characterOffset, audioEnd: clip.start + $0.audioEnd) }
-            let update = RecognitionUpdate(text: result?.text ?? "", isFinal: final, start: clip.start, end: clip.end,
-                                           boundaries: times, capturedSeconds: fifo.capturedSeconds)
+            guard result != nil || simultaneous else { return }
+            let update = RecognitionUpdate(text: result?.text ?? "", isFinal: true, start: clip.start, end: clip.end,
+                                           capturedSeconds: fifo.capturedSeconds)
             await receive(update, result?.source)
         }
         func ingest(_ pcm: AVAudioPCMBuffer) async throws {
             guard let channel = pcm.floatChannelData?[0] else { throw PipelineError.message("无法读取识别音频。") }
             let samples = Array(UnsafeBufferPointer(start: channel, count: Int(pcm.frameLength)))
             for clip in windower.appendTimed(samples) { try await deliver(clip) }
-            if simultaneous, let preview = windower.partialClip,
-               cadence.shouldDecode(preview, capturedThrough: fifo.capturedSeconds, windowLimit: windower.maximumSeconds) {
-                let began = ProcessInfo.processInfo.systemUptime
-                do { try await deliver(preview, final: false) }
-                catch { try Task.checkCancellation() } // A failed optional alignment still gets a normal final pass.
-                cadence.observeCost(ProcessInfo.processInfo.systemUptime - began)
+            if let previews, let preview = windower.partialClip {
+                await previews.submit(preview, capturedThrough: fifo.capturedSeconds, windowLimit: windower.maximumSeconds)
             }
         }
-        while let pcm = try await reader.next() {
-            try Task.checkCancellation()
-            if let converted = try converter.convert(pcm) { try await ingest(converted) }
+        do {
+            while let pcm = try await reader.next() {
+                try Task.checkCancellation()
+                if let converted = try converter.convert(pcm) { try await ingest(converted) }
+            }
+            for pcm in try converter.finish() { try await ingest(pcm) }
+            if let last = windower.finishTimed() { try await deliver(last) }
+        } catch {
+            await previews?.endWindow()
+            throw error
         }
-        for pcm in try converter.finish() { try await ingest(pcm) }
-        if let last = windower.finishTimed() { try await deliver(last) }
+        await previews?.endWindow()
     }
 }

@@ -141,6 +141,13 @@ final class InterfaceAppearanceTests: XCTestCase {
         XCTAssertEqual(ListeningControlStatus.extensionStatus(in: .main), "已随 App 安装")
     }
 
+    func testControlChecksFileModeSeparatelyFromAppProcessAccess() {
+        XCTAssertEqual(ListeningControlStatus.permissionLabel(mode: nil), "无法读取文件权限")
+        XCTAssertEqual(ListeningControlStatus.permissionLabel(mode: 0o100755), "0755 · 执行位齐全")
+        XCTAssertEqual(ListeningControlStatus.permissionLabel(mode: 0o644), "0644 · 缺少执行位")
+        XCTAssertEqual(ListeningControlStatus.permissionLabel(mode: 0o700), "0700 · 部分执行位缺失")
+    }
+
     func testAdaptiveRowStacksWholeLabelsWhenSpaceRunsOut() {
         let view = AdaptiveRow {
             Text("English").frame(width: 100, height: 44)

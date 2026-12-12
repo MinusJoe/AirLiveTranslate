@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>AirLive · 控件扩展检查</title>
+<style>
+* { box-sizing: border-box }
+body { margin: 0; background: #f1f5fb; color: #162b45; font: 16px/1.65 -apple-system, "Segoe UI", sans-serif }
+main { max-width: 620px; padding: 36px 20px; margin: auto }
+h1 { font-size: 24px; line-height: 1.35; margin: 8px 0 }
+p { margin: 8px 0 16px; color: #475e79; overflow-wrap: anywhere }
+section { padding: 18px; background: white; border: 1px solid #dce5f0; border-radius: 18px }
+input { width: 100%; font: inherit; font-size: 14px }
+input::file-selector-button, a { padding: 10px 16px; border: 0; color: white; background: #1753c9; border-radius: 22px; font: inherit; font-weight: 600; cursor: pointer }
+input::file-selector-button { margin-right: 12px }
+a { display: inline-block; text-decoration: none; font-size: 15px }
+[hidden] { display: none }
+dl { margin: 0 }
+dl div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; justify-content: space-between; padding: 10px 0; border-top: 1px solid #dce5f0 }
+dd { margin: 0; font-variant-numeric: tabular-nums; color: #164da6; font-weight: 600 }
+.issue { color: #9e3c12 }
+small { display: block; color: #536680; line-height: 1.6; margin-top: 15px }
+</style>
+</head>
+<body>
+<main>
+<h1>AirLive 控件扩展检查</h1>
+<p>选择签名工具导出的 IPA，核对控制中心控件是否还在、能否读取执行位。文件只在当前浏览器中处理。</p>
+<section>
+<input type="file" id="file" accept=".ipa" aria-label="选择重签后的 AirLive IPA">
+<p role="status" id="status"></p>
+<dl id="rows"></dl>
+<p id="advice"></p>
+<a id="save" hidden>另存权限修正版 IPA</a>
+</section>
+<small>检查范围为 ZIP 目录中的文件权限及扩展文件。签名是否受 iOS 信任、描述文件是否匹配及控件实际运行情况，仍需在设备上验证。</small>
+</main>
+<script>
+'use strict';
+const input = document.getElementById('file');
+const summary = document.getElementById('status');
+const rows = document.getElementById('rows');
+const advice = document.getElementById('advice');
+const save = document.getElementById('save');
+const decoder = new TextDecoder();
+
+function requireFormat(ok, reason) {
+    if (!ok) throw new Error(reason);
+}
+
+function row(label, value, issue = false) {
+    const line = document.createElement('div');
+    const title = document.createElement('dt');
+    const result = document.createElement('dd');
+    title.textContent = label;
+    result.textContent = value;
+    if (issue) result.className = 'issue';
+    line.append(title, result);
+    rows.append(line);
+}
+
+// Only read the central directory. Never unpack, execute, or display package contents.
+async function directory(file) {
+    const tail = new DataView(await file.slice(-65557).arrayBuffer());
+    let end = tail.byteLength - 22;
+    while (end >= 0 && (tail.getUint32(end, true) !== 0x06054b50 ||
+           end + 22 + tail.getUint16(end + 20, true) !== tail.byteLength)) end--;
+    requireFormat(end >= 0, '未找到完整的 IPA 目录，请重新导出。');
+    const count = tail.getUint16(end + 10, true);
+    const length = tail.getUint32(end + 12, true);
+    const offset = tail.getUint32(end + 16, true);
+    requireFormat(tail.getUint32(end + 4, true) === 0 && tail.getUint16(end + 8, true) === count &&
+        count > 0 && count < 65535 && length <= 16 * 1024 * 1024 &&
+        offset + length === file.size - tail.byteLength + end, '仅支持完整的单卷普通 IPA。');
+    const buffer = await file.slice(offset, offset + length).arrayBuffer();
+    const view = new DataView(buffer);
+    const records = new Map();
+    let cursor = 0;
+    for (let i = 0; i < count; i++) {
+        requireFormat(cursor + 46 <= length && view.getUint32(cursor, true) === 0x02014b50, '文件目录损坏。');
+        const nameLength = view.getUint16(cursor + 28, true);
+        const next = cursor + 46 + nameLength + view.getUint16(cursor + 30, true) + view.getUint16(cursor + 32, true);
+        requireFormat(next <= length && !(view.getUint16(cursor + 8, true) & 1), '不支持加密或不完整的 IPA。');
+        const name = decoder.decode(new Uint8Array(buffer, cursor + 46, nameLength));
+        requireFormat(!records.has(name) && !name.includes('\\') && !name.startsWith('/') && !name.split('/').includes('..'),
+            '发现重复或异常路径，请使用签名工具直接导出的文件。');
+        records.set(name, { cursor, host: view.getUint8(cursor + 5), mode: view.getUint16(cursor + 40, true),
+            size: view.getUint32(cursor + 24, true) });
+        cursor = next;
+    }
+    requireFormat(cursor === length, 'IPA 目录结构不受支持。');
+    return { records, offset, length, buffer, view };
+}
+
+function inspect(file, zip) {
+    const paths = [...zip.records.keys()];
+    const hosts = paths.filter(p => /^Payload\/[^/]+\.app\/AirPodsTranslator$/.test(p));
+    requireFormat(hosts.length === 1, '未识别到 AirLive 主程序。请选用 AirLive 的 IPA。');
+    const host = hosts[0];
+    const root = host.slice(0, host.lastIndexOf('/') + 1);
+    const plugin = root + 'PlugIns/AirLiveControls.appex/';
+    const widget = plugin + 'AirLiveControls';
+    const present = name => zip.records.get(name)?.size > 0;
+    requireFormat(present(host) && present(root + 'Info.plist'), 'AirLive 主程序或应用声明缺失。');
+    requireFormat(present(widget) && present(plugin + 'Info.plist'), '缺少 AirLiveControls.appex 或其主程序。请从原始 IPA 重新签名，并保留应用扩展。');
+    const changes = [];
+    const check = (name, label) => {
+        const record = zip.records.get(name);
+        if (!record) return;
+        const isDir = name.endsWith('/');
+        const fileType = isDir ? 0o040000 : 0o100000;
+        const type = record.mode & 0o170000;
+        requireFormat(type === 0 || type === fileType, '发现异常文件类型，已停止检查。');
+        const unix = record.host === 3 || record.host === 19;
+        const mode = record.mode & 0o777;
+        const missing = !unix || (mode & 0o111) !== 0o111;
+        const labelText = !unix ? '未声明 Unix 权限' : mode.toString(8).padStart(4, '0') +
+            (missing ? ' · 执行位不全' : ' · 执行位齐全');
+        row(label, labelText, missing);
+        if (missing) changes.push({ cursor: record.cursor, mode: fileType | 0o755 });
+    };
+    check(host, '主程序');
+    check(widget, '控件扩展');
+    for (const folder of ['Payload/', root, root + 'PlugIns/', plugin]) check(folder, folder.split('/').at(-2) + ' 目录');
+    const actions = [root, plugin].every(prefix => present(prefix + 'Metadata.appintents/extract.actionsdata'));
+    const signatures = [root, plugin].every(prefix => present(prefix + '_CodeSignature/CodeResources'));
+    row('听译指令元数据', actions ? '两处均存在' : '有缺失', !actions);
+    row('签名资源目录', signatures ? '两处均存在' : '未签名或有缺失', !signatures);
+    summary.textContent = changes.length ? '有文件未声明完整执行位' : '主程序和控件的执行位齐全';
+    if (!actions || !signatures) {
+        advice.textContent = '如果选的是重签成品，请核对主 App 和扩展是否都已签名，并保留指令文件。原始未签名包没有签名资源。';
+    } else if (!changes.length) {
+        advice.textContent = '请在 AirLive 的「控制中心听译」页核对系统配置和点按时间，并检查扩展的描述文件与签名。';
+    } else {
+        advice.textContent = '可另存副本，将以上异常项的 ZIP 权限标记设为 0755。副本保留原文件内容和签名数据，安装时仍需通过 iOS 校验。';
+    }
+    if (changes.length && actions && signatures) {
+        for (const patch of changes) {
+            zip.view.setUint8(patch.cursor + 5, 3);
+            zip.view.setUint16(patch.cursor + 40, patch.mode, true);
+        }
+        const copy = new Blob([file.slice(0, zip.offset), zip.buffer, file.slice(zip.offset + zip.length)],
+            { type: 'application/octet-stream' });
+        save.href = URL.createObjectURL(copy);
+        save.download = file.name.replace(/\.ipa$/i, '') + '-permissions.ipa';
+        save.hidden = false;
+    }
+}
+
+input.onchange = async () => {
+    const file = input.files[0];
+    if (save.hasAttribute('href')) URL.revokeObjectURL(save.href);
+    save.removeAttribute('href');
+    save.hidden = true;
+    rows.replaceChildren();
+    advice.textContent = '';
+    summary.textContent = file ? '正在读取目录…' : '';
+    if (!file) return;
+    try {
+        const zip = await directory(file);
+        if (input.files[0] === file) inspect(file, zip);
+    } catch (error) {
+        if (input.files[0] === file) summary.textContent = error.message;
+    }
+};
+</script>
+</body>
+</html>

@@ -19,6 +19,15 @@ enum ClauseBoundary {
     private static let englishOpenEnd = rule(#"(?:\b(?:a|an|the|my|your|our|their|this|these|to|of|for|from|at|by|with|into|about|on|as|than|and|but|or|not|no|only|is|are|was|were|can|could|will|would|should|must|have|has|had|think|thought|said|told|believe|believed|know|knew|sure|mean)|[-+.$£¥€])$"#)
     private static let englishStandaloneEnd = rule(#"\b(?:ready|complete|completed|finished|done|approved|available|closed|open|over|started|delivered|arrived)$"#)
     private static let englishContrast = rule(#"\b(?:but|however|whereas)\s+(?:(?:the|your|our|their|this|that)\s+)?[a-z]+\s+(?:is|are|was|were|can|will|starts?|ends?|opens?|closes?|costs?|includes?|requires?)\s+[a-z0-9]+"#)
+    // A comma or "and" alone is ambiguous. Require a new subject with a finite
+    // verb and the beginning of its complement, e.g. "breakfast starts at …".
+    private static let englishTopic = #"(?:(?:the|your|our|their|this)\s+[a-z]+(?:[- ][a-z]+)?|breakfast|lunch|dinner|parking|insurance|check[- ]?in|check[- ]?out|pick[- ]?up|registration|boarding|testing)"#
+    private static let englishTopicVerb = #"(?:is|are|was|were|can|will|has|have|starts?|begins?|ends?|opens?|closes?|includes?|covers?|requires?|runs?|leaves?|arrives?)"#
+    private static let englishTopicRestart = rule(#"\b(?:(?:and(?:\s+then)?|so|then)\s+)?\#(englishTopic)\s+\#(englishTopicVerb)\s+[a-z0-9]+"#)
+    private static let englishStandaloneThat = rule(#"^(?:(?:and|but|so|then)\s+)?that\s+(?:(?:sounds|looks|seems)\s+(?:good|great|fine|perfect|right|reasonable)|is\s+(?:fine|correct|right)|works(?:\s+for\s+(?:me|us))?)[.!?]?$"#)
+    // Hold sensitive clauses for sentence punctuation or final recognition.
+    private static let englishSensitive = rule(#"[$£¥€]|\b(?:no|not|never|neither|nor|without|cannot|[a-z]+n['’]t|dollars?|euros?|pounds?|cents?|yen|usd|eur|gbp|paid|pays?|costs?|charges?)\b|\b(?:deposit|price|fee|total|rate)\s+(?:is|was|will\s+be)\s+\S"#)
+    private static let englishWelcome = rule(#"^(?:welcome\s+to\s+(?:(?:the|our)\s+)?[a-z]+(?:\s+[a-z]+){0,3}|thank\s+you\s+for\s+(?:calling|coming|waiting))$"#)
     private static let koreanRestart = rule(#"(?:그리고|하지만|그런데|그래서|다만)\s+[가-힣]{2,}"#)
     private static let koreanEnding = rule(#"(?:습니다|입니다|합니다|됩니다|있어요|없어요|예요|이에요|해요|세요)$"#)
 
@@ -44,7 +53,9 @@ enum ClauseBoundary {
     static func needsMoreContext(_ text: String, language: AppLanguage) -> Bool {
         let clause = text.trimmingCharacters(in: .whitespacesAndNewlines)
         switch language {
-        case .english: return matches(englishDependent, clause) || matches(englishOpenEnd, clause)
+        case .english:
+            if matches(englishStandaloneThat, fragment(clause)) { return false }
+            return matches(englishDependent, clause) || matches(englishOpenEnd, clause)
         case .chinese: return matches(chineseDependent, clause)
         case .japanese: return matches(japaneseDependent, clause)
         default: return false
@@ -57,7 +68,7 @@ enum ClauseBoundary {
         let text = String(characters.dropFirst(start).prefix(512))
         let restarts: [NSRegularExpression]
         switch language {
-        case .english: restarts = simultaneous ? [englishRestart, englishContrast] : [englishRestart]
+        case .english: restarts = simultaneous ? [englishRestart, englishContrast, englishTopicRestart] : [englishRestart]
         case .chinese: restarts = [chineseRestart]
         case .japanese: restarts = [japaneseRestart]
         case .korean where simultaneous: restarts = [koreanRestart]
@@ -70,6 +81,7 @@ enum ClauseBoundary {
                 let left = text[..<cut], right = text[text.index(after: cut)...]
                 guard left.filter(\.isLetter).count >= 6, right.filter(\.isLetter).count >= 3 else { continue }
                 if needsMoreContext(String(left), language: language) { continue }
+                if language == .english, matches(englishSensitive, String(left)) { continue }
                 offsets.append(start + text.distance(from: text.startIndex, to: text.index(after: cut)))
             }
         }
@@ -86,12 +98,16 @@ enum ClauseBoundary {
             switch language {
             case .english:
                 let words = clause.split(whereSeparator: \.isWhitespace)
-                guard words.count >= 3, matches(englishPredicate, clause) || matches(englishPresentObject, clause),
-                      !matches(englishDependent, clause),
+                let standaloneThat = simultaneous && matches(englishStandaloneThat, clause)
+                let hasSeparator = left[cut...].contains { ",;".contains($0) }
+                let greeting = simultaneous && hasSeparator && matches(englishWelcome, clause)
+                guard words.count >= 3, matches(englishPredicate, clause) || matches(englishPresentObject, clause)
+                        || standaloneThat || greeting || (simultaneous && matches(englishTopicRestart, clause)),
+                      standaloneThat || !matches(englishDependent, clause),
+                      !simultaneous || !matches(englishSensitive, clause),
                       !matches(englishOpenEnd, clause) else { continue }
                 let marker = text[range].lowercased().split(whereSeparator: \.isWhitespace).first
                 let explicit = ["and", "but", "so", "then", "however", "meanwhile", "whereas"].contains(String(marker ?? ""))
-                let hasSeparator = left[cut...].contains { ",;".contains($0) }
                 guard explicit || hasSeparator || matches(englishStandaloneEnd, clause) else { continue }
             case .chinese:
                 guard !matches(chineseDependent, clause),

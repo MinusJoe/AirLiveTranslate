@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import plistlib
+import shutil
 import stat
 import struct
 from urllib.parse import quote, urlsplit
@@ -58,6 +59,13 @@ def release_asset_url(base, tag, filename):
     return f"{base.rstrip('/')}/{quote(tag, safe='')}/{quote(filename, safe='')}"
 
 
+def add_directory(archive, name):
+    entry = zipfile.ZipInfo(name.rstrip('/') + '/')
+    entry.create_system = 3
+    entry.external_attr = ((stat.S_IFDIR | 0o755) << 16) | 0x10
+    archive.writestr(entry, b'')
+
+
 def package(app, destination, download_base=DEFAULT_DOWNLOAD_BASE):
     app = app.resolve(strict=True)
     if not app.is_dir() or app.suffix != '.app':
@@ -76,7 +84,10 @@ def package(app, destination, download_base=DEFAULT_DOWNLOAD_BASE):
         raise ValueError('Output cannot be inside the application bundle')
     destination.parent.mkdir(parents=True, exist_ok=True)
     prefix = Path('Payload') / app.name
+    executables = {app / info['CFBundleExecutable'], widget / widget_info['CFBundleExecutable']}
     with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED) as archive:
+        add_directory(archive, 'Payload')
+        add_directory(archive, prefix.as_posix())
         for path in sorted(app.rglob('*')):
             name = (prefix / path.relative_to(app)).as_posix()
             if path.is_symlink():
@@ -86,17 +97,24 @@ def package(app, destination, download_base=DEFAULT_DOWNLOAD_BASE):
                 entry.create_system = 3
                 entry.external_attr = (stat.S_IFLNK | 0o777) << 16
                 archive.writestr(entry, os.readlink(path))
+            elif path.is_dir():
+                add_directory(archive, name)
+            elif path in executables:
+                entry = zipfile.ZipInfo.from_file(path, name)
+                entry.create_system = 3
+                entry.external_attr = (stat.S_IFREG | 0o755) << 16
+                entry.compress_type = zipfile.ZIP_DEFLATED
+                with path.open('rb') as source, archive.open(entry, 'w') as output:
+                    shutil.copyfileobj(source, output)
             elif path.is_file():
                 archive.write(path, name)
     with zipfile.ZipFile(destination) as archive:
         if archive.testzip() is not None:
             raise ValueError('IPA integrity check failed')
-        executable_path = (prefix / info['CFBundleExecutable']).as_posix()
-        if not (archive.getinfo(executable_path).external_attr >> 16) & stat.S_IXUSR:
-            raise ValueError('Bundle executable lost its executable permission')
-        widget_executable = (prefix / widget.relative_to(app) / widget_info['CFBundleExecutable']).as_posix()
-        if not (archive.getinfo(widget_executable).external_attr >> 16) & stat.S_IXUSR:
-            raise ValueError('Control Center executable lost its executable permission')
+        for path in executables:
+            entry = archive.getinfo((prefix / path.relative_to(app)).as_posix())
+            if entry.create_system != 3 or entry.external_attr >> 16 != (stat.S_IFREG | 0o755):
+                raise ValueError(f'Expected a Unix executable with mode 0755: {entry.filename}')
     tag = f"v{info['CFBundleShortVersionString']}-build{info['CFBundleVersion']}"
     summary = {
         'artifact': destination.name,
