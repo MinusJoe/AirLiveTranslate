@@ -2,6 +2,54 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class SessionCoreTests: XCTestCase {
+    func testWhisperBaseLanguagesHaveStableUniqueIDsAndRestoreSupportedPairs() throws {
+        XCTAssertEqual(Set(AppLanguage.allCases.map(\.rawValue)).count, 99)
+        for language in AppLanguage.allCases where language != .chinese {
+            let pair = LiveLanguagePair(source: language, target: .chinese)
+            XCTAssertEqual(LiveLanguagePair.restore([pair.source.rawValue, pair.target.rawValue]), pair)
+        }
+        XCTAssertEqual(AppLanguage(rawValue: "zh"), .chinese)
+        XCTAssertEqual(AppLanguage(rawValue: "jw")?.rawValue, "jv")
+        XCTAssertEqual(AppLanguage(rawValue: "tl")?.rawValue, "fil")
+        XCTAssertNil(AppLanguage(rawValue: "yue")) // not in multilingual Base
+        let french = try XCTUnwrap(AppLanguage(rawValue: "fr"))
+        XCTAssertEqual(LanguageSearch("法").languages(in: [french]), [french])
+        XCTAssertEqual(LanguageSearch("fran").languages(in: [french]), [french])
+        XCTAssertEqual(SpeechVariant.supported(for: french, identifiers: ["fr_CA","en-US","fr-FR","fr_CA"]).count, 2)
+        let invalid: [[String]?] = [nil, [], ["en"], ["ja", "ja"], ["unknown", "en"]]
+        for saved in invalid {
+            XCTAssertEqual(LiveLanguagePair.restore(saved), .standard)
+        }
+    }
+
+    func testLanguageSearchAcceptsNamesCodesAndPinyinWithinTheAvailableChoices() throws {
+        let french = try XCTUnwrap(AppLanguage(rawValue: "fr"))
+        let spanish = try XCTUnwrap(AppLanguage(rawValue: "es"))
+        let visible = [spanish, french, .japanese]
+        for query in ["法语", "French", "francais", "FRANÇAIS", " ＦＲ ", "fayu", "fa yu"] {
+            XCTAssertEqual(LanguageSearch(query).languages(in: visible).first, french, query)
+        }
+        XCTAssertEqual(LanguageSearch("Spanish").languages(in: visible), [spanish])
+        XCTAssertEqual(LanguageSearch("日本語").languages(in: visible), [.japanese])
+        XCTAssertTrue(LanguageSearch("German").languages(in: visible).isEmpty)
+        XCTAssertTrue(LanguageSearch("xyzxyz").languages(in: visible).isEmpty)
+        XCTAssertEqual(LanguageSearch("  \n").languages(in: visible), visible)
+        XCTAssertEqual(LanguageSearch("en").languages(in: [french, .english]).first, .english)
+        XCTAssertEqual(LanguageSearch("tl").languages(in: AppLanguage.allCases).first?.rawValue, "fil")
+        XCTAssertTrue(LanguageSearch("auto").matchesAutomatic)
+        XCTAssertFalse(LanguageSearch("French").matchesAutomatic)
+    }
+
+    func testRegionSearchKeepsRegionalResultsDistinct() {
+        let offered: [SpeechVariant] = [.englishUS, .englishUK, .japaneseJapan]
+        for query in ["英国", "United Kingdom", " en_GB "] {
+            XCTAssertEqual(LanguageSearch(query).regions(in: offered), [.englishUK], query)
+        }
+        XCTAssertEqual(LanguageSearch("英语").regions(in: offered), [.englishUS, .englishUK])
+        XCTAssertTrue(LanguageSearch("en-AU").regions(in: offered).isEmpty)
+        XCTAssertEqual(LanguageSearch("").regions(in: offered), offered)
+    }
+
     func testEndingSessionRejectsLateTranslation() {
         var epoch = SessionEpoch()
         let first = epoch.advance()

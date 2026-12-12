@@ -1,12 +1,26 @@
 # Use airpods-translator as the root of its own repository (see README).
 # No publishing/webhooks are enabled. Start a workflow explicitly in Codemagic.
 workflows:
+  ios-unsigned-ipa:
+    name: Unsigned iPhone IPA for own certificate
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: "27.1"
+    scripts:
+      - name: Build iPhone archive and package unsigned IPA
+        script: bash scripts/build_unsigned_ipa.sh
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - build/ios/ipa/*.json
+      - build/unsigned-archive.log
+
   ios-verify:
     name: Core tests and iOS simulator verification
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      xcode: latest
+      xcode: "27.1"
     scripts:
       - name: Generate project
         script: python3 scripts/generate_project.py
@@ -22,9 +36,8 @@ workflows:
     instance_type: mac_mini_m2
     max_build_duration: 60
     environment:
-      xcode: latest
-      # Replace BOTH bundle IDs below with your own registered explicit App ID.
-      # Upload matching distribution certificate/profile in Codemagic first.
+      xcode: "27.1"
+      # Use a registered app ID and matching profiles for the app, .control and .share.
       ios_signing:
         distribution_type: ad_hoc
         bundle_identifier: com.example.airpodstranslator

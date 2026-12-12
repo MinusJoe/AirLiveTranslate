@@ -1,43 +1,51 @@
 #!/usr/bin/env python3
-"""Draw the simple original waveform icon without third-party packages."""
-import json
+"""Sync the small DuoWave mark from the checked-in, opaque 1024px icon."""
 from pathlib import Path
+import argparse
+import shutil
 import struct
-import zlib
+import subprocess
+import tempfile
 
-ROOT = Path(__file__).resolve().parents[1]
-SIZE = 1024
-
-
-def capsule(x, y, cx, cy, width, height):
-    radius = width / 2
-    straight = max(0, height / 2 - radius)
-    dy = max(abs(y - cy) - straight, 0)
-    return (x - cx) ** 2 + dy ** 2 <= radius ** 2
+ASSETS = Path(__file__).resolve().parents[1] / "Resources/Assets.xcassets"
+MASTER = ASSETS / "AppIcon.appiconset/AppIcon.png"
+HEADER = ASSETS / "BrandMark.imageset/BrandMark.png"
 
 
-def main():
-    rows = bytearray()
-    bars = [(320, 180), (416, 340), (512, 500), (608, 340), (704, 180)]
-    for y in range(SIZE):
-        rows.append(0)
-        for x in range(SIZE):
-            blend = (x + y) / (2 * SIZE)
-            rgb = (int(12 + 10 * blend), int(26 + 24 * blend), int(48 + 25 * blend))
-            if any(capsule(x, y, cx, 512, 54, height) for cx, height in bars):
-                rgb = (122, 239, 216) if x < 512 else (233, 245, 255)
-            rows.extend(rgb)
-    def chunk(kind, data):
-        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data) & 0xffffffff)
-    png = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', SIZE, SIZE, 8, 2, 0, 0, 0)) + chunk(b'IDAT', zlib.compress(bytes(rows), 9)) + chunk(b'IEND', b'')
-    assets = ROOT / 'Resources/Assets.xcassets'
-    icon = assets / 'AppIcon.appiconset'
-    icon.mkdir(parents=True, exist_ok=True)
-    (assets / 'Contents.json').write_text(json.dumps({'info': {'author': 'xcode', 'version': 1}}, indent=2) + '\n')
-    (icon / 'AppIcon.png').write_bytes(png)
-    (icon / 'Contents.json').write_text(json.dumps({'images': [{'filename': 'AppIcon.png', 'idiom': 'universal', 'platform': 'ios', 'size': '1024x1024'}], 'info': {'author': 'xcode', 'version': 1}}, indent=2) + '\n')
-    print('Generated opaque 1024x1024 AppIcon.png')
+def check_png(path, dimension):
+    with path.open("rb") as source:
+        raw = source.read(26)
+    if (len(raw) != 26 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR"
+            or struct.unpack(">IIBB", raw[16:]) != (dimension, dimension, 8, 2)):
+        raise ValueError(f"Expected an opaque RGB {dimension} × {dimension} PNG at {path}")
 
 
-if __name__ == '__main__':
-    main()
+def sync_mark():
+    # Icon artwork is an asset, not a procedurally generated placeholder.
+    # Never overwrite the master or replace the mark with an invalid file.
+    with tempfile.TemporaryDirectory(dir=HEADER.parent) as temp:
+        output = Path(temp) / HEADER.name
+        if shutil.which("sips"):
+            command = ["sips", "-z", "128", "128", str(MASTER), "--out", str(output)]
+        elif shutil.which("magick"):
+            command = ["magick", str(MASTER), "-resize", "128x128", "PNG24:" + str(output)]
+        elif shutil.which("node"):
+            command = ["node", "-e", "require('sharp')(process.argv[1]).resize(128,128)"
+                       ".removeAlpha().png({compressionLevel:9}).toFile(process.argv[2])"
+                       ".catch(e=>{console.error(e);process.exitCode=1})", str(MASTER), str(output)]
+        else:
+            raise SystemExit("To refresh the mark use sips, ImageMagick or Node with sharp.")
+        subprocess.run(command, check=True)
+        check_png(output, 128)
+        output.replace(HEADER)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Verify bundled assets without writing them")
+    args = parser.parse_args()
+    check_png(MASTER, 1024)
+    if not args.check:
+        sync_mark()
+    check_png(HEADER, 128)
+    print("DuoWave app icon and header mark are valid RGB PNGs.")

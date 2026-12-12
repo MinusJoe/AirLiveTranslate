@@ -25,9 +25,17 @@ def main():
     actual_sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / 'Sources').rglob('*.swift')}
     actual_tests = {p.relative_to(ROOT).as_posix() for p in (ROOT / 'Tests').rglob('*.swift')}
     check(actual_sources and actual_tests, 'app sources and regression tests exist')
-    check(actual_sources | actual_tests <= set(paths), 'all Swift files are in the Xcode project')
+    widget_sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / 'Widgets').glob('*.swift')}
+    share_sources = {p.relative_to(ROOT).as_posix() for p in (ROOT / 'Share').glob('*.swift')}
+    check(share_sources and share_sources <= set(paths), 'share extension sources')
+    with (ROOT / 'Share/Info.plist').open('rb') as stream:
+        share_info = plistlib.load(stream)
+        share = share_info['NSExtension']
+    check(share['NSExtensionPointIdentifier'] == 'com.apple.share-services'
+          and 'AirLiveShare.appex' in text and 'ZIPFoundation' in text, 'share target and DOCX dependency')
+    check(widget_sources and actual_sources | actual_tests | widget_sources <= set(paths), 'all Swift files are in the Xcode project')
     for path in paths:
-        if path.endswith(('.app', '.xctest')):
+        if path.endswith(('.app', '.xctest', '.appex')):
             continue
         check((ROOT / path).exists(), f'file reference exists: {path}')
     scheme = ET.parse(ROOT / 'AirPodsTranslator.xcodeproj/xcshareddata/xcschemes/AirPodsTranslator.xcscheme')
@@ -36,8 +44,16 @@ def main():
     check(len(list(scheme.iter('TestableReference'))) == 1, 'unit test target enabled in shared scheme')
     with (ROOT / 'Resources/Info.plist').open('rb') as stream:
         info = plistlib.load(stream)
-    check('audio' in info.get('UIBackgroundModes', []), 'background audio declared')
-    for key in ('NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'):
+    check({'audio', 'screen-capture'} <= set(info.get('UIBackgroundModes', [])), 'background playback and display sharing declared')
+    check(info.get('NSSupportsLiveActivities') is True, 'Live Activities enabled')
+    with (ROOT / 'Widgets/Info.plist').open('rb') as stream:
+        extension = plistlib.load(stream)
+    check(info.get('CFBundleName') == info.get('CFBundleDisplayName') == extension.get('CFBundleDisplayName') == 'DuoWave'
+          and share_info.get('CFBundleDisplayName') == 'DuoWave 翻译', 'app, controls and sharing names')
+    check(extension['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension', 'WidgetKit extension declared')
+    check('"dstSubfolderSpec" = 13;' in text and '"productType" = "com.apple.product-type.app-extension";' in text,
+          'control extension embedded in PlugIns')
+    for key in ('NSCameraUsageDescription', 'NSMicrophoneUsageDescription', 'NSSpeechRecognitionUsageDescription'):
         check(bool(info.get(key)), key)
     check('NSAllowsArbitraryLoads' not in str(info), 'no arbitrary networking exception')
     with (ROOT / 'Resources/PrivacyInfo.xcprivacy').open('rb') as stream:
