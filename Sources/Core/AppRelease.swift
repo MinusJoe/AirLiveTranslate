@@ -61,5 +61,5 @@ struct AppRelease: Codable, Equatable, Sendable {
         return current >= minimum
     }
     var displayVersion: String { "\(version)（\(build)）" }
-    var filename: String { "AirLive-\(version)-build\(build)-unsigned.ipa" }
+    var filename: String { "DuoWave-\(version)-build\(build)-unsigned.ipa" }
 }

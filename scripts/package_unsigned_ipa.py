@@ -75,6 +75,14 @@ def package(app, destination, download_base=DEFAULT_DOWNLOAD_BASE):
     if not widget.is_dir():
         raise ValueError('Missing embedded Control Center extension')
     widget_info = validate_app(widget)
+    share = app / 'PlugIns' / 'AirLiveShare.appex'
+    if not share.is_dir():
+        raise ValueError('Missing translation share extension')
+    share_info = validate_app(share)
+    if (share_info.get('CFBundleIdentifier') != info['CFBundleIdentifier'] + '.share'
+        or share_info.get('NSExtension', {}).get('NSExtensionPointIdentifier') != 'com.apple.share-services'
+        or any(share_info.get(k) != info.get(k) for k in ('CFBundleVersion', 'CFBundleShortVersionString'))):
+        raise ValueError('Share extension does not match the containing app')
     if (widget_info.get('CFBundleIdentifier') != info['CFBundleIdentifier'] + '.control'
         or widget_info.get('NSExtension', {}).get('NSExtensionPointIdentifier') != 'com.apple.widgetkit-extension'
         or any(widget_info.get(k) != info.get(k) for k in ('CFBundleVersion', 'CFBundleShortVersionString'))):
@@ -84,7 +92,8 @@ def package(app, destination, download_base=DEFAULT_DOWNLOAD_BASE):
         raise ValueError('Output cannot be inside the application bundle')
     destination.parent.mkdir(parents=True, exist_ok=True)
     prefix = Path('Payload') / app.name
-    executables = {app / info['CFBundleExecutable'], widget / widget_info['CFBundleExecutable']}
+    executables = {app / info['CFBundleExecutable'], widget / widget_info['CFBundleExecutable'],
+                   share / share_info['CFBundleExecutable']}
     with zipfile.ZipFile(destination, 'w', zipfile.ZIP_DEFLATED) as archive:
         add_directory(archive, 'Payload')
         add_directory(archive, prefix.as_posix())

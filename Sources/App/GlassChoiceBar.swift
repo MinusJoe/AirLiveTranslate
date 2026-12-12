@@ -183,9 +183,15 @@ struct GlassChoiceBar<Value: Hashable>: View {
             GeometryReader { track in
                 if let visiblePosition, !choices.isEmpty {
                     let width = track.size.width / CGFloat(choices.count)
+                    let lifted = touchPosition != nil && !reduceMotion
+                    // Widest while crossing a divider. Position continues to
+                    // follow the finger directly, including on a reversal.
+                    let crossing = abs(visiblePosition - visiblePosition.rounded()) * 2
                     Color.clear.glassSurface(in: Capsule(), role: .lens)
                         .frame(width: width, height: max(0, track.size.height - 16))
-                        .scaleEffect(touchPosition != nil && !reduceMotion ? 1.025 : 1)
+                        .scaleEffect(x: lifted ? 1.02 + 0.055 * crossing : 1,
+                                     y: lifted ? 1.09 - 0.055 * crossing : 1)
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.19), value: lifted)
                         .position(x: width * (visiblePosition + 0.5), y: track.size.height / 2)
                 }
             }
@@ -200,7 +206,7 @@ struct GlassChoiceBar<Value: Hashable>: View {
             .accessibilityHidden(true)
         }
         .padding(.horizontal, 2)
-        .background { Capsule().fill(AudioTheme.glassTrack).padding(.vertical, 6) }
+        .background { GlassChoiceTrack().padding(.vertical, 6) }
         .frame(maxWidth: segmentWidth * CGFloat(choices.count) + 4)
         .onChange(of: enabled) { _, active in if !active { touchPosition = nil } }
         .onChange(of: selection) { _, _ in touchPosition = nil }

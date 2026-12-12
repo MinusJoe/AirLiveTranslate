@@ -127,8 +127,14 @@ final class InterfaceAppearanceTests: XCTestCase {
 
     func testAllInterfaceSymbolsAndHeaderMarkExistOnTheRunningOS() {
         XCTAssertNotNil(UIImage(systemName: ListeningControlIdentity.symbol))
+        XCTAssertNotNil(UIImage(systemName: ListeningControlIdentity.openSymbol))
+        XCTAssertNotEqual(ListeningControlIdentity.kind, ListeningControlIdentity.openKind)
+        XCTAssertFalse(ControlListeningIntent.isDiscoverable)
+        XCTAssertFalse(OpenAirLiveIntent.isDiscoverable)
         if #available(iOS 27.0, *) {
             XCTAssertEqual(ToggleListeningIntent.allowedExecutionTargets, .main)
+            XCTAssertEqual(ControlListeningIntent.allowedExecutionTargets, .main)
+            XCTAssertEqual(OpenAirLiveIntent.allowedExecutionTargets, .main)
             XCTAssertEqual(PauseListeningIntent.allowedExecutionTargets, .main)
         }
         for symbol in AirLiveSymbol.allCases {
@@ -138,7 +144,30 @@ final class InterfaceAppearanceTests: XCTestCase {
     }
 
     func testHostContainsControlExecutableAndExtensionDeclaration() {
-        XCTAssertEqual(ListeningControlStatus.extensionStatus(in: .main), "已随 App 安装")
+        XCTAssertEqual(ListeningControlStatus.extensionStatus(in: .main), "已嵌入")
+    }
+
+    func testConfiguredControlsDoNotImplyReceivedAction() {
+        let listen = ListeningControlIdentity.kind
+        let open = ListeningControlIdentity.openKind
+        XCTAssertEqual(ListeningControlStatus.configurationLabel(kinds: ["other"]), "未返回 DuoWave 控件")
+        XCTAssertEqual(ListeningControlStatus.configurationLabel(kinds: [open, open]), "已配置打开 DuoWave")
+        XCTAssertEqual(ListeningControlStatus.configurationLabel(kinds: [listen]), "已配置实时听译")
+        XCTAssertEqual(ListeningControlStatus.configurationLabel(kinds: [open, listen]), "两项均已配置")
+    }
+
+    func testMetadataInspectionSeparatesExtensionActionsFromHostShortcut() throws {
+        let actions = ["ControlListeningIntent": [:], "OpenAirLiveIntent": [:], "PauseListeningIntent": [:]] as [String: [String: String]]
+        let widget = try JSONSerialization.data(withJSONObject: ["actions": actions])
+        XCTAssertEqual(ListeningControlStatus.actionStatus(data: widget, host: false), "已找到")
+        XCTAssertEqual(ListeningControlStatus.actionStatus(data: widget, host: true), "未找到听译快捷指令")
+        var host = actions
+        host["ToggleListeningIntent"] = [:]
+        let body: [String: Any] = ["actions": host, "autoShortcuts": [["actionIdentifier": "ToggleListeningIntent"]]]
+        let app = try JSONSerialization.data(withJSONObject: body)
+        XCTAssertEqual(ListeningControlStatus.actionStatus(data: app, host: true), "已找到")
+        XCTAssertEqual(ListeningControlStatus.actionStatus(data: Data("{}".utf8), host: false), "无法判断")
+        XCTAssertEqual(ListeningControlStatus.actionStatus(data: Data(), host: true), "无法判断")
     }
 
     func testControlChecksFileModeSeparatelyFromAppProcessAccess() {

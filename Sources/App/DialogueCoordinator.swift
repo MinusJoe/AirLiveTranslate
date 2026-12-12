@@ -249,8 +249,10 @@ final class DialogueCoordinator: ObservableObject {
         } catch { fail(error.localizedDescription, token: token) }
     }
 
-    private func receive(_ line: GroupUtterance, token: UUID) throws {
+    private func receive(_ input: GroupUtterance, token: UUID) throws {
         try validate(token)
+        let line = GroupUtterance(text: TranslationPreferences.load().corrected(input.text, source: input.source),
+                                  source: input.source, embedding: input.embedding, mixed: input.mixed)
         let party: VoiceParty = line.mixed ? .unidentified : gallery.identify(line.embedding, owner: owner, language: line.source)
         guard let source = line.source, automaticLanguage || source == .chinese || source == language else {
             history.addSpoken(line, translation: "", party: party, direction: nil, partner: language)
@@ -301,7 +303,7 @@ final class DialogueCoordinator: ObservableObject {
                     guard !Task.isCancelled, minutes.id == conversation else { return }
                     guard !text.isEmpty else { throw PipelineError.message("没有返回译文。") }
                     minutes.completeDialogueTranslation(job, text: text)
-                    guard history.finishTranslation(job, text: text) else { continue }
+                    guard history.finishTranslation(job, text: text) else { pool.resetContext(); continue }
                     entries = history.entries
                     if phase == .capturing, pendingSpeakers[job.id] == nil,
                        job.canAutoPlay(during: epoch, device: device, now: ProcessInfo.processInfo.systemUptime),
@@ -455,6 +457,47 @@ final class DialogueCoordinator: ObservableObject {
         }
     }
 
+    var replyCandidate: DialogueEntry? {
+        guard let last = entries.last, last.speaker == .partner, last.kind == .heard,
+              !last.overlapping, !last.isProvisional, last.supersededBy == nil, !last.translationPending,
+              pendingSpeakers[last.id] == nil, last.sourceLanguage != nil, last.sourceLanguage != .chinese else { return nil }
+        return last
+    }
+
+    func saySuggestion(_ value: String, replyingTo row: DialogueEntry, approved: MeetingConnection?) {
+        guard phase == .capturing, row == replyCandidate, textConnection == approved,
+              let destination = row.sourceLanguage, !value.isEmpty, value.count <= 100 else { return }
+        quietForAction { [weak self] in
+            guard let self else { return }
+            guard self.replyCandidate?.id == row.id, self.replyCandidate?.sourceLanguage == destination,
+                  self.sessionConnection == approved else {
+                self.completeAction(notice: "对话已更新，请核对最新一句后再回复。")
+                return
+            }
+            let token = self.epoch
+            self.phase = .preparing
+            self.message = "正在翻译回复…"
+            self.task = Task {
+                do {
+                    let text = try await DialogueTextTranslation.translate(value, from: .chinese, to: destination,
+                                                                          connection: approved)
+                    try self.validate(token)
+                    self.history.addReply(original: value, translated: text, kind: .reply(destination), language: destination)
+                    self.publishLine()
+                    guard AVSpeechSynthesisVoice(language: destination.speechLocale) != nil else {
+                        self.completeAction(notice: "本机没有对应朗读声音，回复已显示为文字。")
+                        return
+                    }
+                    self.publicSpeech(original: value, text: text, language: destination, question: nil,
+                                      entryID: self.history.entries.last?.id)
+                } catch {
+                    guard self.epoch == token, !Task.isCancelled else { return }
+                    self.completeAction(notice: "回复失败。\(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
     func ask(_ question: DialogueQuestion) {
         if case .confirm = question, amountQuestion != question { return }
         let selectedLanguage = language
@@ -604,6 +647,7 @@ final class DialogueCoordinator: ObservableObject {
                 guard assignments[entryID]?.request == request,
                       let revised = history.reassign(entryID, to: party, source: source, translation: text) else { return }
                 translationQueue.remove(entryID)
+                translationPool?.resetContext()
                 minutes.updateAttribution(revised)
                 entries = history.entries
                 if wasCapturing, phase == .capturing, epoch == capture, revised.mayAutoPlayAfterAssignment(on: device) {

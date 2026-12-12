@@ -37,8 +37,7 @@ workflows:
     max_build_duration: 60
     environment:
       xcode: "27.1"
-      # Replace BOTH bundle IDs below with your own registered explicit App ID.
-      # Provide matching profiles for the app and its .control extension.
+      # Use a registered app ID and matching profiles for the app, .control and .share.
       ios_signing:
         distribution_type: ad_hoc
         bundle_identifier: com.example.airpodstranslator

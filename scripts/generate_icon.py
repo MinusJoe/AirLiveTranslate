@@ -1,62 +1,51 @@
 #!/usr/bin/env python3
-"""Render AirLive's two overlapping caption bubbles for SpringBoard and the header."""
+"""Sync the small DuoWave mark from the checked-in, opaque 1024px icon."""
 from pathlib import Path
-import json
-import math
+import argparse
+import shutil
 import struct
-import zlib
+import subprocess
+import tempfile
 
 ASSETS = Path(__file__).resolve().parents[1] / "Resources/Assets.xcassets"
+MASTER = ASSETS / "AppIcon.appiconset/AppIcon.png"
+HEADER = ASSETS / "BrandMark.imageset/BrandMark.png"
 
 
-def rounded_box(x, y, cx, cy, half_w, half_h, radius):
-    dx, dy = abs(x - cx) - half_w + radius, abs(y - cy) - half_h + radius
-    return math.hypot(max(0, dx), max(0, dy)) + min(max(dx, dy), 0) - radius
+def check_png(path, dimension):
+    with path.open("rb") as source:
+        raw = source.read(26)
+    if (len(raw) != 26 or raw[:8] != b"\x89PNG\r\n\x1a\n" or raw[12:16] != b"IHDR"
+            or struct.unpack(">IIBB", raw[16:]) != (dimension, dimension, 8, 2)):
+        raise ValueError(f"Expected an opaque RGB {dimension} × {dimension} PNG at {path}")
 
 
-def tail(x, y, cx, cy, mirrored=False):
-    # Signed distances to the three edges of a right isosceles triangle.
-    dx = (cx - x) if mirrored else (x - cx)
-    dy = y - cy
-    return max(-dx, -dy, (dx + dy - 14) / math.sqrt(2))
-
-
-def mix(a, b, amount):
-    return tuple(round(first + (last - first) * amount) for first, last in zip(a, b))
-
-
-def render(size):
-    def coverage(distance):
-        return min(1, max(0, .5 - distance * size / 100))
-
-    rows = bytearray()
-    for row in range(size):
-        rows.append(0)
-        y = (row + .5) * 100 / size
-        for col in range(size):
-            x = (col + .5) * 100 / size
-            color = mix((52, 131, 250), (17, 57, 158), (x + 2 * y) / 300)
-            back = min(rounded_box(x, y, 60, 38, 24, 16, 9), tail(x, y, 79, 50, mirrored=True))
-            front = min(rounded_box(x, y, 42, 56, 26, 17, 10), tail(x, y, 21, 68))
-            color = mix(color, (170, 216, 255), coverage(back))
-            if front < 2.5:
-                color = mix(color, (36, 100, 210), coverage(front - 2.0))
-                color = mix(color, (249, 253, 255), coverage(front))
-            strokes = min(rounded_box(x, y, 42, 53, 14, 1.9, 1.9),
-                          rounded_box(x, y, 37, 61, 9, 1.9, 1.9))
-            rows.extend(mix(color, (36, 100, 207), coverage(strokes)))
-    def chunk(name, data):
-        return struct.pack(">I", len(data)) + name + data + struct.pack(">I", zlib.crc32(name + data))
-    header = struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0)
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows, 9)) + chunk(b"IEND", b"")
+def sync_mark():
+    # Icon artwork is an asset, not a procedurally generated placeholder.
+    # Never overwrite the master or replace the mark with an invalid file.
+    with tempfile.TemporaryDirectory(dir=HEADER.parent) as temp:
+        output = Path(temp) / HEADER.name
+        if shutil.which("sips"):
+            command = ["sips", "-z", "128", "128", str(MASTER), "--out", str(output)]
+        elif shutil.which("magick"):
+            command = ["magick", str(MASTER), "-resize", "128x128", "PNG24:" + str(output)]
+        elif shutil.which("node"):
+            command = ["node", "-e", "require('sharp')(process.argv[1]).resize(128,128)"
+                       ".removeAlpha().png({compressionLevel:9}).toFile(process.argv[2])"
+                       ".catch(e=>{console.error(e);process.exitCode=1})", str(MASTER), str(output)]
+        else:
+            raise SystemExit("To refresh the mark use sips, ImageMagick or Node with sharp.")
+        subprocess.run(command, check=True)
+        check_png(output, 128)
+        output.replace(HEADER)
 
 
 if __name__ == "__main__":
-    (ASSETS / "AppIcon.appiconset/AppIcon.png").write_bytes(render(1024))
-    mark = ASSETS / "BrandMark.imageset"
-    mark.mkdir(exist_ok=True)
-    (mark / "BrandMark.png").write_bytes(render(128))
-    (mark / "Contents.json").write_text(json.dumps({
-        "images": [{"filename": "BrandMark.png", "idiom": "universal"}],
-        "info": {"author": "xcode", "version": 1}
-    }, indent=2) + "\n", encoding="utf8")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--check", action="store_true", help="Verify bundled assets without writing them")
+    args = parser.parse_args()
+    check_png(MASTER, 1024)
+    if not args.check:
+        sync_mark()
+    check_png(HEADER, 128)
+    print("DuoWave app icon and header mark are valid RGB PNGs.")

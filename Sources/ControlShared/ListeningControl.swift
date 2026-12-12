@@ -6,6 +6,8 @@ enum ListeningControlIdentity {
     // Keep this stable so previously added Control Center tiles can reload.
     static let kind = "AirLive.ListeningControl"
     static let symbol = "mic.fill"
+    static let openKind = "AirLive.OpenApp"
+    static let openSymbol = "arrow.up.forward.app.fill"
 }
 
 struct ListeningActivityAttributes: ActivityAttributes {
@@ -17,7 +19,7 @@ struct ListeningActivityAttributes: ActivityAttributes {
             case .buffering: return "已收音，正在准备识别"
             case .listening: return "正在听译"
             case .paused: return "听译已暂停"
-            case .failed: return "听译已停止，请检查 AirLive"
+            case .failed: return "听译已停止，请检查 DuoWave"
             }
         }
     }
@@ -27,11 +29,13 @@ struct ListeningActivityAttributes: ActivityAttributes {
 
 private enum ControlHostError: LocalizedError {
     case unavailable
-    var errorDescription: String? { "系统未能连接 AirLive，请重新点按控件。" }
+    var errorDescription: String? { "系统未能连接 DuoWave，请重新点按控件。" }
 }
 
-struct ToggleListeningIntent: AudioRecordingIntent, LiveActivityIntent {
-    static let title: LocalizedStringResource = "开始或暂停实时听译"
+// A separate identifier keeps this widget action out of the Shortcuts catalog.
+struct ControlListeningIntent: AudioRecordingIntent, LiveActivityIntent {
+    static let title: LocalizedStringResource = "切换麦克风听译"
+    static let isDiscoverable = false
     static let supportedModes: IntentModes = .background
     @available(iOS 27.0, *)
     static var allowedExecutionTargets: IntentExecutionTargets { .main }
@@ -45,16 +49,27 @@ struct ToggleListeningIntent: AudioRecordingIntent, LiveActivityIntent {
         #if AIRLIVE_CONTROL_EXTENSION
         throw ControlHostError.unavailable
         #else
-        try await TranslationViewModel.shared.toggleFromControl { connection in
-            let dialog: IntentDialog
-            if let connection {
-                dialog = "请告知在场人员。本次待译文字会发送至 \(connection.baseURL)，使用 \(connection.model)。开始听译？"
-            } else {
-                dialog = "从控制中心开始时会使用麦克风在本机听译。每次开始前请告知在场人员。启用并开始？"
-            }
-            try await requestConfirmation(dialog: dialog)
+        try await TranslationViewModel.shared.toggleFromControl(origin: .tile) { remote in
+            try await requestConfirmation(dialog: ToggleListeningIntent.confirmation(for: remote))
         }
         #endif
+    }
+}
+
+// An independent foreground control. It never asks for microphone access,
+// creates an activity, or changes an ongoing session.
+struct OpenAirLiveIntent: AppIntent {
+    static let title: LocalizedStringResource = "打开 DuoWave"
+    static let supportedModes: IntentModes = .foreground(.immediate)
+    static let isDiscoverable = false
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
+
+    @MainActor func perform() async throws -> some IntentResult {
+        #if !AIRLIVE_CONTROL_EXTENSION
+        TranslationViewModel.shared.recordOpenControl()
+        #endif
+        return .result()
     }
 }
 

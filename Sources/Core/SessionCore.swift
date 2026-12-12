@@ -262,6 +262,7 @@ enum CaptionStatus: String, Sendable {
     case translating = "翻译中"
     case speaking = "播报中"
     case complete = "已播报"
+    case briefed = "已播要点"
     case interrupted = "未播完"
     case failed = "处理失败"
     case readyToSpeak = "待播报"

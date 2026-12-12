@@ -23,13 +23,14 @@ final class TranslationViewModel: ObservableObject {
     private let controlActivity = ControlRecordingActivity()
     private var controlRequest: UUID?
     private var activeControlReceipt: UUID?
-    @Published private(set) var lastControlTap: ControlTapReceipt? {
+    @Published private(set) var controlReceipts: [ControlTapReceipt] {
         didSet {
-            if let receipt = lastControlTap, let data = try? JSONEncoder().encode(receipt) {
-                defaults.set(data, forKey: ControlTapReceipt.key)
+            if let data = try? JSONEncoder().encode(controlReceipts) {
+                defaults.set(data, forKey: ControlTapReceipt.historyKey)
             }
         }
     }
+    var lastControlTap: ControlTapReceipt? { controlReceipts.first }
     let modelPreferences: MeetingModelPreferences
     private let defaults: UserDefaults
     let modelLibrary = ModelLibrary()
@@ -51,6 +52,15 @@ final class TranslationViewModel: ObservableObject {
     @Published private(set) var actualLocaleIdentifier = "尚未启动"
     @Published var lowLatencyEnabled: Bool { didSet { defaults.set(lowLatencyEnabled, forKey: "live.lowLatency") } }
     @Published var adaptiveRateEnabled: Bool { didSet { defaults.set(adaptiveRateEnabled, forKey: "live.adaptiveRate") } }
+    @Published var playbackStrategy: SimultaneousPlayback {
+        didSet { defaults.set(playbackStrategy.rawValue, forKey: "live.simultaneousPlayback") }
+    }
+    @Published var replaySpeed: ReplaySpeed {
+        didSet { defaults.set(replaySpeed.rawValue, forKey: "live.replaySpeed") }
+    }
+    // Permission to retain original speech is deliberately not persisted.
+    @Published private(set) var originalReplayEnabled = false
+    @Published var pendingListeningReplay: ListeningReplayRequest?
     @Published var liveInput: LiveAudioInput {
         didSet {
             if oldValue != liveInput {
@@ -80,8 +90,7 @@ final class TranslationViewModel: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
-        _lastControlTap = Published(initialValue: defaults.data(forKey: ControlTapReceipt.key)
-            .flatMap { try? JSONDecoder().decode(ControlTapReceipt.self, from: $0) })
+        _controlReceipts = Published(initialValue: ControlTapReceipt.restore(from: defaults))
         modelPreferences = MeetingModelPreferences(defaults: defaults)
         let pair = LiveLanguagePair.restore(defaults.stringArray(forKey: "live.languagePair"))
         languagePair = pair
@@ -93,6 +102,8 @@ final class TranslationViewModel: ObservableObject {
         outputSide = OutputSide(rawValue: defaults.string(forKey: "live.outputSide") ?? "") ?? .both
         lowLatencyEnabled = defaults.object(forKey: "live.lowLatency") as? Bool ?? true
         adaptiveRateEnabled = defaults.object(forKey: "live.adaptiveRate") as? Bool ?? true
+        playbackStrategy = defaults.string(forKey: "live.simultaneousPlayback").flatMap(SimultaneousPlayback.init(rawValue:)) ?? .catchUp
+        replaySpeed = defaults.string(forKey: "live.replaySpeed").flatMap(ReplaySpeed.init(rawValue:)) ?? .normal
         let rate = defaults.object(forKey: "live.speakingRate") as? Double ?? 0.5
         speakingRate = (0.35...0.6).contains(rate) ? rate : 0.5
     }
@@ -165,7 +176,7 @@ final class TranslationViewModel: ObservableObject {
         guard let self, self.activeLiveConnection == nil, self.automaticSource,
               self.interpretationMode == .simultaneous, self.activeTranslationID == nil,
               self.queue.items.isEmpty else { throw CancellationError() }
-        if self.previewPool == nil { self.previewPool = try TextTranslationPool(connection: nil, use: .live) }
+        if self.previewPool == nil { self.previewPool = try TextTranslationPool(connection: nil, use: .live, contextual: false) }
         guard let pool = self.previewPool else { throw CancellationError() }
         return try await pool.translate(input.original, from: input.source, to: input.target)
     }, cancelSession: { [weak self] in
@@ -202,6 +213,11 @@ final class TranslationViewModel: ObservableObject {
     private var automaticInterpreter = AutomaticInterpretationStream()
     private var queue = SegmentQueue(capacity: 8, characterLimit: 2400)
     private var speechQueue = SpeechPlaybackQueue()
+    private let originals = OriginalSpeechArchive()
+    private let briefing = LivePlaybackBriefing()
+    private var speechAgeLimit: Double {
+        interpretationMode == .simultaneous ? playbackStrategy.ageLimit : 15
+    }
     private var invalidatedIDs: Set<UUID> = []
     private var subtitleOnlyIDs: Set<UUID> = []
     private var scheduledAudioIDs: Set<UUID> = []
@@ -295,6 +311,59 @@ final class TranslationViewModel: ObservableObject {
     var listeningWithoutHeadphones: Bool { inputActive && liveInput == .microphone && !snapshot.output.isHeadphones }
 
     func canReplay(_ caption: Caption) -> Bool { ReplayPolicy.canReplay(caption) }
+
+    func setOriginalReplayEnabled(_ enabled: Bool) {
+        if enabled {
+            guard canConfigure, liveInput == .microphone else { return }
+            originalReplayEnabled = true
+        } else {
+            if isReplaying { stopReplay(reason: "原声缓存已清除。") }
+            pendingListeningReplay = nil
+            originals.clear()
+            originalReplayEnabled = false
+        }
+    }
+
+    func hasOriginal(_ caption: Caption) -> Bool {
+        originalReplayEnabled && !caption.isProvisional && caption.status != .superseded
+            && caption.status != .unconfirmed && originals.contains(caption.id)
+    }
+
+    func requestListeningReplay(_ id: UUID, mode: ListeningReplayMode, following: Bool = false) {
+        guard !dialogueOwnsAudio, !isBusy else { return }
+        let request = ListeningReplayRequest(id: id, mode: mode, epoch: epoch.value, following: following)
+        if inputActive { pendingListeningReplay = request }
+        else { performListeningReplay(request) }
+    }
+
+    func performListeningReplay(_ request: ListeningReplayRequest) {
+        pendingListeningReplay = nil
+        guard epoch.accepts(request.epoch), !isBusy, !dialogueOwnsAudio else { return }
+        guard AudioController.headphonesSelected else {
+            replayMessage = "请连接耳机后回听。"
+            message = replayMessage
+            return
+        }
+        guard let index = captions.firstIndex(where: { $0.id == request.id }) else { return }
+        let caption = captions[index]
+        if request.mode == .translation {
+            replayCaption(caption.id)
+            return
+        }
+        guard hasOriginal(caption) else {
+            replayMessage = "这句原声已超出缓存范围或尚未定稿。"
+            message = replayMessage
+            return
+        }
+        if request.mode == .alternating && !canReplay(caption) {
+            replayMessage = "这句暂时没有可播放的译文。"
+            message = replayMessage
+            return
+        }
+        let candidates = request.following
+            ? captions[index...].filter { hasOriginal($0) && canReplay($0) } : [caption]
+        beginReplay(from: candidates, mode: request.mode)
+    }
 
     func replayUnavailableReason(_ caption: Caption) -> String? {
         if caption.status == .superseded { return "旧译文已修订，不能重播。" }
@@ -447,22 +516,35 @@ final class TranslationViewModel: ObservableObject {
         stop(reason: "已暂停" + interpretationMode.title + "。")
     }
 
-    func toggleFromControl(confirm: @MainActor (MeetingConnection?) async throws -> Void) async throws {
-        guard controlRequest == nil || inputActive || state == .starting else {
-            throw ControlReadinessError("AirLive 正在准备，请稍后再试。")
-        }
-        let receipt = ControlTapReceipt(id: UUID(), time: Date(), status: "主 App 已收到点按")
-        lastControlTap = receipt
+    @discardableResult
+    private func recordControl(_ origin: ControlEntry, status: String) -> ControlTapReceipt {
+        let receipt = ControlTapReceipt(id: UUID(), time: Date(), status: status, origin: origin)
+        // One entry per route. A foreground launch must not mask a delayed
+        // success or error from an earlier microphone action on another route.
+        controlReceipts = [receipt] + controlReceipts.filter { $0.origin != nil && $0.origin != origin }
+        return receipt
+    }
+
+    func recordOpenControl() {
+        recordControl(.openApp, status: "已收到打开请求，未改变听译状态")
+    }
+
+    private func updateControlReceipt(_ id: UUID, status: String) {
+        guard let index = controlReceipts.firstIndex(where: { $0.id == id }) else { return }
+        controlReceipts[index].status = status
+    }
+
+    func toggleFromControl(origin: ControlEntry = .tile, confirm: @MainActor (MeetingConnection?) async throws -> Void) async throws {
+        let receipt = recordControl(origin, status: "主 App 已收到点按")
         func report(_ status: String) {
-            guard lastControlTap?.id == receipt.id else { return }
-            lastControlTap?.status = status
+            updateControlReceipt(receipt.id, status: status)
         }
         do {
             try await handleControlTap(receiptID: receipt.id, confirm: confirm, report: report)
         } catch {
             if let readiness = error as? ControlReadinessError { report(readiness.reason) }
             else if error is CancellationError { report("操作已取消") }
-            else if let latest = lastControlTap, latest.id == receipt.id {
+            else if let latest = controlReceipts.first(where: { $0.id == receipt.id }) {
                 let failure = error as NSError
                 // Store the failing stage and system code only. Recognition text and service responses stay out of this record.
                 report("\(latest.status)未完成（\(failure.domain) \(failure.code)）")
@@ -472,22 +554,22 @@ final class TranslationViewModel: ObservableObject {
     }
 
     private func reportControlStage(_ status: String) {
-        guard let activeControlReceipt, lastControlTap?.id == activeControlReceipt else { return }
-        lastControlTap?.status = status
+        guard let activeControlReceipt else { return }
+        updateControlReceipt(activeControlReceipt, status: status)
     }
 
     private func handleControlTap(receiptID: UUID, confirm: @MainActor (MeetingConnection?) async throws -> Void,
                                   report: (String) -> Void) async throws {
         guard !dialogueOwnsAudio, !isReplaying else { throw ControlReadinessError("请先结束当前对话或重播。") }
-        guard liveInput == .microphone else { throw ControlReadinessError("控制中心用于周围讲话。其他 App 音频需要在 AirLive 中确认系统共享。") }
+        guard liveInput == .microphone else { throw ControlReadinessError("控制中心用于周围讲话。其他 App 音频需要在 DuoWave 中确认系统共享。") }
         if inputActive || state == .starting {
             stop(reason: "已从控制中心暂停听译。")
             report("已暂停听译")
             return
         }
-        guard canConfigure, controlRequest == nil else { throw ControlReadinessError("AirLive 正在准备，请稍后再试。") }
+        guard canConfigure, controlRequest == nil else { throw ControlReadinessError("DuoWave 正在准备，请稍后再试。") }
         guard AVAudioApplication.shared.recordPermission == .granted else {
-            throw ControlReadinessError("请先在 AirLive 中开始一次麦克风听译，允许使用麦克风。")
+            throw ControlReadinessError("请先在 DuoWave 中开始一次麦克风听译，允许使用麦克风。")
         }
         let request = UUID()
         controlRequest = request
@@ -501,7 +583,7 @@ final class TranslationViewModel: ObservableObject {
             guard controlRequest == request, epoch.accepts(previousEpoch), canConfigure, liveInput == .microphone,
                   interpretationMode == mode, languageKey == key, modelPreferences.remote(for: .live) == remote else { throw CancellationError() }
         }
-        guard automaticSource || sourceVariant.language == source else { throw ControlReadinessError("请先在 AirLive 中选择识别地区。") }
+        guard automaticSource || sourceVariant.language == source else { throw ControlReadinessError("请先在 DuoWave 中选择识别地区。") }
         let required = ModelResource.live(variant: sourceVariant, target: target, localTranslation: remote == nil, automatic: automaticSource)
         report("检查语种资源")
         await modelLibrary.refresh(required)
@@ -509,7 +591,7 @@ final class TranslationViewModel: ObservableObject {
         for resource in required {
             let state = modelLibrary.states[resource]
             guard state == .installed || state == .cached else {
-                throw ControlReadinessError("请先在 AirLive 的模型中心准备「\(resource.title)」。")
+                throw ControlReadinessError("请先在 DuoWave 的模型中心准备「\(resource.title)」。")
             }
         }
         let consentKey = "live.localControlConsent"
@@ -533,7 +615,7 @@ final class TranslationViewModel: ObservableObject {
                 try Task.checkCancellation()
                 guard controlActivity.sessionID == id else {
                     // stop() has already recorded the stage for this specific run.
-                    if let receipt = lastControlTap, receipt.id == receiptID {
+                    if let receipt = controlReceipts.first(where: { $0.id == receiptID }) {
                         throw ControlReadinessError(receipt.status)
                     }
                     throw CancellationError()
@@ -551,6 +633,9 @@ final class TranslationViewModel: ObservableObject {
     }
 
     private func launchSession(switchingMicrophone: Bool) {
+        originals.close(generation: captureGeneration)
+        briefing.reset()
+        pendingListeningReplay = nil
         switchingLiveRoute = switchingMicrophone
         replayMessage = ""
         let token = switchingMicrophone ? epoch.value : epoch.advance()
@@ -579,7 +664,7 @@ final class TranslationViewModel: ObservableObject {
         if !switchingMicrophone {
             latestSessionCaptionID = nil
             queue.removeAll()
-            _ = speechQueue.removeAll()
+            speechQueue = simultaneous ? playbackStrategy.queue : SpeechPlaybackQueue()
             invalidatedIDs.removeAll()
             subtitleOnlyIDs.removeAll()
             scheduledAudioIDs.removeAll()
@@ -599,6 +684,11 @@ final class TranslationViewModel: ObservableObject {
                 try Task.checkCancellation()
                 guard self.epoch.accepts(token) else { return }
                 let capturedSeconds = capture.capturedSeconds
+                if self.originalReplayEnabled, requestedInput == .microphone, self.controlActivity.sessionID == nil,
+                   self.captureGeneration == generation,
+                   let recorder = LivePlaybackRecorder(archive: self.originals, generation: generation) {
+                    capture.enableOriginalPlayback(recorder)
+                }
                 self.audioOrigin = Date().addingTimeInterval(-capturedSeconds)
                 self.audioOriginUptime = ProcessInfo.processInfo.systemUptime - capturedSeconds
                 self.state = .buffering
@@ -609,6 +699,7 @@ final class TranslationViewModel: ObservableObject {
                     if self.snapshot.output.isHeadphones {
                         if !self.speechQueue.items.isEmpty { self.drainSpeech(token: token) }
                     } else {
+                        self.briefing.reset()
                         for item in self.speechQueue.removeAll() {
                             if let id = item.captionID { self.update(id) { $0.status = .unspoken } }
                         }
@@ -641,6 +732,7 @@ final class TranslationViewModel: ObservableObject {
                     self.message = self.snapshot.detail
                     try await recognizer.listen(to: capture, fast: requestedLowLatency, simultaneous: simultaneous) { [weak self] update, source in
                         guard let self, self.epoch.accepts(token), self.captureGeneration == generation else { return }
+                        let update = update.applyingTerminology(for: source)
                         self.actualLocaleIdentifier = source?.name ?? "未确定"
                         guard update.text.count <= 12_000 else {
                             self.stop(reason: "识别片段过长，听译已暂停。", failed: true)
@@ -683,7 +775,7 @@ final class TranslationViewModel: ObservableObject {
                 }, audio: capture,
                 onResult: { [weak self] update in
                     guard let self, self.epoch.accepts(token), self.captureGeneration == generation else { return }
-                    self.receive(update, token: token)
+                    self.receive(update.applyingTerminology(for: requestedSource), token: token)
                 }, onError: { [weak self] error in
                     guard let self, self.epoch.accepts(token), self.captureGeneration == generation else { return }
                     if self.audio.needsDeviceSwitch {
@@ -699,7 +791,7 @@ final class TranslationViewModel: ObservableObject {
                 self.reportControlStage("已开始" + self.interpretationMode.title)
                 self.phase = requestedLowLatency ? "正在听译，稳定的句子或分句可以先播。" : "正在听译，等待识别定稿。"
                 self.message = requestedInput == .appPlayback
-                    ? "请在其他 App 播放内容，回到 AirLive 可查看字幕。如果播放器有声音但输入电平一直为零，内容可能限制捕获。"
+                    ? "请在其他 App 播放内容，回到 DuoWave 可查看字幕。如果播放器有声音但输入电平一直为零，内容可能限制捕获。"
                     : self.snapshot.detail
             } catch PlaybackSelectionError.cancelled {
                 guard self.epoch.accepts(token), !Task.isCancelled else { return }
@@ -741,7 +833,7 @@ final class TranslationViewModel: ObservableObject {
             let fromControl = controlActivity.sessionID != nil
             if fromControl {
                 guard controlActivity.permitsCapture else { throw PipelineError.message("实时活动已结束，请重新点按听译控件。") }
-                guard AVAudioApplication.shared.recordPermission == .granted else { throw PipelineError.message("请在系统设置中允许 AirLive 使用麦克风。") }
+                guard AVAudioApplication.shared.recordPermission == .granted else { throw PipelineError.message("请在系统设置中允许 DuoWave 使用麦克风。") }
             } else { try await requireMicrophonePermission() }
             try Task.checkCancellation()
             let capture = try await audio.startListening(source: microphone, side: side, mixWithOthers: fromControl, onDeviceChange: { [weak self] in
@@ -756,7 +848,7 @@ final class TranslationViewModel: ObservableObject {
             guard #available(iOS 27, *) else { throw PipelineError.message("其他 App 播放声音需要 iOS 27 或更高版本。") }
             snapshot = try await audio.configurePlayback(side: side, mixWithSource: true) { stopped($0, true) }
             try Task.checkCancellation()
-            message = "请在系统窗口确认共享整个屏幕，AirLive 只读取播放声音。"
+            message = "请在系统窗口确认共享整个屏幕，DuoWave 只读取播放声音。"
             let sharing = try AppPlaybackCapture(onLevel: level, onStop: stopped)
             playbackSharing = sharing
             let capture = try await sharing.start()
@@ -770,6 +862,13 @@ final class TranslationViewModel: ObservableObject {
     }
 
     func stop(reason: String = "已暂停。尚未播完的片段不会自动重播。", failed: Bool = false, end: Bool = false) {
+        originals.close(generation: captureGeneration)
+        briefing.reset()
+        pendingListeningReplay = nil
+        if end {
+            originals.clear()
+            originalReplayEnabled = false
+        }
         if failed {
             switch state {
             case .starting: reportControlStage("连接麦克风失败，请检查音频设备")
@@ -837,6 +936,8 @@ final class TranslationViewModel: ObservableObject {
 
     func clearCaptions() {
         guard canConfigure else { return }
+        originals.clear()
+        originalReplayEnabled = false
         finishedMinutes = nil
         minutes = MeetingMinutes()
         captions.removeAll()
@@ -897,7 +998,7 @@ final class TranslationViewModel: ObservableObject {
         // Do not call start(): replay is never consent to resume environmental capture.
     }
 
-    private func beginReplay(from candidates: [Caption]) {
+    private func beginReplay(from candidates: [Caption], mode: ListeningReplayMode = .translation) {
         guard !dialogueOwnsAudio else {
             replayMessage = "请先结束面对面对话，再重播实时字幕。"
             return
@@ -906,17 +1007,24 @@ final class TranslationViewModel: ObservableObject {
             replayMessage = "连接耳机后即可补听，当前继续显示字幕。"
             return
         }
-        let plan = ReplayPlan.make(from: candidates)
+        let plan: ReplayPlan
+        if mode == .original, let first = candidates.first {
+            let item = ReplayItem(id: first.id, text: "", language: first.sourceLanguage ?? first.targetLanguage, chunks: [])
+            plan = ReplayPlan(items: [item], omittedCount: 0, unavailableCount: 0)
+        } else {
+            plan = ReplayPlan.make(from: candidates)
+        }
         guard !plan.items.isEmpty else {
             replayMessage = "所选内容不可重播。需有有效译文，且每条不超过 1800 字。"
             return
         }
-        stop(reason: interpretationMode.title + "已暂停。现在只播放译文，不采集周围声音。")
+        stop(reason: interpretationMode.title + "已暂停。回听期间不采集周围声音。")
         let token = replayProgress.begin()
         let side = outputSide
         let rate = Float(speakingRate)
+        let speed = replaySpeed
         let cleanup = cleanupTask
-        replayPlanIDs = plan.items.map(\.id)
+        replayPlanIDs = mode == .original ? [] : plan.items.map(\.id)
         for id in replayPlanIDs { update(id) { $0.replayStatus = .queued } }
         isReplaying = true
         replayMessage = "准备重播 \(plan.items.count) 条；麦克风保持关闭。"
@@ -928,7 +1036,7 @@ final class TranslationViewModel: ObservableObject {
             do {
                 try Task.checkCancellation()
                 guard self.replayProgress.accepts(token), self.isReplaying else { return }
-                let replaySnapshot = try await self.audio.configurePlayback(side: side) { [weak self] reason in
+                let replaySnapshot = try await self.audio.configurePlayback(side: side, replaySpeed: speed) { [weak self] reason in
                     guard let self, self.replayProgress.accepts(token) else { return }
                     self.snapshot = self.audio.snapshot
                     self.stopReplay(reason: "重播已停止：\(reason) 实时收音未恢复。")
@@ -940,14 +1048,25 @@ final class TranslationViewModel: ObservableObject {
                     try Task.checkCancellation()
                     guard self.replayProgress.accepts(token), self.isReplaying else { return }
                     guard let caption = self.captions.first(where: { $0.id == item.id }),
-                          ReplayPolicy.canReplay(caption), caption.translated == item.text,
-                          caption.targetLanguage == item.language else {
+                          mode == .original || (ReplayPolicy.canReplay(caption) && caption.translated == item.text &&
+                          caption.targetLanguage == item.language) else {
                         throw PipelineError.message("字幕内容或有效性已变化，已停止此次重播。")
                     }
                     guard self.replayProgress.startItem(item.id, token: token) else { return }
                     self.replayingCaptionID = item.id
-                    self.update(item.id) { $0.replayStatus = .playing }
-                    self.replayMessage = "正在重播 \(index + 1)/\(plan.items.count) · \(item.language.name)；麦克风关闭。"
+                    if mode != .translation {
+                        guard self.hasOriginal(caption), let original = self.originals.clip(item.id) else {
+                            throw PipelineError.message("这段原声已不在缓存中。")
+                        }
+                        self.replayMessage = "正在回听原声 \(index + 1)/\(plan.items.count) · \(speed.rawValue)"
+                        try await self.audio.playOriginal(original)
+                        try Task.checkCancellation()
+                        guard self.replayProgress.accepts(token), self.isReplaying else { return }
+                    }
+                    if mode != .original {
+                        self.update(item.id) { $0.replayStatus = .playing }
+                        self.replayMessage = "正在回听译音 \(index + 1)/\(plan.items.count) · \(speed.rawValue)"
+                    }
                     for chunk in item.chunks {
                         try Task.checkCancellation()
                         guard self.replayProgress.accepts(token), self.isReplaying else { return }
@@ -959,9 +1078,11 @@ final class TranslationViewModel: ObservableObject {
                         guard self.replayProgress.accepts(token), self.isReplaying else { return }
                     }
                     guard self.replayProgress.finishItem(item.id, token: token) else { return }
-                    self.update(item.id) {
-                        $0.replayStatus = .completed
-                        $0.lastReplayAt = Date()
+                    if mode != .original {
+                        self.update(item.id) {
+                            $0.replayStatus = .completed
+                            $0.lastReplayAt = Date()
+                        }
                     }
                     self.replayingCaptionID = nil
                 }
@@ -970,12 +1091,12 @@ final class TranslationViewModel: ObservableObject {
                 self.replayPlanIDs.removeAll()
                 self.replayTask = nil
                 self.isReplaying = false
-                self.replayMessage = "已完整重播 \(plan.items.count) 条。实时收音保持暂停。"
+                self.replayMessage = "已回听 \(plan.items.count) 条\(mode.rawValue)。实时收音保持暂停。"
                 if plan.omittedCount > 0 { self.replayMessage += " 还有 \(plan.omittedCount) 条可在下一批补听。" }
                 self.message = self.replayMessage
             } catch {
                 guard self.replayProgress.accepts(token), !Task.isCancelled else { return }
-                if let id = self.replayingCaptionID { self.update(id) { $0.replayStatus = .failed } }
+                if mode != .original, let id = self.replayingCaptionID { self.update(id) { $0.replayStatus = .failed } }
                 self.stopReplay(reason: "重播未完成：\(error.localizedDescription) 未完成条目可重试；实时收音未恢复。")
             }
         }
@@ -983,6 +1104,7 @@ final class TranslationViewModel: ObservableObject {
 
     func skipToLive() {
         guard isRunning else { return }
+        briefing.reset()
         playbackCutoffUptime = ProcessInfo.processInfo.systemUptime
         if let activeSpeechID { markUnspoken(activeSpeechID, reason: "用户跳到当前，已中止这段播报。") }
         for job in speechQueue.removeAll() {
@@ -1029,9 +1151,13 @@ final class TranslationViewModel: ObservableObject {
             for committed in batch.segments {
                 var segment = committed.segment
                 segment.sourceLanguage = originalLanguage
+                if originalReplayEnabled {
+                    originals.associate(segment.id, start: segment.start, end: segment.end, generation: captureGeneration)
+                }
                 if interpretationMode == .simultaneous {
                     segment.audioEndUptime = min(audioOriginUptime + segment.end, segment.committedAtUptime)
-                    if let preview, activeLiveConnection == nil, preview.source == originalLanguage,
+                    if let preview, activeLiveConnection == nil,
+                       preview.source == originalLanguage,
                        preview.target == target, preview.original == segment.text, !previewText.isEmpty {
                         segment.localTranslation = previewText
                     }
@@ -1073,6 +1199,7 @@ final class TranslationViewModel: ObservableObject {
     }
 
     private func invalidateTranslations(_ ids: Set<UUID>) {
+        if !ids.isEmpty { translationPool?.resetContext() }
         invalidatedIDs.formUnion(ids)
         queue.remove(ids: ids)
         guard interpretationMode == .simultaneous, let id = activeTranslationID,
@@ -1092,6 +1219,7 @@ final class TranslationViewModel: ObservableObject {
 
     private func revoke(_ ids: [UUID], token: UInt64) {
         let revised = Set(ids)
+        briefing.discard(revised)
         let hadScheduledAudio = ids.contains(where: scheduledAudioIDs.contains)
         invalidateTranslations(revised)
         _ = speechQueue.remove(captionIDs: revised)
@@ -1184,8 +1312,8 @@ final class TranslationViewModel: ObservableObject {
                     let began = ProcessInfo.processInfo.systemUptime
                     let response: String
                     do {
-                        if let cached = segment.localTranslation { response = cached }
-                        else { response = try await translator.translate(segment.text, from: from, to: self.target) }
+                        response = try await translator.translate(segment.text, from: from, to: self.target,
+                                                                  cachedLocal: segment.localTranslation)
                     } catch {
                         try Task.checkCancellation()
                         guard self.epoch.accepts(token) else { return }
@@ -1227,7 +1355,7 @@ final class TranslationViewModel: ObservableObject {
                         self.update(segment.id) { $0.status = .corrected }
                     } else if text.count > ReplayPolicy.maximumCaptionCharacters {
                         self.markUnspoken(segment.id, reason: "译文超过单次播报的字数上限，已保留完整字幕。")
-                    } else if segment.committedAtUptime < self.playbackCutoffUptime || now - segment.committedAtUptime > 15 {
+                    } else if segment.committedAtUptime < self.playbackCutoffUptime || now - segment.committedAtUptime > self.speechAgeLimit {
                         self.markUnspoken(segment.id, reason: "译文已过时或已跳到当前，仅保留字幕。")
                     } else {
                         self.update(segment.id) { $0.status = .readyToSpeak }
@@ -1259,6 +1387,13 @@ final class TranslationViewModel: ObservableObject {
         for omitted in speechQueue.append(job) {
             if let id = omitted.captionID { markUnspoken(id, reason: "为跟上当前讲话，已跳过这段译音，可在「补听」中收听。") }
         }
+        if interpretationMode == .simultaneous, playbackStrategy == .concise,
+           let id = job.captionID, speechQueue.items.contains(where: { $0.id == job.id }),
+           let caption = captions.first(where: { $0.id == id }), !caption.isProvisional,
+           let brief = SpeechBrief(original: caption.original, source: caption.sourceLanguage,
+                                   translation: job.text, target: target) {
+            briefing.prepare(id, brief: brief)
+        }
         pendingSpeechCount = speechQueue.items.count
         if delivery == .play { drainSpeech(token: token) }
     }
@@ -1274,17 +1409,37 @@ final class TranslationViewModel: ObservableObject {
                     self.pendingSpeechCount = self.speechQueue.items.count
                     if let id = job.captionID, self.invalidatedIDs.contains(id) { continue }
                     let now = ProcessInfo.processInfo.systemUptime
-                    if job.captionID != nil && (job.committedAtUptime < self.playbackCutoffUptime || now - job.committedAtUptime > 15) {
+                    if job.captionID != nil && (job.committedAtUptime < self.playbackCutoffUptime ||
+                                                now - job.committedAtUptime > self.speechAgeLimit) {
                         if let id = job.captionID { self.markUnspoken(id, reason: "译音已过时，仅保留字幕。") }
                         continue
                     }
                     self.activeSpeechID = job.captionID
+                    var spoken = job.text
+                    let simultaneous = self.interpretationMode == .simultaneous
+                    if simultaneous, let id = job.captionID {
+                        switch self.playbackStrategy {
+                        case .complete: break
+                        case .catchUp:
+                            let backlog = max(self.speechQueue.estimatedDuration, now - job.queuedAtUptime)
+                            spoken = SimultaneousPlayback.reducedFillers(job.text, backlog: backlog)
+                        case .concise:
+                            if let brief = try await self.briefing.take(id) { spoken = brief }
+                            try Task.checkCancellation()
+                            guard self.epoch.accepts(token), self.speechEpoch.accepts(playbackToken),
+                                  !self.invalidatedIDs.contains(id) else { return }
+                        }
+                        if spoken != job.text {
+                            let label = self.playbackStrategy == .concise ? "AI 精简播报" : "智能追赶"
+                            self.update(id) { $0.note = label + "，字幕和重播保留完整译文。" }
+                        }
+                    }
                     if let id = job.captionID { self.update(id) { $0.status = .speaking } }
-                    self.latestMetrics.playbackQueueSeconds = now - job.queuedAtUptime
+                    self.latestMetrics.playbackQueueSeconds = ProcessInfo.processInfo.systemUptime - job.queuedAtUptime
                     let rate = SpeechPacing.rate(base: Float(self.speakingRate), queuedSeconds: self.speechQueue.estimatedDuration,
-                                                 adaptive: self.adaptiveRateEnabled)
+                                                 adaptive: self.adaptiveRateEnabled && (!simultaneous || self.playbackStrategy != .complete))
                     do {
-                        try await self.audio.speak(job.text, language: self.target, rate: rate, onFirstBufferScheduled: { [weak self] in
+                        try await self.audio.speak(spoken, language: self.target, rate: rate, onFirstBufferScheduled: { [weak self] in
                             guard let self, self.epoch.accepts(token), self.speechEpoch.accepts(playbackToken) else { return }
                             let scheduled = ProcessInfo.processInfo.systemUptime
                             if let id = job.captionID {
@@ -1302,7 +1457,10 @@ final class TranslationViewModel: ObservableObject {
                     }
                     try Task.checkCancellation()
                     guard self.epoch.accepts(token), self.speechEpoch.accepts(playbackToken) else { return }
-                    if let id = job.captionID { self.update(id) { $0.status = .complete } }
+                    if let id = job.captionID {
+                        let briefed = simultaneous && self.playbackStrategy == .concise && spoken != job.text
+                        self.update(id) { $0.status = briefed ? .briefed : .complete }
+                    }
                     self.activeSpeechID = nil
                 }
                 guard self.epoch.accepts(token), self.speechEpoch.accepts(playbackToken) else { return }
@@ -1330,6 +1488,7 @@ final class TranslationViewModel: ObservableObject {
     }
 
     private func markUnspoken(_ id: UUID, reason: String) {
+        briefing.discard([id])
         guard let index = captions.firstIndex(where: { $0.id == id }),
               captions[index].status != .unspoken, captions[index].status != .superseded else { return }
         captions[index].status = .unspoken
@@ -1355,6 +1514,7 @@ final class TranslationViewModel: ObservableObject {
         if let activeTranslationID { protected.insert(activeTranslationID) }
         if let activeSpeechID { protected.insert(activeSpeechID) }
         CaptionRetention.trim(&captions, protecting: protected)
+        if originalReplayEnabled { originals.retain(Set(captions.lazy.filter { $0.status != .superseded }.map(\.id))) }
     }
 
     private func update(_ id: UUID, mutate: (inout Caption) -> Void) {

@@ -1,4 +1,4 @@
-# AirLive 界面核查
+# DuoWave 界面核查
 
 应用最低版本为 iOS 26。自定义导航与操作控件使用 SwiftUI 的 Liquid Glass API。字幕可选连读段落或逐条卡片，两者均适配深浅色。降低透明度或提高对比度时，自绘玻璃控件改用实底和描边。
 
@@ -17,7 +17,7 @@
 
 工具按钮使用清玻璃，听译主操作使用染蓝的常规玻璃，柜台的文字控制区使用常规玻璃。页面顶部和底部的静态蓝光给玻璃提供可透出的背景颜色。首页模式和面对面设备选项共用胶囊形选中块，点选时沿凹槽移动。开启「减少动态效果」后直接切换选项。设计参考 [Liquid Glass UI 的按钮](https://liquidglass.onemorethink.dev/docs/button) 和[分段控件](https://liquidglass.onemorethink.dev/docs/tabs)。
 
-交互参考开源项目 bilalgursen/liquid-glass 的 MIT 版本 240f035。AirLive 在 iOS 上使用 SwiftUI 原生材质，触摸期间只预览选项，松手时提交一次。移出后松手、系统取消触摸或纵向滚动都保留原选项，避免划过时反复切换麦克风。[上游玻璃选中块](https://github.com/bilalgursen/liquid-glass/blob/240f035e2157ef829b8855ea11abe10dda4d57c6/src/components/liquid-glass/glass-lens.tsx) · [上游玻璃按钮](https://github.com/bilalgursen/liquid-glass/blob/240f035e2157ef829b8855ea11abe10dda4d57c6/src/components/liquid-glass/glass-button.tsx)
+交互参考开源项目 bilalgursen/liquid-glass 的 MIT 版本 240f035。DuoWave 在 iOS 上使用 SwiftUI 原生材质，触摸期间只预览选项，松手时提交一次。移出后松手、系统取消触摸或纵向滚动都保留原选项，避免划过时反复切换麦克风。[上游玻璃选中块](https://github.com/bilalgursen/liquid-glass/blob/240f035e2157ef829b8855ea11abe10dda4d57c6/src/components/liquid-glass/glass-lens.tsx) · [上游玻璃按钮](https://github.com/bilalgursen/liquid-glass/blob/240f035e2157ef829b8855ea11abe10dda4d57c6/src/components/liquid-glass/glass-button.tsx)
 
 ## 验证范围
 

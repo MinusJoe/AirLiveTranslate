@@ -9,7 +9,7 @@ final class CaptionSizeTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         CaptionSize.prepare(in: defaults)
         XCTAssertNil(defaults.object(forKey: CaptionSize.key))
-        XCTAssertEqual(CaptionSize.standard, 15)
+        XCTAssertEqual(CaptionSize.standard, 14)
 
         defaults.set(true, forKey: "captions.largeText")
         CaptionSize.prepare(in: defaults)
@@ -23,7 +23,7 @@ final class CaptionSizeTests: XCTestCase {
         let suite = "CaptionSizeTests." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        for (saved, expected) in [(8, 13), (13, 13), (30, 30), (40, 30)] {
+        for (saved, expected) in [(8, 13), (13, 13), (14, 14), (15, 15), (30, 30), (40, 30)] {
             defaults.set(saved, forKey: CaptionSize.key)
             CaptionSize.prepare(in: defaults)
             XCTAssertEqual(defaults.integer(forKey: CaptionSize.key), expected)

@@ -67,6 +67,18 @@ actor UpdateFileCache {
         root.appendingPathComponent(release.sha256, isDirectory: true).appendingPathComponent(release.filename)
     }
 
+    // Keep downloads made before the display name changed. Existence alone
+    // never makes a file shareable: reusable() still verifies its bytes.
+    private nonisolated func legacyFile(for release: AppRelease) -> URL {
+        file(for: release).deletingLastPathComponent()
+            .appendingPathComponent("AirLive-\(release.version)-build\(release.build)-unsigned.ipa")
+    }
+
+    nonisolated func contains(_ release: AppRelease) -> Bool {
+        guard (try? release.validate()) != nil else { return false }
+        return [file(for: release), legacyFile(for: release)].contains { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
     private func matches(_ file: URL, _ release: AppRelease) throws -> Bool {
         let input = try FileHandle(forReadingFrom: file)
         defer { try? input.close() }
@@ -85,9 +97,14 @@ actor UpdateFileCache {
     func reusable(_ release: AppRelease) throws -> URL? {
         try release.validate()
         let url = file(for: release)
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        if try matches(url, release) { return url }
-        try FileManager.default.removeItem(at: url)
+        for candidate in [url, legacyFile(for: release)] where FileManager.default.fileExists(atPath: candidate.path) {
+            if try matches(candidate, release) {
+                try Task.checkCancellation()
+                if candidate != url { try FileManager.default.moveItem(at: candidate, to: url) }
+                return url
+            }
+            try FileManager.default.removeItem(at: candidate)
+        }
         return nil
     }
 
@@ -104,7 +121,9 @@ actor UpdateFileCache {
     func discard(_ release: AppRelease) throws {
         try release.validate()
         let url = file(for: release)
-        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        for candidate in [url, legacyFile(for: release)] where FileManager.default.fileExists(atPath: candidate.path) {
+            try FileManager.default.removeItem(at: candidate)
+        }
         let directory = url.deletingLastPathComponent()
         if (try? FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty) == true {
             try FileManager.default.removeItem(at: directory)
@@ -139,7 +158,7 @@ final class AppUpdates: ObservableObject {
     private let cachedReleaseKey = "updates.verifiedManifest"
     var hasCachedIPA: Bool {
         guard let release else { return false }
-        return FileManager.default.fileExists(atPath: cache.file(for: release).path)
+        return cache.contains(release)
     }
 
     init(bundle: Bundle = .main, defaults: UserDefaults = .standard, cache: UpdateFileCache = UpdateFileCache(),
@@ -155,7 +174,7 @@ final class AppUpdates: ObservableObject {
         if let data = defaults.data(forKey: cachedReleaseKey), let saved = try? JSONDecoder().decode(AppRelease.self, from: data),
            (try? saved.validate()) != nil, let newer = try? saved.isNewer(than: installedVersion, build: installedBuild) {
             if newer {
-                if FileManager.default.fileExists(atPath: cache.file(for: saved).path) { release = saved }
+                if cache.contains(saved) { release = saved }
             } else {
                 defaults.removeObject(forKey: cachedReleaseKey)
                 Task { try? await cache.discard(saved) }

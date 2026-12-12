@@ -43,11 +43,14 @@ enum AudioTheme {
     static let blueWash = pair(0xEBF3FF, 0x172F53)
     static let glassTrack = pair(0xDDE8F4, 0x203249)
     static let glassLight = pair(0xB7D9F8, 0x254971)
+    static let glassDepth = pair(0x8DBFF9, 0x26568F)
+    static let glassMist = pair(0xD8F4FF, 0x143C56)
     static let accent = pair(0x1753C9, 0x92BCFF)
     static let highlight = pair(0xCFE1FF, 0x354E76)
     static let button = pair(0x1854D4, 0x2A60CC)
     static let meta = Font.caption.weight(.medium)
-    static let headline = Font.title.weight(.bold)
+    static let headline = Font.title3.weight(.semibold)
+    static let actionHeight: CGFloat = 50
 }
 
 private struct TranscriptToolTypography: ViewModifier {
@@ -70,13 +73,36 @@ private struct CaptionTypography: ViewModifier {
 
     func body(content: Content) -> some View {
         let size = CGFloat(points) * bodySize / 17 * scale
-        content.font(.system(size: size, weight: .regular, design: typeface.design)).lineSpacing(size * 0.22)
+        content.font(.system(size: size, weight: .regular, design: typeface.design)).lineSpacing(size * 0.18)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
 
 enum AudioGlassRole {
-    case tool, lens, primary, panel
+    case tool, lens, selection, primary, panel
+}
+
+/// A quiet, non-glass rail behind the single moving glass selection.
+struct GlassChoiceTrack: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        Group {
+            if reduceTransparency || contrast == .increased {
+                Capsule().fill(AudioTheme.glassTrack)
+            } else {
+                Capsule().fill(LinearGradient(
+                    colors: [AudioTheme.glassLight.opacity(0.57), AudioTheme.glassTrack.opacity(0.62),
+                             AudioTheme.glassLight.opacity(0.38)],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                ))
+                .overlay {
+                    Capsule().strokeBorder(AudioTheme.secondary.opacity(0.09), lineWidth: 0.75)
+                }
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
 }
 
 private struct GlassSurface<S: InsettableShape>: ViewModifier {
@@ -89,8 +115,13 @@ private struct GlassSurface<S: InsettableShape>: ViewModifier {
 
     private var material: Glass {
         switch role {
-        case .tool: return .clear.interactive(!reduceMotion)
-        case .lens: return .clear.tint(AudioTheme.card.opacity(0.38))
+        case .tool:
+            return .regular.tint(AudioTheme.glassLight.opacity(colorScheme == .dark ? 0.25 : 0.15))
+                .interactive(!reduceMotion)
+        // The parent control owns the gesture. A second interactive effect
+        // would compete with the selection's position and lift animations.
+        case .lens: return .regular.tint(AudioTheme.card.opacity(0.52))
+        case .selection: return .regular.tint(AudioTheme.button)
         case .primary: return .regular.tint(AudioTheme.button).interactive(!reduceMotion)
         case .panel: return .regular
         }
@@ -98,28 +129,42 @@ private struct GlassSurface<S: InsettableShape>: ViewModifier {
 
     @ViewBuilder func body(content: Content) -> some View {
         if reduceTransparency || contrast == .increased {
-            content.background(role == .primary ? AudioTheme.button : AudioTheme.card, in: shape)
+            content.background(role == .primary || role == .selection ? AudioTheme.button : AudioTheme.card, in: shape)
                 .overlay { shape.strokeBorder(AudioTheme.secondary.opacity(0.65), lineWidth: 1).allowsHitTesting(false) }
         } else {
+            // Let the system render highlights so they follow motion and the
+            // current backdrop instead of pinning a second rim above the glass.
             content.glassEffect(material, in: shape)
-                .overlay {
-                    let shine = Color.white.opacity(colorScheme == .dark ? 0.43 : 0.83)
-                    shape.strokeBorder(
-                        LinearGradient(stops: [
-                            .init(color: shine, location: 0), .init(color: .clear, location: 0.37),
-                            .init(color: .clear, location: 0.66), .init(color: shine.opacity(0.65), location: 1)
-                        ], startPoint: .topLeading, endPoint: .bottomTrailing),
-                        lineWidth: 0.85
-                    ).allowsHitTesting(false).accessibilityHidden(true)
-                }
         }
+    }
+}
+
+private struct AudioPageBackdrop: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        ZStack {
+            AudioTheme.canvas
+            if !reduceTransparency && contrast != .increased {
+                // Keep the center quiet for reading. The two corners supply
+                // color variation to the navigation and playback controls.
+                RadialGradient(colors: [AudioTheme.glassDepth.opacity(0.72), AudioTheme.glassLight.opacity(0.46), .clear],
+                               center: .topTrailing, startRadius: 0, endRadius: 344)
+                RadialGradient(colors: [AudioTheme.glassMist.opacity(0.90), .clear],
+                               center: .topLeading, startRadius: 0, endRadius: 227)
+                RadialGradient(colors: [AudioTheme.glassDepth.opacity(0.55), AudioTheme.glassLight.opacity(0.36), .clear],
+                               center: .bottomLeading, startRadius: 0, endRadius: 332)
+            }
+        }
+        .ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
 struct DialogueMark: View {
     var body: some View {
         Image("BrandMark").resizable().scaledToFit()
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             .accessibilityHidden(true)
     }
 }
@@ -155,8 +200,8 @@ struct AudioActionLabel: View {
     var listening = false
     var body: some View {
         HStack(spacing: 10) {
-            Image(airLive: symbol).font(.body.weight(.semibold)).accessibilityHidden(true)
-            Text(title).font(.headline.weight(.semibold)).multilineTextAlignment(.center)
+            Image(airLive: symbol).font(.subheadline.weight(.semibold)).accessibilityHidden(true)
+            Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
             if let level, listening, !typeSize.isAccessibilitySize {
                 let strength = level.isFinite ? Double(min(1, max(0, level))) : 0
@@ -167,7 +212,7 @@ struct AudioActionLabel: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 10)
-        .frame(maxWidth: .infinity, minHeight: 56)
+        .frame(maxWidth: .infinity, minHeight: AudioTheme.actionHeight)
         .foregroundStyle(Color.white)
         .glassSurface(in: Capsule(), role: .primary)
         .contentShape(Capsule())
@@ -219,9 +264,9 @@ extension View {
     }
 
     func captionCard(emphasized: Bool = false) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
         return self.frame(maxWidth: .infinity, alignment: .leading)
-            .padding(16)
+            .padding(.horizontal, 14).padding(.vertical, 12)
             .background(AudioTheme.card, in: shape)
             .overlay {
                 shape.strokeBorder(emphasized ? AudioTheme.accent.opacity(0.48) : AudioTheme.separator, lineWidth: 1)
@@ -235,15 +280,7 @@ extension View {
 
     func audioPage() -> some View {
         self.foregroundStyle(AudioTheme.text).tint(AudioTheme.accent)
-            .background {
-                ZStack {
-                    AudioTheme.canvas
-                    RadialGradient(colors: [AudioTheme.glassLight.opacity(0.8), .clear],
-                                   center: .topTrailing, startRadius: 0, endRadius: 290)
-                    RadialGradient(colors: [AudioTheme.glassLight.opacity(0.38), .clear],
-                                   center: .bottomLeading, startRadius: 0, endRadius: 210)
-                }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
-            }
+            .background { AudioPageBackdrop() }
     }
     func audioList() -> some View {
         self.listStyle(.insetGrouped).scrollContentBackground(.hidden).audioPage()

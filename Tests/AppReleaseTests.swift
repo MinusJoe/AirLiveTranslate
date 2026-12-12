@@ -21,6 +21,7 @@ final class AppReleaseTests: XCTestCase {
     func testNumericVersionsAndRebuildsRespectInstallationAndSystemVersion() throws {
         let r = try JSONDecoder().decode(AppRelease.self, from: manifestData())
         try r.validate()
+        XCTAssertEqual(r.filename, "DuoWave-0.1.16-build22-unsigned.ipa")
         XCTAssertTrue(try r.isNewer(than: "0.1.9", build: "99"))
         XCTAssertTrue(try r.isNewer(than: "0.1.16", build: "21.9"))
         XCTAssertFalse(try r.isNewer(than: "0.1.16", build: "22.0"))
@@ -43,6 +44,25 @@ final class AppReleaseTests: XCTestCase {
     }
 
     #if os(iOS)
+    func testRenamedAppVerifiesAndReusesLegacyDownload() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = UpdateFileCache(root: directory)
+        let release = try JSONDecoder().decode(AppRelease.self, from: manifestData())
+        let current = cache.file(for: release)
+        let old = current.deletingLastPathComponent().appendingPathComponent("AirLive-0.1.16-build22-unsigned.ipa")
+        try FileManager.default.createDirectory(at: old.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("bad".utf8).write(to: old)
+        let invalid = try await cache.reusable(release)
+        XCTAssertNil(invalid)
+        try Data("abc".utf8).write(to: old)
+        XCTAssertTrue(cache.contains(release))
+        let migrated = try await cache.reusable(release)
+        XCTAssertEqual(migrated, current)
+        XCTAssertEqual(try Data(contentsOf: current), Data("abc".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+    }
+
     func testOnlyMatchingFileCanBeExportedAndReused() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)

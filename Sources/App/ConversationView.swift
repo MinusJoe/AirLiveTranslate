@@ -2,6 +2,8 @@ import SwiftUI
 import Translation
 
 struct ConversationView: View {
+    @EnvironmentObject private var workspace: TranslationWorkspace
+    @AppStorage("conversation.suggestions") private var suggestionsEnabled = true
     @ObservedObject var listener: TranslationViewModel
     @ObservedObject var coordinator: DialogueCoordinator
     @ObservedObject private var reply: ConversationReplyModel
@@ -57,6 +59,16 @@ struct ConversationView: View {
                         Button { notes = coordinator.realtimeBusy ? listener.readableMinutes : coordinator.minutes } label: { Image(airLive: .minutes) }
                             .accessibilityLabel("对话记录与导出")
                     }
+                    ToolbarItem(placement: .topBarLeading) {
+                        Menu {
+                            Toggle("回复建议", isOn: $suggestionsEnabled)
+                            Picker("场景", selection: $workspace.preferences.scene) {
+                                ForEach(TranslationScene.allCases, id: \.self) { scene in
+                                    Label(scene.title, systemImage: scene.symbol).tag(scene)
+                                }
+                            }
+                        } label: { Label("对话场景", systemImage: workspace.preferences.scene.symbol) }
+                    }
                     ToolbarItem(placement: .topBarTrailing) {
                         Button { showingCounter = true } label: {
                             Label("柜台展示", systemImage: AirLiveSymbol.counter.rawValue)
@@ -79,7 +91,7 @@ struct ConversationView: View {
         } message: {
             Text("请先告知所有参与者。返回其他页面后仍会收音，直到点「结束对话」。新对话会替换上次对话记录。")
             if let remote = listener.modelPreferences.remote(for: .dialogue) {
-                Text("识别出的待译文字会发送到 \(remote.baseURL)，使用 \(remote.model)。录音与声纹留在本机。")
+                Text("待译文字、启用的最近两句上下文和匹配术语会发送到 \(remote.baseURL)，使用 \(remote.model)。录音与声纹留在本机。")
             }
         }
         .confirmationDialog("使用提供商翻译这句追问？", isPresented: $confirmQuestion, titleVisibility: .visible) {
@@ -166,7 +178,7 @@ struct ConversationView: View {
                     if typeSize.isAccessibilitySize { conversationOptions }
                     if coordinator.entries.isEmpty {
                         VStack(spacing: 12) {
-                            Image(airLive: .participants).font(.largeTitle).foregroundStyle(AudioTheme.accent)
+                            Image(airLive: .participants).font(.title2).foregroundStyle(AudioTheme.accent)
                             Text(coordinator.automaticLanguage ? "自动识别对方语言" : "中文 ⇄ \(coordinator.language.name)").font(AudioTheme.headline)
                             Text(coordinator.playbackDevice == .phone
                                  ? "把手机放在你们之间。双方译文显示在这里，点喇叭就能用手机播放。"
@@ -241,6 +253,15 @@ struct ConversationView: View {
                 Text(entry.original).captionLine().foregroundStyle(AudioTheme.secondary).textSelection(.enabled)
             }
             missingPackControl(entry)
+            DialogueReverseCheck(entry: entry).id(entry.translated)
+        }
+        .contextMenu {
+            if !entry.translated.isEmpty, !entry.isProvisional, entry.supersededBy == nil {
+                Button {
+                    workspace.record(entry.original, translated: entry.translated, kind: .conversation,
+                                     detected: entry.sourceLanguage, destination: entry.translatedLanguage, favorite: true)
+                } label: { Label("收藏这句话", systemImage: "star") }
+            }
         }
     }
 
@@ -336,12 +357,16 @@ struct ConversationView: View {
     }
 
     private var controls: some View {
-        Group {
+        VStack(spacing: 4) {
             if coordinator.realtimeBusy {
                 Button { listener.stop(reason: listener.interpretationMode.title + "已手动停止。") } label: {
                     AudioActionLabel(title: "停止" + listener.interpretationMode.title, symbol: .stop)
                 }.buttonStyle(.plain)
             } else {
+                if suggestionsEnabled, coordinator.phase == .capturing, let row = coordinator.replyCandidate {
+                    DialogueReplyStrip(coordinator: coordinator, workspace: workspace, row: row)
+                        .id(row.id)
+                }
                 DialogueActionBar(title: coordinator.phase == .idle ? "开始连续对话" :
                                     (coordinator.phase == .capturing ? "结束对话" : "取消"),
                                   symbol: coordinator.phase == .idle ? .microphone : .stop,

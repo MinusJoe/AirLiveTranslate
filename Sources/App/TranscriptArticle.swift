@@ -46,6 +46,8 @@ struct TranscriptToolsRow<Language: View, Tool: View>: View {
 struct TranscriptLayoutTags: View {
     @Binding var layout: TranscriptLayout
     @Environment(\.accessibilityDifferentiateWithoutColor) private var differentiateWithoutColor
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Namespace private var selectionFrame
 
     var body: some View {
         HStack(spacing: 0) {
@@ -64,9 +66,7 @@ struct TranscriptLayoutTags: View {
                     .foregroundStyle(selected ? Color.white : AudioTheme.secondary)
                     .padding(.horizontal, 5).padding(.vertical, 12)
                     .frame(minWidth: 36, minHeight: 44)
-                    .background {
-                        if selected { Capsule().fill(AudioTheme.button).padding(.vertical, 12) }
-                    }
+                    .matchedGeometryEffect(id: item, in: selectionFrame)
                     .padding(item == .article ? .leading : .trailing, 8)
                     .contentShape(Rectangle())
                 }
@@ -75,7 +75,18 @@ struct TranscriptLayoutTags: View {
                 .accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .background { Capsule().fill(AudioTheme.glassTrack).padding(.horizontal, 6).padding(.vertical, 10) }
+        .background {
+            ZStack {
+                GlassChoiceTrack().padding(.horizontal, 6).padding(.vertical, 10)
+                // Project one lens onto either label's measured frame. The
+                // padding keeps the compact visual size and full touch area.
+                Color.clear.glassSurface(in: Capsule(), role: .selection)
+                    .padding(.vertical, 12)
+                    .matchedGeometryEffect(id: layout, in: selectionFrame, isSource: false)
+            }
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0.025), value: layout)
         .fixedSize(horizontal: true, vertical: false).textCase(nil)
         .accessibilityElement(children: .contain).accessibilityLabel("阅读方式")
     }

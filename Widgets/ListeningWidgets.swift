@@ -7,6 +7,7 @@ import WidgetKit
 struct AirLiveWidgets: WidgetBundle {
     var body: some Widget {
         ListeningControl()
+        OpenAirLiveControl()
         ListeningActivityWidget()
     }
 }
@@ -14,12 +15,24 @@ struct AirLiveWidgets: WidgetBundle {
 private struct ListeningControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: ListeningControlIdentity.kind) {
-            ControlWidgetButton(action: ToggleListeningIntent()) {
+            ControlWidgetButton(action: ControlListeningIntent()) {
                 Label("实时听译", systemImage: ListeningControlIdentity.symbol)
             }
         }
         .displayName("实时听译")
         .description("点一下开始麦克风听译，再点一下暂停。")
+    }
+}
+
+private struct OpenAirLiveControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: ListeningControlIdentity.openKind) {
+            ControlWidgetButton(action: OpenAirLiveIntent()) {
+                Label("打开 DuoWave", systemImage: ListeningControlIdentity.openSymbol)
+            }
+        }
+        .displayName("打开 DuoWave")
+        .description("在前台打开 DuoWave，不开始听译。")
     }
 }
 

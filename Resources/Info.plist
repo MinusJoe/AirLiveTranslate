@@ -2,16 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
-  <key>CFBundleDisplayName</key><string>AirLive</string>
+  <key>CFBundleDisplayName</key><string>DuoWave</string>
   <key>AirLiveUpdateFeedURL</key><string>https://github.com/MinusJoe/AirLiveTranslate/releases/latest/download/AirLiveTranslate-unsigned.json</string>
   <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>AirLive</string>
+  <key>CFBundleName</key><string>DuoWave</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
   <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
   <key>LSRequiresIPhoneOS</key><true/>
+  <key>NSCameraUsageDescription</key><string>拍摄菜单、路牌或文件，在本机识别文字。使用自定义翻译服务前会确认待发送的文字。</string>
   <key>NSSupportsLiveActivities</key><true/>
   <key>NSMicrophoneUsageDescription</key><string>开始听译或登记声纹时，在本机处理麦克风音频。选择自定义翻译服务后只发送待译文字。</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>在设备上把讲话转成字幕，再按你选择的模型翻译文字。</string>

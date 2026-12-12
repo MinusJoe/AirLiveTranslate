@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
-<title>AirLive · 控件扩展检查</title>
+<title>DuoWave · 控件扩展检查</title>
 <style>
 * { box-sizing: border-box }
 body { margin: 0; background: #f1f5fb; color: #162b45; font: 16px/1.65 -apple-system, "Segoe UI", sans-serif }
@@ -26,16 +26,16 @@ small { display: block; color: #536680; line-height: 1.6; margin-top: 15px }
 </head>
 <body>
 <main>
-<h1>AirLive 控件扩展检查</h1>
-<p>选择签名工具导出的 IPA，核对控制中心控件是否还在、能否读取执行位。文件只在当前浏览器中处理。</p>
+<h1>DuoWave 控件扩展检查</h1>
+<p>选择签名工具导出的 IPA，核对控件扩展、应用声明和听译指令。文件只在当前浏览器中处理。</p>
 <section>
-<input type="file" id="file" accept=".ipa" aria-label="选择重签后的 AirLive IPA">
+<input type="file" id="file" accept=".ipa" aria-label="选择重签后的 DuoWave IPA">
 <p role="status" id="status"></p>
 <dl id="rows"></dl>
 <p id="advice"></p>
 <a id="save" hidden>另存权限修正版 IPA</a>
 </section>
-<small>检查范围为 ZIP 目录中的文件权限及扩展文件。签名是否受 iOS 信任、描述文件是否匹配及控件实际运行情况，仍需在设备上验证。</small>
+<small>只读取 ZIP 目录、应用声明和指令元数据，不读取证书和描述文件内容。执行位和签名资源不能证明签名有效，控件运行情况仍需真机验证。</small>
 </main>
 <script>
 'use strict';
@@ -61,7 +61,7 @@ function row(label, value, issue = false) {
     rows.append(line);
 }
 
-// Only read the central directory. Never unpack, execute, or display package contents.
+// Index the ZIP directory without extracting the bundle.
 async function directory(file) {
     const tail = new DataView(await file.slice(-65557).arrayBuffer());
     let end = tail.byteLength - 22;
@@ -94,17 +94,161 @@ async function directory(file) {
     return { records, offset, length, buffer, view };
 }
 
-function inspect(file, zip) {
+// Only inflate the two declarations and two action catalogs. Bound the output
+// while streaming and verify CRC before trusting any fields. Never run code.
+async function metadata(file, zip, path, parse) {
+    const entry = zip.records.get(path);
+    if (!entry?.size) return null;
+    try {
+        const { cursor, size } = entry, view = zip.view;
+        const method = view.getUint16(cursor + 10, true);
+        const packed = view.getUint32(cursor + 20, true);
+        const start = view.getUint32(cursor + 42, true);
+        if (Math.max(size, packed) > 256 * 1024 || ![0, 8].includes(method) || start + 30 > zip.offset) return undefined;
+        const header = new DataView(await file.slice(start, start + 30).arrayBuffer());
+        const nameEnd = start + 30 + header.getUint16(26, true);
+        const data = nameEnd + header.getUint16(28, true);
+        if (header.getUint32(0, true) !== 0x04034b50 || header.getUint16(8, true) !== method ||
+            (header.getUint16(6, true) & 1) || data + packed > zip.offset ||
+            decoder.decode(await file.slice(start + 30, nameEnd).arrayBuffer()) !== path) return undefined;
+        let stream = file.slice(data, data + packed).stream();
+        if (method === 8) stream = stream.pipeThrough(new DecompressionStream('deflate-raw'));
+        const reader = stream.getReader(), bytes = new Uint8Array(size);
+        let offset = 0, crc = -1;
+        while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (offset + value.length > size) { await reader.cancel(); return undefined; }
+            bytes.set(value, offset);
+            offset += value.length;
+        }
+        for (const byte of bytes) {
+            crc ^= byte;
+            for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
+        }
+        if (offset !== size || (~crc >>> 0) !== view.getUint32(cursor + 16, true)) return undefined;
+        return parse(bytes);
+    } catch { return undefined; } // Unsupported compression or format is inconclusive.
+}
+
+// Read just the selected dictionary keys in a bplist00. Ignore unrelated
+// objects and never follow arbitrary nesting, offsets or allocation sizes.
+function binaryLookup(bytes) {
+    const end = bytes.length - 32;
+    const check = ok => { if (!ok) throw new Error(); };
+    function uint(at, width) {
+        check(width >= 1 && width <= 8 && at >= 0 && at + width <= bytes.length);
+        let n = 0;
+        for (let i = 0; i < width; i++) n = n * 256 + bytes[at + i];
+        check(Number.isSafeInteger(n));
+        return n;
+    }
+    const width = bytes[end + 6], ref = bytes[end + 7];
+    const count = uint(end + 8, 8), root = uint(end + 16, 8), table = uint(end + 24, 8);
+    check(table >= 8 && count <= 8192 && ref >= 1 && ref <= 8 && table + count * width === end);
+    function read(id, dict) {
+        check(id < count);
+        let p = uint(table + id * width, width);
+        check(p >= 8 && p < table);
+        const tag = bytes[p++], type = tag >> 4;
+        let length = tag & 15;
+        if (length === 15) {
+            const marker = bytes[p++];
+            check(marker >= 0x10 && marker <= 0x13);
+            const span = 2 ** (marker & 15);
+            length = uint(p, span);
+            p += span;
+        }
+        if (!dict) {
+            check((type === 5 || type === 6) && length <= 1024);
+            const stop = p + length * (type === 6 ? 2 : 1);
+            check(stop <= table);
+            return new TextDecoder(type === 6 ? 'utf-16be' : 'utf-8', { fatal: true }).decode(bytes.subarray(p, stop));
+        }
+        check(type === 13 && length <= 512 && p + length * ref * 2 <= table);
+        const keys = new Map();
+        for (let i = 0; i < length; i++) {
+            const key = read(uint(p + i * ref, ref), false);
+            check(!keys.has(key));
+            keys.set(key, uint(p + (length + i) * ref, ref));
+        }
+        return keys;
+    }
+    const top = read(root, true);
+    return (key, nested) => {
+        let id = top.get(key);
+        if (nested && id !== undefined) id = read(id, true).get(nested);
+        return id === undefined ? '' : read(id, false);
+    };
+}
+
+function xmlLookup(bytes) {
+    const text = decoder.decode(bytes).replace(/<!DOCTYPE\s+plist\s+[^<>\[]*>/i, '');
+    if (/<!ENTITY|<!DOCTYPE/i.test(text)) throw new Error();
+    const top = new DOMParser().parseFromString(text, 'application/xml').documentElement;
+    if (top.tagName !== 'plist' || top.firstElementChild?.tagName !== 'dict') throw new Error();
+    function field(dict, key) {
+        if (dict?.tagName !== 'dict') return null;
+        return [...dict.children].find(n => n.tagName === 'key' && n.textContent === key)?.nextElementSibling;
+    }
+    return (key, nested) => {
+        let node = field(top.firstElementChild, key);
+        if (nested) node = field(node, nested);
+        return node?.tagName === 'string' ? node.textContent : '';
+    };
+}
+
+function declaration(bytes) {
+    const get = decoder.decode(bytes.subarray(0, 8)) === 'bplist00' ? binaryLookup(bytes) : xmlLookup(bytes);
+    return { id: get('CFBundleIdentifier'), version: get('CFBundleShortVersionString'), build: get('CFBundleVersion'),
+        point: get('NSExtension', 'NSExtensionPointIdentifier') };
+}
+
+function catalog(bytes) {
+    const actions = JSON.parse(decoder.decode(bytes)).actions;
+    if (!actions || Array.isArray(actions) || typeof actions !== 'object') return undefined;
+    const ids = Object.values(actions).map(action => action?.identifier);
+    if (ids.some(id => typeof id !== 'string')) return undefined;
+    return new Set(ids);
+}
+
+async function inspect(file, zip, current = () => true) {
     const paths = [...zip.records.keys()];
     const hosts = paths.filter(p => /^Payload\/[^/]+\.app\/AirPodsTranslator$/.test(p));
-    requireFormat(hosts.length === 1, '未识别到 AirLive 主程序。请选用 AirLive 的 IPA。');
+    requireFormat(hosts.length === 1, '未识别到 DuoWave 主程序。请选用 DuoWave 的 IPA。');
     const host = hosts[0];
     const root = host.slice(0, host.lastIndexOf('/') + 1);
     const plugin = root + 'PlugIns/AirLiveControls.appex/';
     const widget = plugin + 'AirLiveControls';
     const present = name => zip.records.get(name)?.size > 0;
-    requireFormat(present(host) && present(root + 'Info.plist'), 'AirLive 主程序或应用声明缺失。');
+    requireFormat(present(host) && present(root + 'Info.plist'), 'DuoWave 主程序或应用声明缺失。');
     requireFormat(present(widget) && present(plugin + 'Info.plist'), '缺少 AirLiveControls.appex 或其主程序。请从原始 IPA 重新签名，并保留应用扩展。');
+    const actionFile = 'Metadata.appintents/extract.actionsdata';
+    const [app, ext, mainActions, widgetActions] = await Promise.all([
+        metadata(file, zip, root + 'Info.plist', declaration),
+        metadata(file, zip, plugin + 'Info.plist', declaration),
+        metadata(file, zip, root + actionFile, catalog),
+        metadata(file, zip, plugin + actionFile, catalog)
+    ]);
+    if (!current()) return;
+    let mismatch = false, unknown = false;
+    function report(label, ok, yes, no) {
+        if (ok === undefined) unknown = true;
+        else if (!ok) mismatch = true;
+        row(label, ok === undefined ? '未能核对' : ok ? yes : no, !ok);
+    }
+    report('扩展标识前缀', app && ext && app.id && ext.id.startsWith(app.id + '.') && ext.id.length > app.id.length + 1,
+        '与主 App 匹配', '不匹配或缺失');
+    report('扩展类型', ext && ext.point === 'com.apple.widgetkit-extension', 'WidgetKit', '类型不符或缺失');
+    report('版本及构建号', app && ext && app.version && app.build && app.version === ext.version && app.build === ext.build,
+        '两处一致', '不一致或缺失');
+    const controls = ['ControlListeningIntent', 'OpenAirLiveIntent'];
+    const split = controls.some(id => mainActions?.has(id) || widgetActions?.has(id));
+    const required = split ? controls : ['ToggleListeningIntent'];
+    report('主 App 指令', mainActions && mainActions.has('ToggleListeningIntent') && required.every(id => mainActions.has(id)),
+        '包含听译操作', '听译或打开操作缺失');
+    report('控件扩展指令', widgetActions && widgetActions.has('PauseListeningIntent') && required.every(id => widgetActions.has(id)),
+        '包含控件操作', '控件操作缺失');
     const changes = [];
     const check = (name, label) => {
         const record = zip.records.get(name);
@@ -124,15 +268,19 @@ function inspect(file, zip) {
     check(host, '主程序');
     check(widget, '控件扩展');
     for (const folder of ['Payload/', root, root + 'PlugIns/', plugin]) check(folder, folder.split('/').at(-2) + ' 目录');
-    const actions = [root, plugin].every(prefix => present(prefix + 'Metadata.appintents/extract.actionsdata'));
+    const actions = [root, plugin].every(prefix => present(prefix + actionFile));
     const signatures = [root, plugin].every(prefix => present(prefix + '_CodeSignature/CodeResources'));
-    row('听译指令元数据', actions ? '两处均存在' : '有缺失', !actions);
     row('签名资源目录', signatures ? '两处均存在' : '未签名或有缺失', !signatures);
-    summary.textContent = changes.length ? '有文件未声明完整执行位' : '主程序和控件的执行位齐全';
-    if (!actions || !signatures) {
+    summary.textContent = mismatch ? '应用声明或指令需要检查' : unknown ? '部分项目未能核对' :
+        changes.length ? '有文件未声明完整执行位' : '主程序和控件的执行位齐全';
+    if (mismatch) {
+        advice.textContent = '请从原始 IPA 重新签名，保留扩展和指令文件，并核对主 App 与扩展的标识和版本。另存权限副本无法修复声明或指令。';
+    } else if (unknown) {
+        advice.textContent = '请试用新版浏览器，或重新导出完整 IPA。未能核对的项目不代表签名或执行权限异常。';
+    } else if (!actions || !signatures) {
         advice.textContent = '如果选的是重签成品，请核对主 App 和扩展是否都已签名，并保留指令文件。原始未签名包没有签名资源。';
     } else if (!changes.length) {
-        advice.textContent = '请在 AirLive 的「控制中心听译」页核对系统配置和点按时间，并检查扩展的描述文件与签名。';
+        advice.textContent = '请在 DuoWave 的「控制中心听译」页核对系统配置和点按时间，并检查扩展的描述文件与签名。';
     } else {
         advice.textContent = '可另存副本，将以上异常项的 ZIP 权限标记设为 0755。副本保留原文件内容和签名数据，安装时仍需通过 iOS 校验。';
     }
@@ -160,7 +308,7 @@ input.onchange = async () => {
     if (!file) return;
     try {
         const zip = await directory(file);
-        if (input.files[0] === file) inspect(file, zip);
+        if (input.files[0] === file) await inspect(file, zip, () => input.files[0] === file);
     } catch (error) {
         if (input.files[0] === file) summary.textContent = error.message;
     }

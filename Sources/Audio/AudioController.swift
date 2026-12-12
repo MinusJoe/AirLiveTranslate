@@ -248,7 +248,7 @@ final class AudioController {
     }
 
     /// Output-only routing for replay or for translation over another app's audio.
-    func configurePlayback(side: OutputSide, mixWithSource: Bool = false,
+    func configurePlayback(side: OutputSide, mixWithSource: Bool = false, replaySpeed: ReplaySpeed = .normal,
                            onRouteFailure: @escaping @MainActor (String) -> Void) async throws -> AudioSnapshot {
         try Task.checkCancellation()
         stop()
@@ -281,19 +281,19 @@ final class AudioController {
         }
         try Task.checkCancellation()
         snapshot = inspectRoute()
-        snapshot.inputName = mixWithSource ? "其他 App 播放声音" : "未启用（仅播放译文）"
+        snapshot.inputName = mixWithSource ? "其他 App 播放声音" : "未启用（仅回听）"
         guard snapshot.output.permits(side) else {
             throw PipelineError.message("当前输出无法向所选耳机或耳侧播放，请检查耳机设置。")
         }
         expectedOutputUID = session.currentRoute.outputs.first?.uid
         expectedInputUID = nil
-        try configureOutputGraph()
+        try configureOutputGraph(replaySpeed: mixWithSource ? .normal : replaySpeed)
         try validateRoute()
         engine.prepare()
         try engine.start()
         try validateRoute()
         observeRoute(onFailure: onRouteFailure)
-        snapshot.detail = mixWithSource ? "系统播放音频输入，译音与原声混合播放" : "仅播放已生成译文，麦克风未启用"
+        snapshot.detail = mixWithSource ? "系统播放音频输入，译音与原声混合播放" : "回听中，麦克风未启用"
         return snapshot
     }
 
@@ -442,6 +442,77 @@ final class AudioController {
         }
     }
 
+    /// Only after private output routing is confirmed and capture has stopped.
+    /// Stream the original into the very same side-isolated playback graph as TTS.
+    func playOriginal(_ samples: [Int16]) async throws {
+        try Task.checkCancellation()
+        guard !samples.isEmpty, !captureRequired, !mixingSourcePlayback, !partnerSpeaker,
+              let playbackFormat, engine.isRunning, let inputFormat = AVAudioFormat(
+                standardFormatWithSampleRate: Double(OriginalSpeechArchive.sampleRate), channels: 1) else {
+            throw PipelineError.message("请先暂停听译并连接耳机，再回听原声。")
+        }
+        try validateRoute()
+        let token = UUID()
+        playbackGeneration = token
+        let converter = PCMConverter(to: playbackFormat)
+        let completions = AsyncThrowingStream<Void, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
+        playbackCompletionContinuation = completions.continuation
+        var iterator = completions.stream.makeAsyncIterator()
+        var scheduled = 0
+        func schedule(_ buffer: AVAudioPCMBuffer, final: Bool) async throws {
+            try Task.checkCancellation()
+            guard playbackGeneration == token, engine.isRunning else { throw CancellationError() }
+            try validateRoute()
+            try PCMUtilities.isolate(buffer, side: selectedSide)
+            player.scheduleBuffer(buffer, completionCallbackType: final ? .dataPlayedBack : .dataConsumed) { _ in
+                completions.continuation.yield(())
+            }
+            hasScheduledSpeech = true
+            if !player.isPlaying { player.play() }
+            scheduled += 1
+            if scheduled >= 4 {
+                guard try await iterator.next() != nil else { throw CancellationError() }
+                scheduled -= 1
+            }
+        }
+        do {
+            var last: AVAudioPCMBuffer?
+            let blockSize = OriginalSpeechArchive.sampleRate / 5
+            for offset in stride(from: 0, to: samples.count, by: blockSize) {
+                try Task.checkCancellation()
+                let count = min(blockSize, samples.count - offset)
+                guard let input = AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: AVAudioFrameCount(count)),
+                      let channel = input.floatChannelData?[0] else { throw PipelineError.message("无法读取这段原声。") }
+                input.frameLength = AVAudioFrameCount(count)
+                for i in 0..<count { channel[i] = Float(samples[offset + i]) / 32_768 }
+                if let converted = try converter.convert(input) {
+                    if let last { try await schedule(last, final: false) }
+                    last = converted
+                }
+            }
+            for tail in try converter.finish() {
+                if let last { try await schedule(last, final: false) }
+                last = tail
+            }
+            guard let last else { throw PipelineError.message("此片段没有可回听的原声。") }
+            try await schedule(last, final: true)
+            while scheduled > 0 {
+                try Task.checkCancellation()
+                guard playbackGeneration == token, try await iterator.next() != nil else { throw CancellationError() }
+                scheduled -= 1
+            }
+            try Task.checkCancellation()
+            guard playbackGeneration == token else { throw CancellationError() }
+            try validateRoute()
+            hasScheduledSpeech = false
+            playbackCompletionContinuation?.finish()
+            playbackCompletionContinuation = nil
+        } catch {
+            if playbackGeneration == token { stopSpeech() }
+            throw error
+        }
+    }
+
     func stopSpeech() {
         hasScheduledSpeech = false
         playbackGeneration = UUID()
@@ -545,7 +616,7 @@ final class AudioController {
         }
     }
 
-    private func configureOutputGraph() throws {
+    private func configureOutputGraph(replaySpeed: ReplaySpeed = .normal) throws {
         let hardware = engine.outputNode.outputFormat(forBus: 0)
         guard hardware.sampleRate > 0, hardware.channelCount > 0,
               let format = AVAudioFormat(standardFormatWithSampleRate: hardware.sampleRate,
@@ -555,7 +626,17 @@ final class AudioController {
         expectedHardwareOutput = hardware
         playbackFormat = format
         engine.attach(player)
-        engine.connect(player, to: engine.mainMixerNode, format: format)
+        if replaySpeed == .normal {
+            engine.connect(player, to: engine.mainMixerNode, format: format)
+        } else {
+            // Use time stretching rather than changing PCM sample-rate metadata or
+            // multiplying the nonlinear AVSpeechUtterance.rate control.
+            let stretch = AVAudioUnitTimePitch()
+            stretch.rate = replaySpeed.multiplier
+            engine.attach(stretch)
+            engine.connect(player, to: stretch, format: format)
+            engine.connect(stretch, to: engine.mainMixerNode, format: format)
+        }
     }
 
     private func inspectRoute() -> AudioSnapshot {

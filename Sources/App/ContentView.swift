@@ -5,13 +5,18 @@ private enum ListeningPage: Hashable {
     case live, simultaneous, conversation
 }
 
+private enum AirLiveSection: Hashable {
+    case listen, translate, records, models
+}
+
 struct ContentView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var model = TranslationViewModel.shared
     @StateObject private var updates = AppUpdates()
     @Environment(\.scenePhase) private var scenePhase
     @State private var showUpdate = false
-    @State private var showModels = false
+    @StateObject private var workspace = TranslationWorkspace(listener: .shared)
+    @State private var section = AirLiveSection.listen
     @State private var showSettings = false
     @AppStorage("captions.showOriginal") private var showOriginal = true
     @AppStorage("captions.highlightInformation") private var highlightInformation = true
@@ -29,10 +34,10 @@ struct ContentView: View {
     @State private var followsTranscript = true
     @AppStorage(TranscriptLayout.preferenceKey) private var readingLayout: TranscriptLayout = .article
 
-    var body: some View {
+    private var listeningRoot: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                brandBar.padding(.horizontal, 20).padding(.top, 6)
+                brandBar.padding(.horizontal, 18).padding(.top, 2)
                 if !typeSize.isAccessibilitySize {
                     modeAndRoute.padding(.horizontal, 20)
                     if model.isBusy || model.state == .failed { statusNotice }
@@ -49,7 +54,6 @@ struct ContentView: View {
             .navigationDestination(isPresented: $showSettings) {
                 SettingsView(model: model, showOriginal: $showOriginal, highlightInformation: $highlightInformation)
             }
-            .navigationDestination(isPresented: $showModels) { ModelCenterDestination() }
             .sheet(isPresented: $showCatchUp, onDismiss: { model.stopReplay() }) {
                 CatchUpView(model: model, highlightInformation: highlightInformation,
                             requestReplay: { performReplay($0) })
@@ -101,7 +105,7 @@ struct ContentView: View {
                 Button("取消", role: .cancel) {}
             } message: {
                 if let remote = model.modelPreferences.remote(for: .live) {
-                    Text("语音与声纹留在本机。用于翻译的识别文字（包括提前提交的分句）会发到 \(remote.baseURL)，使用 \(remote.model)。")
+                    Text("录音与声纹留在本机。识别出的待译文字、启用的最近两句上下文和匹配术语会发到 \(remote.baseURL)，使用 \(remote.model)。")
                 } else {
                     Text("语音识别和翻译在本机进行。已定稿的文字可以导出为会议纪要。")
                 }
@@ -113,7 +117,37 @@ struct ContentView: View {
                 Text("停止当前及等待中的旧译音，相关字幕会标记未播完。")
             }
         }
+    }
+
+    var body: some View {
+        TabView(selection: $section) {
+            Tab("听译", systemImage: "waveform", value: AirLiveSection.listen) { listeningRoot }
+            Tab("翻译", systemImage: "character.bubble", value: AirLiveSection.translate) {
+                NavigationStack { TranslationDeskView(workspace: workspace) }
+            }
+            Tab("记录", systemImage: "clock", value: AirLiveSection.records) {
+                NavigationStack { TranslationHistoryView(workspace: workspace) }
+            }
+            Tab("模型", systemImage: AirLiveSymbol.models.rawValue, value: AirLiveSection.models) {
+                NavigationStack { ModelCenterDestination() }
+            }
+        }
         .tint(AudioTheme.accent)
+        .environmentObject(workspace)
+        .livePlaybackConfirmation(model)
+        .onChange(of: section) { _, _ in
+            workspace.stopVoice()
+            workspace.cancelText()
+        }
+        .onChange(of: model.isBusy || model.isRunning || model.dialogueOwnsAudio || model.isReplaying) { _, occupied in
+            if occupied { workspace.stopVoice() }
+        }
+        .alert(item: $workspace.disclosure) { prompt in
+            Alert(title: Text("使用自定义服务翻译？"),
+                  message: Text("本次任务的文字、匹配的术语和已开启的上下文将发送到 \(prompt.connection.baseURL)，使用 \(prompt.connection.model)。图片、文件和录音留在本机。"),
+                  primaryButton: .default(Text("允许本次")) { workspace.resolve(true, id: prompt.id) },
+                  secondaryButton: .cancel { workspace.resolve(false, id: prompt.id) })
+        }
         .environmentObject(model.modelPreferences)
         .environmentObject(model)
         .environmentObject(updates)
@@ -142,32 +176,23 @@ struct ContentView: View {
 
     private var canOfferUpdate: Bool {
         scenePhase == .active && model.canConfigure && (model.state == .idle || model.state == .paused)
-            && !showSettings && !showModels && !showCatchUp && !showConversation && !showUpdate
+            && section == .listen && !showSettings && !showCatchUp && !showConversation && !showUpdate
             && meetingSheet == nil && pendingMode == nil && !askEnd && !askReplay && !askAwareness && !askSkip && !startAfterPreparation
     }
 
     private var brandBar: some View {
         HStack(spacing: 8) {
-            DialogueMark().frame(width: 34, height: 34)
-            Text(verbatim: "AirLive").font(.title2.weight(.bold)).fixedSize(horizontal: true, vertical: false)
+            DialogueMark().frame(width: 28, height: 28)
+            Text(verbatim: "DuoWave").font(.title3.weight(.semibold)).fixedSize(horizontal: true, vertical: false)
             Spacer(minLength: 4)
             if typeSize >= .xxLarge {
                 Menu {
-                    Button { showModels = true } label: { Label("模型中心", systemImage: AirLiveSymbol.models.rawValue) }
                     Button { meetingSheet = model.readableMinutes } label: { Label("会议纪要", systemImage: AirLiveSymbol.minutes.rawValue) }
                     Button { showSettings = true } label: { Label("设置", systemImage: AirLiveSymbol.settings.rawValue) }
                 } label: { headerIcon(.more) }.accessibilityLabel("更多工具")
             } else {
                 GlassEffectContainer(spacing: 4) {
                     HStack(spacing: 7) {
-                        Button { showModels = true } label: {
-                            ViewThatFits(in: .horizontal) {
-                                Label("模型", systemImage: AirLiveSymbol.models.rawValue)
-                                    .font(.subheadline.weight(.medium)).padding(.horizontal, 10).frame(minHeight: 44)
-                                    .fixedSize().glassSurface(in: Capsule(), role: .tool)
-                                headerIcon(.models)
-                            }
-                        }.accessibilityLabel("模型中心")
                         Button { meetingSheet = model.readableMinutes } label: { headerIcon(.minutes) }
                             .accessibilityLabel("会议纪要")
                         Button { showSettings = true } label: { headerIcon(.settings) }.accessibilityLabel("打开设置")
@@ -178,12 +203,13 @@ struct ContentView: View {
     }
 
     private func headerIcon(_ symbol: AirLiveSymbol) -> some View {
-        Image(airLive: symbol).font(.body.weight(.medium)).frame(width: 44, height: 44)
+        Image(airLive: symbol).font(.subheadline.weight(.medium)).frame(width: 36, height: 36)
             .glassSurface(in: Circle(), role: .tool)
+            .frame(width: 44, height: 44).contentShape(Rectangle())
     }
 
     private var modeAndRoute: some View {
-        VStack(spacing: 3) {
+        VStack(spacing: 0) {
             GlassChoiceBar("听译页面", selection: listeningPage, labelStyle: .subheadline, choices: [
                 GlassChoice(id: .live, title: "实时听译"),
                 GlassChoice(id: .simultaneous, title: "同声传译"),
@@ -215,7 +241,7 @@ struct ContentView: View {
                 }
             }.padding(.horizontal, 2)
         }
-        .padding(.vertical, 5)
+        .padding(.vertical, 2)
     }
 
     private var listeningPage: Binding<ListeningPage> {
@@ -286,7 +312,7 @@ struct ContentView: View {
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: 9) {
                     if typeSize.isAccessibilitySize {
                         modeAndRoute
                         if model.isBusy || model.state == .failed { statusNotice }
@@ -296,8 +322,8 @@ struct ContentView: View {
                     else { captionEntries }
                     Color.clear.frame(height: 1).id("transcript-bottom")
                 }
-                .padding(.horizontal, 22)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 8)
             }
             .trackTranscriptScroll(following: $followsTranscript, hasContent: !model.captions.isEmpty, proxy: proxy, bottom: "transcript-bottom")
             .onChange(of: model.captions.last?.id) { _, id in
@@ -315,7 +341,7 @@ struct ContentView: View {
 
     @ViewBuilder private var captionEntries: some View {
         AdaptiveRow {
-            Text(readingLayout == .article ? "听译正文" : "实时字幕").font(.title2.weight(.bold)).foregroundStyle(AudioTheme.text)
+            Text(readingLayout == .article ? "听译正文" : "实时字幕").font(.headline).foregroundStyle(AudioTheme.text)
             if readingLayout == .cards {
                 Text(model.listeningWithoutHeadphones ? "连接耳机可补听" : "轻点译文重播")
             } else if model.hasEarlierReading {
@@ -326,6 +352,14 @@ struct ContentView: View {
             ForEach(model.readingParagraphs) { paragraph in
                 TranscriptParagraphView(paragraph: paragraph, onInspect: { followsTranscript = false }, accessory: missingPackControl) { caption in
                     captionView(caption, latest: caption.id == model.captions.last?.id, discloseOriginal: true)
+                }
+                .contextMenu {
+                    if let caption = paragraph.rows.first(where: { model.hasOriginal($0) }) ?? paragraph.rows.first(where: { model.canReplay($0) }) {
+                        LivePlaybackMenu(model: model, caption: caption)
+                    }
+                    ForEach(paragraph.rows.filter { !$0.translated.isEmpty && !$0.isProvisional }) { row in
+                        favoriteButton(row)
+                    }
                 }
             }
         } else {
@@ -353,10 +387,10 @@ struct ContentView: View {
     private var emptyState: some View {
         VStack(spacing: 10) {
             Image(airLive: model.liveInput == .appPlayback ? .appAudio : .captions)
-                .font(.system(size: 42, weight: .medium)).foregroundStyle(AudioTheme.accent)
-                .frame(width: 88, height: 76).accessibilityHidden(true)
+                .font(.system(size: 32, weight: .medium)).foregroundStyle(AudioTheme.accent)
+                .frame(width: 68, height: 56).accessibilityHidden(true)
             Text(model.inputActive ? "正在听" : (model.interpretationMode == .simultaneous ? "准备同传" : "准备听译"))
-                .font(.title.weight(.bold)).foregroundStyle(AudioTheme.text)
+                .font(AudioTheme.headline).foregroundStyle(AudioTheme.text)
             Text(emptyStateHint)
                 .font(.subheadline).foregroundStyle(AudioTheme.secondary)
         }
@@ -375,15 +409,23 @@ struct ContentView: View {
     }
 
     private func captionView(_ caption: Caption, latest: Bool, discloseOriginal: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if let detected = caption.detectedLanguage {
-                Text(detected.name).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-            }
-            if latest || caption.status != .complete {
-                HStack(spacing: 7) {
-                    if latest { Image(airLive: .speaking).foregroundStyle(AudioTheme.accent) }
-                    Text(caption.status.rawValue).font(AudioTheme.meta).foregroundStyle(latest ? AudioTheme.accent : AudioTheme.secondary)
+        VStack(alignment: .leading, spacing: 6) {
+            if latest || caption.status != .complete || model.hasOriginal(caption) {
+                HStack(spacing: 6) {
+                    AdaptiveRow {
+                        if let detected = caption.detectedLanguage {
+                            Text(detected.name).foregroundStyle(AudioTheme.secondary)
+                        }
+                        HStack(spacing: 4) {
+                            if latest { Image(airLive: .speaking).foregroundStyle(AudioTheme.accent) }
+                            Text(caption.status.rawValue).foregroundStyle(latest ? AudioTheme.accent : AudioTheme.secondary)
+                        }
+                    }.font(AudioTheme.meta)
+                    Spacer(minLength: 0)
+                    LiveReplayButton(model: model, caption: caption)
                 }
+            } else if let detected = caption.detectedLanguage {
+                Text(detected.name).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
             }
             if model.canReplay(caption) && !model.listeningWithoutHeadphones {
                 Button { requestReplay(caption.id) } label: {
@@ -418,6 +460,18 @@ struct ContentView: View {
                 Text(note).font(.caption).foregroundStyle(AudioTheme.accent)
             }
         }
+        .contextMenu {
+            LivePlaybackMenu(model: model, caption: caption)
+            if !caption.translated.isEmpty && !caption.isProvisional && caption.status != .superseded { favoriteButton(caption) }
+        }
+    }
+
+    private func favoriteButton(_ caption: Caption) -> some View {
+        Button {
+            workspace.record(caption.original, translated: caption.translated, kind: .caption,
+                             detected: caption.detectedLanguage ?? caption.sourceLanguage,
+                             destination: caption.targetLanguage, favorite: true)
+        } label: { Label("收藏 " + String(caption.translated.prefix(14)), systemImage: "star") }
     }
 
     @ViewBuilder private func missingPackControl(_ caption: Caption) -> some View {
@@ -497,7 +551,7 @@ struct ContentView: View {
                         else { askEnd = true }
                     } label: {
                         Text("结束").font(.subheadline)
-                            .frame(minWidth: 54, minHeight: 56)
+                            .frame(minWidth: 48, minHeight: AudioTheme.actionHeight)
                             .padding(.horizontal, 3)
                             .glassSurface(in: Capsule(), role: .tool)
                             .foregroundStyle(AudioTheme.text)
@@ -506,8 +560,8 @@ struct ContentView: View {
                 }
             }
         }
-        .padding(.horizontal, 22).padding(.bottom, 8)
-        .padding(.top, 6)
+        .padding(.horizontal, 18).padding(.bottom, 6)
+        .padding(.top, 4)
     }
 
     private var primaryTitle: String {

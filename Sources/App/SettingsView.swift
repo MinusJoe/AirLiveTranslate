@@ -33,6 +33,7 @@ struct SettingsView: View {
             } header: { AudioSectionTitle("字幕") }
             .surfaceRow()
             Section {
+                NavigationLink("同传与回听") { ListeningReplaySettings(model: model) }
                 NavigationLink("更多设置") {
                     AdvancedListeningSettings(model: model, highlightInformation: $highlightInformation)
                 }
@@ -43,6 +44,78 @@ struct SettingsView: View {
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+    }
+}
+
+private struct ListeningReplaySettings: View {
+    @ObservedObject var model: TranslationViewModel
+    @State private var askCapture = false
+    @State private var askClear = false
+
+    private var explanation: String {
+        switch model.playbackStrategy {
+        case .complete: return "按设定语速尽量逐句播完。最多积压约 90 秒，超出时保留字幕供补听。"
+        case .catchUp: return "积压时略过部分停顿词和完全重复的陈述。开启「播报跟随语速」后可适度加速。"
+        case .concise:
+            if !LivePlaybackBriefing.supports(model.target) {
+                return "当前本机 AI 或目标语言不可用，将播放完整译文。"
+            }
+            return "本机 AI 从多句译文中选取重点句。涉及金额、时间或否定时优先保留全文。短句、超时或识别不稳时播完整译文。字幕和回听始终保留全文。"
+        }
+    }
+
+    private var originalHint: String {
+        if model.liveInput != .microphone { return "切换到「周围讲话」后可启用原声缓存。" }
+        if model.originalReplayEnabled { return "暂停后仍可回听。结束会话、清空字幕或关闭缓存会清除原声。" }
+        if !model.canConfigure { return "暂停听译后可以开启本次会话的原声缓存。" }
+        return "开启后，从 App 手动开始的麦克风听译可回听最近 3 分钟原声。"
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Picker("播报策略", selection: $model.playbackStrategy) {
+                    ForEach(SimultaneousPlayback.allCases) { strategy in
+                        Text(strategy.rawValue).tag(strategy)
+                    }
+                }.disabled(!model.canConfigure)
+                if model.playbackStrategy != .complete {
+                    Toggle("播报跟随语速", isOn: $model.adaptiveRateEnabled).disabled(!model.canConfigure)
+                }
+            } header: { AudioSectionTitle("同声传译") } footer: { Text(explanation) }
+            .surfaceRow()
+            Section {
+                Toggle("本次会话缓存原声", isOn: Binding(
+                    get: { model.originalReplayEnabled },
+                    set: { if $0 { askCapture = true } else { askClear = true } }
+                ))
+                .disabled(!model.originalReplayEnabled && (!model.canConfigure || model.liveInput != .microphone))
+                if model.originalReplayEnabled {
+                    Button("关闭并清空原声", role: .destructive) { askClear = true }
+                }
+            } header: { AudioSectionTitle("原声回听") } footer: { Text(originalHint) }
+            .surfaceRow()
+            Section {
+                Picker("回听倍速", selection: $model.replaySpeed) {
+                    ForEach(ReplaySpeed.allCases) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).disabled(model.isReplaying)
+            } header: { AudioSectionTitle("回听倍速") } footer: {
+                Text("仅影响耳机回听和补听。字幕的回听菜单可选择原声、译音或两者交替。")
+            }.surfaceRow()
+        }
+        .settingsList()
+        .navigationTitle("同传与回听").navigationBarTitleDisplayMode(.inline)
+        .toolbar(.visible, for: .navigationBar)
+        .confirmationDialog("启用本次会话原声缓存？", isPresented: $askCapture, titleVisibility: .visible) {
+            Button("已获得同意，启用缓存") { model.setOriginalReplayEnabled(true) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("请先获得在场参与者同意。从 App 手动启动的麦克风听译会在内存中循环保留最近 3 分钟的声音，锁屏后继续。原声不写入文件、不上传。控制中心和快捷指令启动时不缓存。")
+        }
+        .confirmationDialog("关闭并清空原声？", isPresented: $askClear, titleVisibility: .visible) {
+            Button("关闭并清空", role: .destructive) { model.setOriginalReplayEnabled(false) }
+            Button("取消", role: .cancel) {}
+        } message: { Text("已缓存的原声将不可恢复。字幕和译文会保留。") }
     }
 }
 
@@ -68,7 +141,9 @@ private struct AdvancedListeningSettings: View {
                     }.disabled(!model.canConfigure)
                 }
                 if model.interpretationMode == .simultaneous {
-                    LabeledContent("同声传译", value: "稳定分句提前播出")
+                    NavigationLink { ListeningReplaySettings(model: model) } label: {
+                        LabeledContent("同声传译", value: model.playbackStrategy.rawValue)
+                    }
                 } else {
                     Toggle("快速响应", isOn: $model.lowLatencyEnabled).disabled(!model.canConfigure)
                 }
@@ -87,7 +162,9 @@ private struct AdvancedListeningSettings: View {
                     if model.snapshot.output.supportsSingleEar || model.outputSide == .left { Text("左耳").tag(OutputSide.left) }
                     if model.snapshot.output.supportsSingleEar || model.outputSide == .right { Text("右耳").tag(OutputSide.right) }
                 }.disabled(!model.canConfigure)
-                Toggle("播报跟随语速", isOn: $model.adaptiveRateEnabled).disabled(!model.canConfigure)
+                if model.interpretationMode != .simultaneous || model.playbackStrategy != .complete {
+                    Toggle("播报跟随语速", isOn: $model.adaptiveRateEnabled).disabled(!model.canConfigure)
+                }
                 VStack(alignment: .leading, spacing: 4) {
                     Text("播报速度")
                     Slider(value: $model.speakingRate, in: 0.35...0.6).accessibilityLabel("基础播报速度")

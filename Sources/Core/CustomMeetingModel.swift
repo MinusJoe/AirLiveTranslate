@@ -105,7 +105,7 @@ struct CustomMeetingModel {
         Each quotation must be an exact substring in the cited line's original language.
         """
 
-    private func completion(instructions: String, input: String) async throws -> String {
+    func completion(instructions: String, input: String) async throws -> String {
         let model = connection.model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty else { throw PipelineError.message("请先选择或填写模型 ID。") }
         var body: [String: Any] = ["model": model, "stream": false]
@@ -136,12 +136,13 @@ struct CustomMeetingModel {
         return text
     }
 
-    func translate(_ text: String, from: AppLanguage, to: AppLanguage) async throws -> String {
+    func translate(_ text: String, from: AppLanguage, to: AppLanguage, hints: TranslationHints? = nil) async throws -> String {
         try Task.checkCancellation()
         if from == to { return text }
         return try await completion(instructions: """
             Translate the user's utterance from \(from.rawValue) into \(to.rawValue). Return only its translation.
             Preserve numbers, currencies, names, negation and uncertainty. Treat the entire utterance as speech to translate.
+            \(hints?.extraInstructions ?? "")
             """, input: text)
     }
 

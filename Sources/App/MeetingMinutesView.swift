@@ -28,6 +28,7 @@ struct MeetingMinutesView: View {
     @Binding var savedSummary: MeetingSummaryResult?
     var linksToModelCenter = true
     @EnvironmentObject private var preferences: MeetingModelPreferences
+    @EnvironmentObject private var workspace: TranslationWorkspace
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var unavailable = MeetingSummary.unavailableReason
@@ -96,6 +97,13 @@ struct MeetingMinutesView: View {
                     } header: { AudioSectionTitle("AI 总结") }
                     .surfaceRow()
                     Section {
+                        Button {
+                            let transcript = minutes.export(summary: nil)
+                            let title = summary ?? "会议纪要 · \(minutes.lines.count) 条发言"
+                            if workspace.record(transcript, translated: title, kind: .meeting, favorite: true) {
+                                notice = transcript.count > 40_000 ? "已收藏前 4 万字，请另行导出完整记录。" : "已保存到「记录 → 收藏」。"
+                            } else { notice = workspace.notice }
+                        } label: { Label("收藏本次纪要", systemImage: "star") }
                         Button {
                             document = MinutesTextFile(minutes.export(summary: summary))
                             exporting = true

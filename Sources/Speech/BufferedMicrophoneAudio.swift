@@ -16,6 +16,7 @@ final class BufferedMicrophoneAudio: @unchecked Sendable {
     private var closed = false
     private var inputEnded = false
     private var failure: PipelineError?
+    private var savedSpeech: LivePlaybackRecorder?
 
     var capturedSeconds: Double {
         lock.lock()
@@ -63,6 +64,7 @@ final class BufferedMicrophoneAudio: @unchecked Sendable {
 
     private func clearLocked() {
         closed = true
+        savedSpeech = nil
         slots.removeAll()
         frames = 0
         count = 0
@@ -99,8 +101,15 @@ final class BufferedMicrophoneAudio: @unchecked Sendable {
     struct Reader {
         fileprivate let queue: BufferedMicrophoneAudio
         fileprivate var signals: AsyncStream<Void>.Iterator
+        fileprivate let savedSpeech: LivePlaybackRecorder?
 
         mutating func next() async throws -> AVAudioPCMBuffer? {
+            guard let buffer = try await read() else { return nil }
+            savedSpeech?.consume(buffer)
+            return buffer
+        }
+
+        private mutating func read() async throws -> AVAudioPCMBuffer? {
             while true {
                 try Task.checkCancellation()
                 if let buffer = try queue.pop() { return buffer }
@@ -112,8 +121,17 @@ final class BufferedMicrophoneAudio: @unchecked Sendable {
         }
     }
 
+    func enableOriginalPlayback(_ recorder: LivePlaybackRecorder) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed, !inputEnded else { return }
+        savedSpeech = recorder
+    }
+
     func makeReader() -> Reader {
-        Reader(queue: self, signals: wake.stream.makeAsyncIterator())
+        lock.lock()
+        defer { lock.unlock() }
+        return Reader(queue: self, signals: wake.stream.makeAsyncIterator(), savedSpeech: savedSpeech)
     }
 }
 

@@ -2,7 +2,7 @@ import Foundation
 
 enum CaptionSize {
     static let key = "captions.pointSize"
-    static let standard = 15
+    static let standard = 14
     static let range = 13...30
 
     static func prepare(in defaults: UserDefaults = .standard) {

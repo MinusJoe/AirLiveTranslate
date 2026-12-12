@@ -63,7 +63,7 @@ struct SoftwareUpdateView: View {
             Button("分享或存储到「文件」") {
                 if updates.canExport(file) { sharing = ExportedIPA(url: file) }
             }
-            Text("在签名工具中保留控件扩展，完成签名后安装。").font(.footnote).foregroundStyle(AudioTheme.secondary)
+            Text("在签名工具中保留控件和分享扩展，完成签名后安装。").font(.footnote).foregroundStyle(AudioTheme.secondary)
         }
     }
 }

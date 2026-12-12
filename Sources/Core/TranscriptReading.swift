@@ -65,6 +65,7 @@ struct ReadingLine {
         else if caption.isProvisional { note = caption.translated.isEmpty ? "暂定原文 · 可能修订" : "暂译 · 可能修订" }
         else if caption.status == .unconfirmed { note = "未定稿" }
         else if caption.status == .corrected { note = "更正" }
+        else if caption.status == .briefed { note = "AI 精简播报" }
         else if caption.translated.isEmpty && [.waiting, .translating].contains(caption.status) { note = "待译原文" }
         else { note = nil }
         self.init(original: caption.original, translated: caption.translated, speaker: nil,

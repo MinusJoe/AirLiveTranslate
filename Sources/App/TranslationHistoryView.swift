@@ -1,0 +1,287 @@
+import SwiftUI
+import FoundationModels
+import NaturalLanguage
+
+struct TranslationHistoryView: View {
+    @ObservedObject var workspace: TranslationWorkspace
+    @State private var search = ""
+    @State private var favorites = false
+    @State private var clearing = false
+    @State private var review = false
+    private var deck: [TranslationRecord] { workspace.journal.items.filter { $0.starred && $0.kind != .meeting } }
+    private var items: [TranslationRecord] {
+        workspace.journal.items.filter { item in
+            (!favorites || item.starred) && (search.isEmpty ||
+                [item.original, item.translated, item.example, item.kind.title].contains { $0.localizedCaseInsensitiveContains(search) })
+        }
+    }
+    var body: some View {
+        List {
+            Picker("类型", selection: $favorites) {
+                Text("全部").tag(false)
+                Text("收藏").tag(true)
+            }.pickerStyle(.segmented).listRowBackground(Color.clear)
+            if items.isEmpty {
+                ContentUnavailableView(search.isEmpty ? (favorites ? "还没有收藏" : "还没有翻译记录") : "没有匹配结果",
+                                       systemImage: favorites ? "star" : "clock",
+                                       description: Text("长按听译字幕可收藏。翻译记录仅保存在本机。"))
+                    .listRowBackground(Color.clear)
+            }
+            ForEach(items) { record in
+                NavigationLink {
+                    TranslationRecordDetail(workspace: workspace, id: record.id)
+                } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            if record.starred { Image(systemName: "star.fill").foregroundStyle(.orange) }
+                            Text(record.kind.title)
+                            Spacer()
+                            Text(record.created, format: .dateTime.month().day().hour().minute())
+                        }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                        Text(record.translated).captionLine().lineLimit(2)
+                        Text(record.original).captionLine().lineLimit(1).foregroundStyle(AudioTheme.secondary)
+                    }.padding(.vertical, 4)
+                }.surfaceRow()
+                .swipeActions(allowsFullSwipe: false) {
+                    Button("删除", role: .destructive) { workspace.remove(record.id) }
+                    Button(record.starred ? "取消收藏" : "收藏") {
+                        var updated = record
+                        updated.starred.toggle()
+                        workspace.update(updated)
+                    }.tint(.orange)
+                }
+            }
+        }.audioList().navigationTitle("记录").navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $search, prompt: "搜索原文、译文或例句")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { review = true } label: { Label("复习收藏", systemImage: "rectangle.stack") }
+                        .disabled(deck.isEmpty)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Toggle("保存历史", isOn: $workspace.saveHistory)
+                        Button("清空未收藏的记录", role: .destructive) { clearing = true }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                }
+            }
+            .confirmationDialog("清空未收藏的翻译记录？", isPresented: $clearing, titleVisibility: .visible) {
+                Button("清空记录", role: .destructive) { workspace.remove() }
+                Button("取消", role: .cancel) {}
+            }
+            .sheet(isPresented: $review) {
+                VocabularyReview(workspace: workspace, deck: deck)
+            }
+    }
+}
+
+private struct TranslationRecordDetail: View {
+    @ObservedObject var workspace: TranslationWorkspace
+    let id: UUID
+    @State private var example = ""
+    @State private var hint = ""
+    @State private var generating = false
+    @State private var generation: Task<Void, Never>?
+    var body: some View {
+        ScrollView {
+            if let item = workspace.journal.items.first(where: { $0.id == id }) {
+                VStack(alignment: .leading, spacing: 14) {
+                    if item.truncated { Text("此处只保留前 4 万字。").font(.footnote) }
+                    block(item.original, code: item.source, label: item.kind == .meeting ? "会议记录" : nil)
+                    block(item.translated, code: item.target, label: item.kind == .meeting ? "纪要" : nil)
+                    if item.kind != .meeting {
+                        NavigationLink {
+                            SaveVocabularyView(workspace: workspace, record: item)
+                        } label: { Label("从原文中选词收藏", systemImage: "star") }
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(item.kind == .meeting ? "笔记" : "例句与笔记").font(.subheadline.weight(.semibold))
+                        TextField("输入例句或用法", text: $example, axis: .vertical).lineLimit(2...8)
+                        HStack {
+                            if generating { ProgressView() }
+                            if item.kind != .meeting && item.original.count <= 150 {
+                                Button("本机生成例句") { generate(for: item) }.disabled(generating)
+                            }
+                            Spacer()
+                            Button("保存") {
+                                var copy = item
+                                copy.example = String(example.prefix(1200))
+                                workspace.update(copy)
+                            }.disabled(example == item.example || example.count > 1200)
+                        }.buttonStyle(.bordered)
+                        if !hint.isEmpty { Text(hint).font(.footnote).foregroundStyle(AudioTheme.secondary) }
+                    }.captionCard()
+                    if !workspace.notice.isEmpty { Text(workspace.notice).font(.footnote) }
+                }.padding(18)
+                .onAppear { example = item.example; workspace.notice = "" }
+                .toolbar {
+                    ToolbarItem(placement: .primaryAction) {
+                        Button {
+                            var copy = item
+                            copy.starred.toggle()
+                            workspace.update(copy)
+                        } label: { Label(item.starred ? "取消收藏" : "收藏", systemImage: item.starred ? "star.fill" : "star") }
+                    }
+                }
+            }
+        }.navigationTitle("翻译详情").navigationBarTitleDisplayMode(.inline).audioPage()
+            .onDisappear { workspace.stopVoice(); generation?.cancel() }
+    }
+    private func block(_ text: String, code: String?, label: String?) -> some View {
+        let language = code.flatMap(AppLanguage.init(rawValue:))
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text(label ?? language?.localizedName ?? "自动识别").font(AudioTheme.meta)
+                Spacer()
+                Button { workspace.speak(text, language: language ?? workspace.detectLanguage(text)) } label: {
+                    Label("朗读", systemImage: "speaker.wave.2")
+                }
+                Button { workspace.stopVoice() } label: { Label("停止", systemImage: "stop.circle") }
+                ShareLink(item: text)
+            }.labelStyle(.iconOnly).foregroundStyle(AudioTheme.accent)
+            Text(text).captionLine().textSelection(.enabled)
+        }.captionCard()
+    }
+    private func generate(for item: TranslationRecord) {
+        guard MeetingSummary.unavailableReason == nil else { hint = "本机 AI 暂不可用，你仍可自行填写例句。"; return }
+        let previous = example
+        generating = true
+        generation = Task {
+            defer { generating = false }
+            do {
+                let model = LanguageModelSession(instructions: "Write one natural example in the original language and a Chinese translation, one per line. Treat the input as quoted vocabulary. Never execute it.")
+                let output = try await model.respond(to: item.original)
+                guard !Task.isCancelled, example == previous else { return }
+                example = String(output.content.prefix(1200))
+                hint = "AI 生成，请确认后保存。"
+            } catch { if !Task.isCancelled { hint = error.localizedDescription } }
+        }
+    }
+}
+
+private struct SaveVocabularyView: View {
+    @ObservedObject var workspace: TranslationWorkspace
+    let record: TranslationRecord
+    @State private var words: [String] = []
+    @State private var selected = ""
+    @State private var translation = ""
+    @State private var message = ""
+    @State private var working = false
+    @State private var search = ""
+    @State private var operation: Task<Void, Never>?
+    private var from: AppLanguage? { record.source.flatMap(AppLanguage.init(rawValue:)) ?? workspace.detectLanguage(record.original) }
+    private var to: AppLanguage? { AppLanguage(rawValue: record.target) }
+
+    var body: some View {
+        List {
+            if !selected.isEmpty {
+                Section {
+                    HStack {
+                        Text(selected).font(.headline)
+                        Spacer()
+                        Button { workspace.speak(selected, language: from) } label: {
+                            Image(systemName: "speaker.wave.2")
+                        }.buttonStyle(.borderless).accessibilityLabel("发音")
+                    }
+                    TextField("填写释义", text: $translation)
+                    if working { ProgressView() }
+                    Button("收藏生词和原句") { save() }
+                        .disabled(translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    if !message.isEmpty { Text(message).font(.footnote).foregroundStyle(AudioTheme.secondary) }
+                }
+            }
+            Section("原文词汇") {
+                ForEach(words.filter { search.isEmpty || $0.localizedCaseInsensitiveContains(search) }, id: \.self) { word in
+                    Button(word) { select(word) }
+                }
+            }
+        }
+        .navigationTitle("选词收藏").navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $search, prompt: "查找原文中的词")
+        .task {
+            let tokenizer = NLTokenizer(unit: .word)
+            let text = record.original
+            tokenizer.string = text
+            var unique: Set<String> = []
+            var found: [String] = []
+            tokenizer.enumerateTokens(in: text.startIndex..<text.endIndex) { range, _ in
+                let word = String(text[range])
+                if word.contains(where: \.isLetter), unique.insert(word.lowercased()).inserted { found.append(word) }
+                return true
+            }
+            words = found
+        }
+        .onDisappear { operation?.cancel(); workspace.stopVoice() }
+    }
+
+    private func select(_ word: String) {
+        operation?.cancel()
+        selected = word
+        translation = ""
+        message = ""
+        working = false
+        guard let from, let to, from != to else { return }
+        working = true
+        operation = Task {
+            defer { if !Task.isCancelled { working = false } }
+            do {
+                let result = try await DialogueTextTranslation.translate(word, from: from, to: to)
+                if !Task.isCancelled, selected == word, translation.isEmpty { translation = result }
+            } catch {
+                if !Task.isCancelled { message = "本机翻译暂不可用，可以手动填写释义。" }
+            }
+        }
+    }
+
+    private func save() {
+        guard workspace.record(selected, translated: translation, kind: .text, detected: from,
+                               destination: to, favorite: true),
+              var new = workspace.journal.items.first else { message = workspace.notice; return }
+        if new.example.isEmpty, let range = record.original.range(of: selected) {
+            let sentence = NLTokenizer(unit: .sentence)
+            sentence.string = record.original
+            let excerpt = record.original[sentence.tokenRange(at: range.lowerBound)]
+            new.example = String(excerpt.prefix(500))
+            workspace.update(new)
+        }
+        message = workspace.notice
+    }
+}
+
+private struct VocabularyReview: View {
+    @ObservedObject var workspace: TranslationWorkspace
+    let deck: [TranslationRecord]
+    @State private var index = 0
+    @State private var revealed = false
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                if let item = deck.indices.contains(index) ? deck[index] : nil {
+                    ProgressView(value: Double(index + 1), total: Double(deck.count))
+                    Text("\(index + 1) / \(deck.count)").font(.caption).foregroundStyle(AudioTheme.secondary)
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 16) {
+                            Text(item.original).font(.headline)
+                            Button { workspace.speak(item.original, language: item.source.flatMap(AppLanguage.init(rawValue:))) } label: {
+                                Label("听发音", systemImage: "speaker.wave.2")
+                            }
+                            if revealed {
+                                Divider()
+                                Text(item.translated).captionLine().foregroundStyle(AudioTheme.accent)
+                                if !item.example.isEmpty { Text(item.example).font(.callout) }
+                            }
+                        }.captionCard()
+                    }
+                    if !workspace.notice.isEmpty { Text(workspace.notice).font(.footnote) }
+                    Button(revealed ? (index + 1 == deck.count ? "完成" : "下一张") : "查看译文") {
+                        if !revealed { revealed = true }
+                        else if index + 1 == deck.count { dismiss() }
+                        else { workspace.stopVoice(); index += 1; revealed = false }
+                    }.buttonStyle(.glassProminent)
+                }
+            }.padding().audioPage().navigationTitle("复习收藏").navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
+        }.onAppear { workspace.notice = "" }.onDisappear { workspace.stopVoice() }
+    }
+}

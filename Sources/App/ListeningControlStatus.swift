@@ -3,8 +3,21 @@ import AVFAudio
 import SwiftUI
 import WidgetKit
 
+enum ControlEntry: String, Codable, CaseIterable {
+    case tile, shortcut, openApp
+
+    var title: String {
+        switch self {
+        case .tile: "实时听译磁贴"
+        case .shortcut: "听译快捷指令"
+        case .openApp: "打开 DuoWave 磁贴"
+        }
+    }
+}
+
 struct ControlTapReceipt: Codable {
     static let key = "live.lastControlTap"
+    static let historyKey = "live.controlReceipts"
     static var installedVersion: String? {
         guard let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String,
               let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String else { return nil }
@@ -17,6 +30,17 @@ struct ControlTapReceipt: Codable {
     // A previous build's receipt can survive an in-place update. An absent
     // version in an older receipt must never count as a tap on this build.
     var appVersion: String? = ControlTapReceipt.installedVersion
+    var origin: ControlEntry?
+
+    static func restore(from defaults: UserDefaults) -> [Self] {
+        if let data = defaults.data(forKey: historyKey),
+           let records = try? JSONDecoder().decode([Self].self, from: data) {
+            return records
+        }
+        guard let data = defaults.data(forKey: key),
+              let legacy = try? JSONDecoder().decode(Self.self, from: data) else { return [] }
+        return [legacy]
+    }
 }
 
 struct ControlReadinessError: LocalizedError {
@@ -34,6 +58,9 @@ struct ListeningControlStatus: View {
     @State private var microphone = ""
     @State private var activitiesEnabled = false
     @State private var revision = 0
+    @State private var checkStarted: Date?
+    @State private var hostActions = "正在读取"
+    @State private var widgetActions = "正在读取"
     private struct Query: Equatable { let scene: ScenePhase; let revision: Int }
 
     private static func embeddedControl(in bundle: Bundle) -> Bundle? {
@@ -49,11 +76,13 @@ struct ListeningControlStatus: View {
               config["NSExtensionPointIdentifier"] as? String == "com.apple.widgetkit-extension" else {
             return "扩展标识或类型不匹配，请检查重签配置"
         }
-        guard let build = bundle.object(forInfoDictionaryKey: "CFBundleVersion") as? String,
-              ext.object(forInfoDictionaryKey: "CFBundleVersion") as? String == build else {
-            return "主 App 与控件的构建号不一致"
+        for key in ["CFBundleShortVersionString", "CFBundleVersion"] {
+            guard let value = bundle.object(forInfoDictionaryKey: key) as? String,
+                  ext.object(forInfoDictionaryKey: key) as? String == value else {
+                return "主 App 与控件的版本不一致"
+            }
         }
-        return "已随 App 安装"
+        return "已嵌入"
     }
 
     // isExecutableFile tests this process's privileges. WidgetKit launches the
@@ -73,14 +102,52 @@ struct ListeningControlStatus: View {
         return (attributes[.posixPermissions] as? NSNumber)?.intValue
     }
 
-    private var missingMetadata: String? {
-        guard let ext = Self.embeddedControl(in: .main) else { return nil }
-        let names: [String] = [(Bundle.main, "主 App"), (ext, "控件扩展")].compactMap { bundle, name in
-            let file = bundle.bundleURL.appendingPathComponent("Metadata.appintents/extract.actionsdata")
-            return FileManager.default.fileExists(atPath: file.path) ? nil : name
+    // Best-effort information, never a reason to block a working control.
+    // Newer SDKs may use a different metadata format.
+    static func actionStatus(data: Data, host: Bool) -> String {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let actions = json["actions"] as? [String: Any] else { return "无法判断" }
+        let expected = ["ControlListeningIntent", "OpenAirLiveIntent", "PauseListeningIntent"]
+        guard expected.allSatisfy({ actions[$0] != nil }) else { return "未找到完整控件指令" }
+        if host {
+            guard actions["ToggleListeningIntent"] != nil,
+                  let shortcuts = json["autoShortcuts"] as? [[String: Any]],
+                  shortcuts.contains(where: { $0["actionIdentifier"] as? String == "ToggleListeningIntent" })
+            else { return "未找到听译快捷指令" }
         }
-        guard !names.isEmpty else { return nil }
-        return "在\(names.joined(separator: "和"))中未找到听译指令的元数据文件，请检查重签工具是否移除了该文件。"
+        return "已找到"
+    }
+
+    private static func readActions(in bundle: Bundle?, host: Bool) -> String {
+        guard let bundle else { return "未找到扩展" }
+        let url = bundle.bundleURL.appendingPathComponent("Metadata.appintents/extract.actionsdata")
+        guard FileManager.default.fileExists(atPath: url.path) else { return "未找到文件" }
+        guard let data = try? Data(contentsOf: url) else { return "文件不可读" }
+        return actionStatus(data: data, host: host)
+    }
+
+    static func configurationLabel(kinds: [String]) -> String {
+        let listen = kinds.contains(ListeningControlIdentity.kind)
+        let open = kinds.contains(ListeningControlIdentity.openKind)
+        switch (listen, open) {
+        case (true, true): return "两项均已配置"
+        case (true, false): return "已配置实时听译"
+        case (false, true): return "已配置打开 DuoWave"
+        case (false, false): return "未返回 DuoWave 控件"
+        }
+    }
+
+    @ViewBuilder private func entryRow(_ entry: ControlEntry) -> some View {
+        let receipt = model.controlReceipts.first { $0.origin == entry }
+        if let receipt, receipt.appVersion != nil, receipt.appVersion == ControlTapReceipt.installedVersion,
+           receipt.time >= (checkStarted ?? Date.distantPast) {
+            VStack(alignment: .leading, spacing: 4) {
+                LabeledContent(entry.title, value: receipt.time.formatted(date: .abbreviated, time: .standard))
+                Text(receipt.status).font(.footnote).foregroundStyle(AudioTheme.secondary)
+            }
+        } else {
+            LabeledContent(entry.title, value: checkStarted == nil ? "本版未收到" : "检查后未收到")
+        }
     }
 
     var body: some View {
@@ -95,27 +162,28 @@ struct ListeningControlStatus: View {
                 LabeledContent("麦克风", value: microphone)
                 LabeledContent("实时活动", value: activitiesEnabled ? "已开启" : "已关闭")
                 Button("重新载入控件") {
-                    ControlCenter.shared.reloadControls(ofKind: ListeningControlIdentity.kind)
+                    ControlCenter.shared.reloadAllControls()
                     revision += 1
                 }
             }.surfaceRow()
             Section {
-                if let receipt = model.lastControlTap {
-                    Text(receipt.time.formatted(date: .abbreviated, time: .standard))
-                    if receipt.appVersion != ControlTapReceipt.installedVersion || receipt.appVersion == nil {
-                        Text(receipt.appVersion.map { "来自其他版本 · \($0)" } ?? "旧记录，版本未知")
-                            .font(.footnote).foregroundStyle(AudioTheme.secondary)
-                    }
-                    Text(receipt.status)
-                } else { Text("主 App 尚未收到操作") }
-            } header: { AudioSectionTitle("最近一次控件或快捷指令操作") }.surfaceRow()
+                ForEach(ControlEntry.allCases, id: \.self) { entry in entryRow(entry) }
+                Button(checkStarted == nil ? "开始一次检查" : "重新检查") {
+                    checkStarted = Date()
+                    revision += 1
+                }
+                if checkStarted != nil {
+                    Text("分别点两个磁贴，再运行听译快捷指令。回到这里查看哪些操作已送达。")
+                        .font(.footnote).foregroundStyle(AudioTheme.secondary)
+                }
+            } header: { AudioSectionTitle("主 App 收到的操作") }.surfaceRow()
             Section {
                 DisclosureGroup("控件空白或点按无响应") {
-                    if let missingMetadata { Text(missingMetadata) }
-                    if let fileMode, fileMode & 0o111 != 0o111 {
-                        Text("请检查重签后的 IPA，确认 AirLiveControls.appex 内的主程序权限为 0755，并为扩展单独签名。")
-                    }
-                    Text("重新载入后仍空白时，移除旧控件并重新添加。也可以在系统「快捷指令」中运行 AirLive 的「开始或暂停听译」，再回来核对上方操作时间。")
+                    LabeledContent("主 App 指令文件", value: hostActions)
+                    LabeledContent("扩展指令文件", value: widgetActions)
+                    Text("先添加「打开 DuoWave」测试显示和启动。它不会开启麦克风。")
+                    Text("听译磁贴不可用时，在系统「快捷指令」中运行 DuoWave 的「开始或暂停听译」。成功后可将这条指令放到控制中心。")
+                    Text("若都未送达，请核对重签后的主程序与控件扩展。文件存在和权限齐全不能证明签名有效。")
                 }
             }.surfaceRow()
             if !localConsent && model.modelPreferences.remote(for: .live) == nil {
@@ -130,6 +198,8 @@ struct ListeningControlStatus: View {
         .task(id: Query(scene: scene, revision: revision)) {
             guard scene == .active else { return }
             configured = "正在读取"
+            hostActions = Self.readActions(in: .main, host: true)
+            widgetActions = Self.readActions(in: Self.embeddedControl(in: .main), host: false)
             switch AVAudioApplication.shared.recordPermission {
             case .granted: microphone = "已允许"
             case .denied: microphone = "已拒绝"
@@ -139,7 +209,7 @@ struct ListeningControlStatus: View {
             do {
                 let controls = try await ControlCenter.shared.currentControls()
                 guard !Task.isCancelled else { return }
-                configured = controls.contains { $0.kind == ListeningControlIdentity.kind } ? "系统已配置此控件" : "系统未返回此控件"
+                configured = Self.configurationLabel(kinds: controls.map(\.kind))
             } catch {
                 if !Task.isCancelled { configured = "暂时无法查询" }
             }

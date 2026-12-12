@@ -20,7 +20,7 @@ enum ReplayPolicy {
 
     static func needsCatchUp(_ caption: Caption) -> Bool {
         guard canReplay(caption), caption.lastReplayAt == nil else { return false }
-        return [.unspoken, .interrupted, .failed, .corrected].contains(caption.status)
+        return [.unspoken, .interrupted, .failed, .corrected, .briefed].contains(caption.status)
     }
 
     /// Split only at Character boundaries; every character remains represented in concatenated chunks.
