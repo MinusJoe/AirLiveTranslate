@@ -104,6 +104,56 @@ final class MediaTranslationTests: XCTestCase {
     }
 
     #if os(iOS)
+    @MainActor
+    func testRepairSkipsUnknownAndUnavailablePairsAndKeepsLaterTranslations() async throws {
+        var timeline = MediaSubtitleTimeline()
+        let languages: [AppLanguage?] = [.japanese, .japanese, nil, .korean, .english, .english, nil]
+        for (index, source) in languages.enumerated() {
+            timeline.append(text: index == 6 ? "$50" : "word", source: source,
+                            start: Double(index), end: Double(index + 1))
+        }
+        timeline.setTranslation("之前已译", at: 4)
+        var calls: [Int] = []
+        let skipped = try await MediaSubtitleRepair.fill(timeline.cues, translate: { index in
+            calls.append(index)
+            if index == 0 || index == 3 {
+                let source = try XCTUnwrap(languages[index])
+                throw MissingTranslationPack(pair: .init(source: source, target: .chinese), supported: index == 3)
+            }
+            return "补译完成"
+        }, commit: { index, value in timeline.setTranslation(value, at: index) })
+        XCTAssertEqual(calls, [0, 3, 5])
+        XCTAssertTrue(skipped.unidentified)
+        XCTAssertEqual(skipped.pack?.pair.source, .korean)
+        XCTAssertEqual(timeline.cues.map(\.translated), ["", "", "", "", "之前已译", "补译完成", "$50"])
+        calls.removeAll()
+        _ = try await MediaSubtitleRepair.fill(timeline.cues, translate: { index in
+            calls.append(index)
+            return "新下载"
+        }, commit: { index, value in timeline.setTranslation(value, at: index) })
+        XCTAssertEqual(calls, [0, 1, 3])
+        XCTAssertEqual(timeline.translatedCount, 6)
+    }
+
+    @MainActor
+    func testRepairDoesNotRetryUnauthorizedProviderOrIgnoreCancellation() async {
+        let cue = MediaCue(startMS: 0, endMS: 1_000, original: "hello", source: .english)
+        for cancelled in [true, false] {
+            var calls = 0
+            do {
+                _ = try await MediaSubtitleRepair.fill([cue, cue], translate: { _ in
+                    calls += 1
+                    if cancelled { throw CancellationError() }
+                    throw URLError(.userAuthenticationRequired)
+                }, commit: { _, _ in XCTFail("No result was returned") })
+                XCTFail("Unexpected success")
+            } catch {
+                XCTAssertEqual(error is CancellationError, cancelled)
+                XCTAssertEqual(calls, 1)
+            }
+        }
+    }
+
     func testRealStereoFileIsDecodedIntoMonoRecognitionWindowsWithoutStartingAudioSession() async throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: url) }

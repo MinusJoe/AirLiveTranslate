@@ -3,6 +3,7 @@ import UIKit
 
 struct SoftwareUpdateView: View {
     @EnvironmentObject private var updates: AppUpdates
+    @EnvironmentObject private var services: MeetingModelPreferences
     var isOffer = false
     @State private var sharing: ExportedIPA?
 
@@ -34,7 +35,7 @@ struct SoftwareUpdateView: View {
             }
         }
         .audioList().navigationTitle(isOffer ? "发现新版本" : "软件更新").navigationBarTitleDisplayMode(.inline)
-        .task { await updates.check(manual: false) }
+        .task { if !services.travelLocalOnly { await updates.check(manual: false) } }
         .sheet(item: $sharing) { item in IPAActivitySheet(file: item.url) }
     }
 

@@ -34,8 +34,9 @@ struct DialogueEntry: Identifiable, Equatable {
         case correction(AppLanguage, replaces: UUID)
     }
     let id: UUID
-    let original: String
+    var original: String
     var translated: String
+    var repairRevision = 0
     var isProvisional = false
     var kind: Kind = .heard
     var supersededBy: UUID?
@@ -49,6 +50,8 @@ struct DialogueEntry: Identifiable, Equatable {
     var audioStarted = false
     var translationPending = false
     var translationNotice: String?
+    // Preserve the original turn's playback budget across a reassignment.
+    var heardAtUptime: TimeInterval?
     var participantLabel: String? { overlapping && !manuallyAssigned ? "多人发言 · 待确认" : party?.label }
 
     var canAssignSpeaker: Bool { party != nil && partnerLanguage != nil && supersededBy == nil && !isProvisional }
@@ -106,8 +109,23 @@ struct DialogueTranslationJob {
     let automaticHeadphones: Bool
     let queuedAt: TimeInterval
 
+    func memoryNotice(_ match: PersonalTranslationMatch?, translation: String) -> String? {
+        guard let match, match.isExact,
+              match.query == original.trimmingCharacters(in: .whitespacesAndNewlines),
+              match.entry.source == pair.source, match.entry.target == pair.target,
+              match.entry.translated == translation else { return nil }
+        if let replacement = match.replacement {
+            return "个人记忆 · 依据「\(replacement)」翻译"
+        }
+        return match.label
+    }
+
+    static func fresh(since start: TimeInterval, now: TimeInterval) -> Bool {
+        (0...15).contains(now - start)
+    }
+
     func canAutoPlay(during currentCapture: UUID, device: DialogueDevice, now: TimeInterval) -> Bool {
-        automaticHeadphones && device == .headphones && capture == currentCapture && (0...15).contains(now - queuedAt)
+        automaticHeadphones && device == .headphones && capture == currentCapture && Self.fresh(since: queuedAt, now: now)
     }
 }
 
@@ -176,13 +194,15 @@ struct DialogueTranscript {
 
     @discardableResult
     mutating func addSpoken(_ line: GroupUtterance, translation: String, party: VoiceParty, direction: GroupDirection?,
-                            partner: AppLanguage, missingPack: LiveLanguagePair? = nil, pending: Bool = false) -> UUID {
+                            partner: AppLanguage, missingPack: LiveLanguagePair? = nil, pending: Bool = false,
+                            heardAt: TimeInterval = ProcessInfo.processInfo.systemUptime) -> UUID {
         let kind: DialogueEntry.Kind = direction.flatMap { $0.isOutgoingReply ? .reply($0.target) : nil } ?? .heard
         let id = UUID()
         entries.append(DialogueEntry(id: id, original: line.text, translated: translation,
                                      kind: kind, party: party, sourceLanguage: line.source,
                                      translatedLanguage: direction?.target, missingPack: missingPack,
-                                     partnerLanguage: partner, overlapping: line.mixed, translationPending: pending))
+                                     partnerLanguage: partner, overlapping: line.mixed, translationPending: pending,
+                                     heardAtUptime: heardAt))
         trim()
         return id
     }
@@ -192,6 +212,8 @@ struct DialogueTranscript {
     mutating func finishTranslation(_ job: DialogueTranslationJob, text: String = "", missingPack: LiveLanguagePair? = nil,
                                     notice: String? = nil) -> Bool {
         guard let i = entries.firstIndex(where: { $0.id == job.id }), entries[i].translationPending,
+              entries[i].original == job.original, entries[i].translated.isEmpty,
+              !entries[i].isProvisional, !entries[i].manuallyAssigned, entries[i].repairRevision == 0,
               entries[i].supersededBy == nil, entries[i].sourceLanguage == job.pair.source,
               entries[i].translatedLanguage == job.pair.target else { return false }
         entries[i].translated = text
@@ -206,6 +228,18 @@ struct DialogueTranscript {
             entries[index].translationPending = false
             entries[index].translationNotice = "翻译已取消，已保留原文。"
         }
+    }
+
+    @discardableResult
+    mutating func adopt(_ candidate: CaptionRepairCandidate, for snapshot: RepairLine) -> Bool {
+        guard let i = entries.firstIndex(where: { $0.id == snapshot.id }), entries[i].repairLine == snapshot,
+              candidate.isChange(from: snapshot) else { return false }
+        entries[i].original = candidate.original
+        entries[i].translated = candidate.translated
+        entries[i].repairRevision += 1
+        entries[i].missingPack = nil
+        entries[i].translationNotice = "已采用新译文，点喇叭可播放。"
+        return true
     }
 
     mutating func addPartnerInput(_ text: String, editor: DialogueEditor) -> Bool {

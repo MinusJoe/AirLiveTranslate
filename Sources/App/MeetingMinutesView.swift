@@ -40,6 +40,7 @@ struct MeetingMinutesView: View {
     @State private var document = MinutesTextFile("")
     @State private var askSend = false
     @State private var selectedRemote: MeetingConnection?
+    @State private var resolvedReport: ListeningReport?
 
     private var summary: String? {
         guard savedSummary?.meetingID == minutes.id, savedSummary?.lineCount == minutes.lines.count,
@@ -55,6 +56,17 @@ struct MeetingMinutesView: View {
                         .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
                         .listRowSeparator(.hidden).listRowBackground(Color.clear)
                 }
+                if let report = resolvedReport, report.session == minutes.id, report.hasContent {
+                    Section {
+                        NavigationLink { ListeningSnapshotView(report: report) } label: {
+                            LabeledContent("关注与改口", value: report.countLabel)
+                        }
+                    } footer: {
+                        Text("仅供本次查看。默认导出、收藏和 AI 总结不包含你的问题清单。")
+                    }.surfaceRow()
+                } else if resolvedReport == nil, minutes.listeningSnapshot?.needsScan == true {
+                    ProgressView("正在核对本次关注与改口").font(.footnote).surfaceRow()
+                }
                 if minutes.lines.isEmpty {
                     VStack(alignment: .leading, spacing: 9) {
                         Text("等待会议发言").font(.title3)
@@ -62,6 +74,9 @@ struct MeetingMinutesView: View {
                     }.padding(.vertical, 16).listRowSeparator(.hidden).surfaceRow()
                 } else {
                     Section {
+                        NavigationLink { MeetingQAView(minutes: minutes, listening: listening) } label: {
+                            Label("会议问答", systemImage: "text.bubble")
+                        }.disabled(request != nil)
                         if linksToModelCenter {
                             NavigationLink("模型中心 · " + (preferences.remote(for: .summary)?.model ?? "Apple 智能")) { ModelCenterDestination(showServices: true) }
                                 .disabled(request != nil)
@@ -75,6 +90,9 @@ struct MeetingMinutesView: View {
                         if let summary {
                             if let label = savedSummary?.provider { Text("生成来源 · " + label).font(.caption) }
                             Text(summary).font(.body).lineSpacing(5).textSelection(.enabled)
+                            NavigationLink {
+                                MeetingFollowUpView(minutes: minutes, summary: summary)
+                            } label: { Label("跟进邮件与日历", systemImage: "calendar.badge.plus") }
                         }
                         if preferences.provider == .apple, let unavailable {
                             Text(unavailable).foregroundStyle(.secondary)
@@ -142,8 +160,22 @@ struct MeetingMinutesView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
+        .task(id: minutes.id) {
+            resolvedReport = nil
+            guard let snapshot = minutes.listeningSnapshot else { return }
+            let task = Task.detached(priority: .utility) { try await snapshot.resolve() }
+            let report = await withTaskCancellationHandler { try? await task.value } onCancel: { task.cancel() }
+            if !Task.isCancelled { resolvedReport = report }
+        }
         .confirmationDialog("发送定稿原文并生成总结？", isPresented: $askSend, titleVisibility: .visible) {
-            Button("发送并生成") { request = UUID() }
+            Button("发送并生成") {
+                guard let approved = selectedRemote, !preferences.travelLocalOnly,
+                      preferences.remote(for: .summary) == approved else {
+                    notice = "总结服务或离线模式已变化，请重新确认。"
+                    return
+                }
+                request = UUID()
+            }
             Button("取消", role: .cancel) { selectedRemote = nil }
         } message: {
             if let config = selectedRemote {
@@ -158,15 +190,24 @@ struct MeetingMinutesView: View {
             }
         }
         .onChange(of: scenePhase) { _, phase in if phase == .active { unavailable = MeetingSummary.unavailableReason } }
+        .onChange(of: preferences.remote(for: .summary)) { _, _ in
+            if request != nil || askSend {
+                request = nil
+                askSend = false
+                selectedRemote = nil
+                notice = "服务已变化，已取消本次总结。"
+            }
+        }
         .task(id: request) {
             guard let token = request else { return }
             let remote = selectedRemote
             do {
                 let text = try await MeetingSummary.generate(minutes, remote: remote) { index, total in
-                    if request == token { progress = "正在整理 \(index) / \(total)" }
+                    guard request == token, preferences.remote(for: .summary) == remote else { throw CancellationError() }
+                    progress = "正在整理 \(index) / \(total)"
                 }
                 try Task.checkCancellation()
-                guard request == token else { return }
+                guard request == token, preferences.remote(for: .summary) == remote else { throw CancellationError() }
                 savedSummary = MeetingSummaryResult(meetingID: minutes.id, lineCount: minutes.lines.count, attributionRevision: minutes.attributionRevision,
                                                    text: text, provider: remote?.model ?? "Apple 智能")
             } catch {

@@ -247,6 +247,7 @@ async function inspect(file, zip, current = () => true) {
     const required = split ? controls : ['ToggleListeningIntent'];
     report('主 App 指令', mainActions && mainActions.has('ToggleListeningIntent') && required.every(id => mainActions.has(id)),
         '包含听译操作', '听译或打开操作缺失');
+    row('前台备用快捷指令', mainActions?.has('ForegroundListeningIntent') ? '已找到' : '未找到，早期版本可能不包含', false);
     report('控件扩展指令', widgetActions && widgetActions.has('PauseListeningIntent') && required.every(id => widgetActions.has(id)),
         '包含控件操作', '控件操作缺失');
     const changes = [];

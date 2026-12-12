@@ -24,6 +24,19 @@ private final class MeetingMockService: URLProtocol, @unchecked Sendable {
         return data
     }
 
+    private func stream(_ chunks: [String], url: URL) {
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1",
+                                       headerFields: ["Content-Type": "text/event-stream"])!
+        client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+        for chunk in chunks {
+            let frame = Data(("data: " + chunk + "\r\n\r\n").utf8)
+            let cut = frame.firstIndex(where: { $0 >= 0x80 }).map { $0 + 1 } ?? 7
+            client?.urlProtocol(self, didLoad: Data(frame.prefix(cut)))
+            client?.urlProtocol(self, didLoad: Data(frame.dropFirst(cut)))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+
     override func startLoading() {
         let url = request.url!
         let path = url.path
@@ -39,7 +52,83 @@ private final class MeetingMockService: URLProtocol, @unchecked Sendable {
             let phrase = "The deposit is 150 EUR."
             let translated = "押金是 150 欧元。"
             let messages = body["messages"] as? [[String: String]]
-            if path == "/api/v1/responses", body["input"] as? String == phrase,
+            let streaming = body["stream"] as? Bool == true
+            let acceptsEvents = request.value(forHTTPHeaderField: "Accept")?.contains("text/event-stream") == true
+            let prompt = (body["instructions"] as? String) ?? messages?.first?["content"] ?? ""
+            if path.hasPrefix("/whole/"), !streaming, !acceptsEvents, body["stream"] as? Bool == false {
+                let input = body["input"] as? String ?? messages?.last?["content"] ?? ""
+                let value = "<think>private</think>译文"
+                if path == "/whole/responses" {
+                    var parts: [[String: Any]] = [["type":"output_text", "text":value]]
+                    if input == "refuse" { parts.append(["type":"refusal", "refusal":"blocked"]) }
+                    json = ["status":input == "cut" ? "incomplete" : "completed",
+                            "output":[["type":"message", "content":parts]]]
+                    if input == "missing" { json.removeValue(forKey: "status") }
+                } else if path == "/whole/chat/completions" {
+                    var message = ["content":value]
+                    if input == "refuse" { message["refusal"] = "blocked" }
+                    var choice: [String: Any] = ["message":message, "finish_reason":input == "cut" ? "length" : "stop"]
+                    if input == "missing" { choice.removeValue(forKey: "finish_reason") }
+                    json = ["choices":[choice]]
+                } else { status = 404 }
+            } else if path == "/forbidden/responses" {
+                status = 403
+            } else if path == "/comparison/responses", streaming, body["input"] as? String == phrase,
+                      prompt.contains("terminology"), prompt.contains("150 EUR"), prompt.contains("Keep the wording formal.") {
+                stream([#"{"type":"response.output_text.delta","delta":"在线译文"}"#,
+                        #"{"type":"response.completed","response":{"status":"completed"}}"#], url: url)
+                return
+            } else if ["/style/responses", "/style/chat/completions"].contains(path),
+               prompt.contains("Keep the wording formal."), prompt.contains("from en into zh-Hans"),
+               prompt.contains("150 EUR"), prompt.contains("terminology"), prompt.contains("Check-in"),
+               !prompt.contains("fixture-only"), body["credentialSlot"] == nil,
+               (body["input"] as? String ?? messages?.last?["content"]) == phrase,
+               streaming == acceptsEvents {
+                if path.hasSuffix("/responses") {
+                    if streaming {
+                        stream([#"{"type":"response.output_text.delta","delta":"押金"}"#,
+                                #"{"type":"response.completed","response":{"status":"completed"}}"#], url: url)
+                        return
+                    }
+                    json = ["status":"completed","output":[["type":"message","content":[["type":"output_text","text":translated]]]]]
+                } else {
+                    if streaming {
+                        stream([#"{"choices":[{"delta":{"content":"押金"},"finish_reason":"stop"}]}"#, "[DONE]"], url: url)
+                        return
+                    }
+                    json = ["choices":[["finish_reason":"stop","message":["content":translated]]]]
+                }
+            } else if path == "/sse/responses", streaming, acceptsEvents, body["input"] as? String == phrase,
+               body["store"] as? Bool == false, (body["reasoning"] as? [String:String])?["effort"] == "high" {
+                stream([
+                    #"{"type":"response.output_text.delta","delta":"押金"}"#,
+                    #"{"type":"response.output_text.delta","delta":"是 150 欧元。"}"#,
+                    #"{"type":"response.completed","response":{"status":"completed"}}"#
+                ], url: url)
+                return
+            } else if path == "/sse/chat/completions", streaming, acceptsEvents,
+                      messages?.last?["content"] == phrase, body["reasoning_effort"] as? String == "high" {
+                stream([
+                    #"{"choices":[{"index":0,"delta":{"reasoning_content":"private"}}]}"#,
+                    #"{"choices":[{"index":0,"delta":{"content":"押金"}}]}"#,
+                    #"{"choices":[{"index":0,"delta":{"content":"是 150 欧元。"},"finish_reason":"stop"}]}"#,
+                    "[DONE]"
+                ], url: url)
+                return
+            } else if path == "/rejected/responses", streaming {
+                status = 400
+                json = ["error": ["param":"stream","code":"unsupported_value"]]
+            } else if path == "/truncated/responses", streaming {
+                stream([#"{"type":"response.output_text.delta","delta":"押金"}"#], url: url)
+                return
+            } else if path == "/limited/responses", streaming {
+                status = 429
+                json = ["error": ["param":"stream","code":"unsupported_value"]]
+            } else if ["/rejected/responses", "/truncated/responses", "/limited/responses"].contains(path),
+                      !streaming, !acceptsEvents {
+                // A blind retry would make the truncation and rate-limit tests succeed.
+                json = ["status":"completed","output":[["type":"message","content":[["type":"output_text","text":translated]]]]]
+            } else if path == "/api/v1/responses", body["input"] as? String == phrase,
                (body["instructions"] as? String)?.contains("from en into zh-Hans") == true,
                Set(body.keys) == ["model", "stream", "instructions", "input", "store", "reasoning"] {
                 json = ["status":"completed","output":[["type":"message","content":[["type":"output_text","text":translated]]]]]
@@ -64,6 +153,256 @@ private final class MeetingMockService: URLProtocol, @unchecked Sendable {
 }
 
 final class CustomMeetingModelTests: XCTestCase {
+    @MainActor private final class Transcript {
+        var snapshots: [String] = []
+    }
+
+    @MainActor
+    func testStreamingMockUsesBothEndpointsAndPublishesVisibleTextOnly() async throws {
+        for kind in MeetingAPI.allCases {
+            let api = client(kind, base: "https://example.invalid/sse")
+            defer { api.session.invalidateAndCancel() }
+            let transcript = Transcript()
+            let answer = try await api.translateStreaming("The deposit is 150 EUR.", from: .english, to: .chinese, onPartial: {
+                transcript.snapshots.append($0)
+            })
+            XCTAssertEqual(transcript.snapshots.first, "押金")
+            XCTAssertTrue(transcript.snapshots.allSatisfy { answer.text.hasPrefix($0) })
+            XCTAssertLessThanOrEqual(transcript.snapshots.count, 2)
+            XCTAssertEqual(answer.text, "押金是 150 欧元。")
+            XCTAssertTrue(answer.usedEvents)
+        }
+    }
+
+    func testOnlyExplicitStreamRejectionCanReplayTheRequest() async throws {
+        for base in ["rejected", "api/v1"] {
+            let api = client(base: "https://example.invalid/" + base)
+            defer { api.session.invalidateAndCancel() }
+            let answer = try await api.translateStreaming("The deposit is 150 EUR.", from: .english, to: .chinese)
+            XCTAssertEqual(answer.text, "押金是 150 欧元。")
+            XCTAssertFalse(answer.usedEvents)
+        }
+        for base in ["truncated", "limited"] {
+            let api = client(base: "https://example.invalid/" + base)
+            defer { api.session.invalidateAndCancel() }
+            do {
+                _ = try await api.translateStreaming("The deposit is 150 EUR.", from: .english, to: .chinese)
+                XCTFail("Never replay a failed or interrupted generation")
+            } catch { XCTAssertFalse(error.localizedDescription.contains("fixture-only")) }
+        }
+    }
+
+    func testWholeTranslationHidesReasoningAndRejectsPartiallyUsableAnswers() async throws {
+        for kind in MeetingAPI.allCases {
+            let model = client(kind, base: "https://example.invalid/whole")
+            defer { model.session.invalidateAndCancel() }
+            let value = try await model.translate("answer", from: .english, to: .chinese)
+            XCTAssertEqual(value, "译文")
+            for bad in ["refuse", "cut", "missing"] {
+                do {
+                    _ = try await model.translate(bad, from: .english, to: .chinese)
+                    XCTFail("Never return a refused or unfinished answer")
+                } catch {
+                    XCTAssertFalse(error.localizedDescription.contains("private"))
+                    XCTAssertNil(TranslationServiceIssue.classify(error))
+                }
+            }
+        }
+    }
+
+    func testCompatibilityRetrySharesTheCallersBudget() async throws {
+        let api = client(base: "https://example.invalid/rejected")
+        defer { api.session.invalidateAndCancel() }
+        do {
+            _ = try await api.translateStreaming("The deposit is 150 EUR.", from: .english, to: .chinese, totalBudget: 0)
+            XCTFail("Retry exceeded the caller's budget")
+        } catch { XCTAssertEqual((error as? URLError)?.code, .timedOut) }
+        let reply = try await api.translateStreaming("The deposit is 150 EUR.", from: .english, to: .chinese, totalBudget: 30)
+        XCTAssertFalse(reply.usedEvents)
+        XCTAssertEqual(reply.text, "押金是 150 欧元。")
+    }
+
+    func testEscalateCredentialFailureButAllowFallbackForStreamCutAndRateLimit() async {
+        let cases: [(CustomMeetingModel, TranslationServiceIssue?)] = [
+            (client(key: "invalid"), nil),
+            (client(base: "https://example.invalid/truncated"), .interrupted),
+            (client(base: "https://example.invalid/limited"), .unavailable(429))
+        ]
+        for (client, expected) in cases {
+            defer { client.session.invalidateAndCancel() }
+            do {
+                _ = try await client.translateStreaming("The deposit is 150 EUR.", from: .english, to: .chinese)
+                XCTFail("Expected failure")
+            } catch {
+                XCTAssertEqual(TranslationServiceIssue.classify(error), expected)
+                if expected == nil { XCTAssertTrue(error.localizedDescription.contains("401")) }
+                XCTAssertFalse(error.localizedDescription.contains("fixture-only"))
+            }
+        }
+    }
+
+    func testStyleTermsAndQuotedContextReachBothAPIsForWholeAndStreamingTranslation() async throws {
+        let term = VocabularyTerm(from: .english, to: .chinese, term: "150 EUR", equivalent: "150 欧元")
+        let hints = TranslationHints(scene: .hotel, recent: ["Check-in"], terms: [term])
+        let instructions = "Keep the wording formal."
+        let sentence = "The deposit is 150 EUR."
+        for kind in MeetingAPI.allCases {
+            let api = client(kind, base: "https://example.invalid/style")
+            defer { api.session.invalidateAndCancel() }
+            let whole = try await api.translate(sentence, from: .english, to: .chinese, hints: hints, instructions: instructions)
+            XCTAssertEqual(whole, "押金是 150 欧元。")
+            let streamed = try await api.translateStreaming(sentence, from: .english, to: .chinese,
+                                                            hints: hints, instructions: instructions)
+            XCTAssertEqual(streamed.text, "押金")
+            XCTAssertTrue(streamed.usedEvents)
+        }
+    }
+
+    #if os(iOS)
+    @MainActor
+    func testLateLocalFinalCanStillRescueAnInterruptedProbeDuringCooldown() async throws {
+        let suite = "late-hybrid-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let api = client(base: "https://example.invalid/truncated")
+        let store = TranslationHealthStore()
+        store.switchedToLocal(for: api.connection, at: ProcessInfo.processInfo.systemUptime)
+        let pool = TextTranslationPool(client: api, defaults: defaults, use: .live, simultaneous: true,
+                                       automaticFallback: true, healthStore: store)
+        defer { pool.cancel() }
+        let phrase = SpeechSegment(text: "The deposit is 150 EUR.", start: 0, end: 2)
+        let schedule = ListeningSchedule(segment: phrase, now: phrase.committedAtUptime,
+                                         pending: 2, queuedAudio: 0, simultaneous: true, strategy: .catchUp)
+        let log = Transcript()
+        let output = try await pool.translate(phrase.text, from: .english, to: .chinese, localFallback: {
+            log.snapshots.append("check")
+            return log.snapshots.count == 1 ? nil : "押金是150欧元。"
+        }, localReady: { !log.snapshots.isEmpty }, listening: schedule, onPartial: { _ in })
+        XCTAssertEqual(output, "押金是150欧元。")
+        XCTAssertEqual(log.snapshots.count, 2)
+        XCTAssertTrue(pool.usedLocalFallback)
+    }
+
+    @MainActor
+    func testHybridCooldownRequiresAReadyResultAndLocalFailureMayProbeEarly() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "hybrid-" + UUID().uuidString))
+        let phrase = "The deposit is 150 EUR."
+        for mode in ["ready", "pending", "failed", "cancelled"] {
+            let api = client(base: "https://example.invalid/sse")
+            let store = TranslationHealthStore()
+            store.switchedToLocal(for: api.connection, at: ProcessInfo.processInfo.systemUptime)
+            let pool = TextTranslationPool(client: api, defaults: defaults, use: .live, simultaneous: true,
+                                           automaticFallback: true, healthStore: store)
+            defer { pool.cancel() }
+            let log = Transcript()
+            do {
+                let answer = try await pool.translate(phrase, from: .english, to: .chinese, localFallback: {
+                    log.snapshots.append("local")
+                    if mode == "cancelled" { throw CancellationError() }
+                    if mode == "failed" { throw PipelineError.message("Apple unavailable") }
+                    return "本机结果"
+                }, localReady: { mode != "pending" }, onPartial: { _ in })
+                XCTAssertNotEqual(mode, "cancelled")
+                XCTAssertEqual(answer, mode == "ready" ? "本机结果" : "押金是 150 欧元。")
+                XCTAssertEqual(pool.usedLocalFallback, mode == "ready")
+                XCTAssertEqual(pool.firstResponseSeconds == nil, mode == "ready")
+                XCTAssertEqual(store.route(for: api.connection, at: ProcessInfo.processInfo.systemUptime),
+                               mode == "ready" ? .local : .model)
+            } catch is CancellationError { XCTAssertEqual(mode, "cancelled") }
+            XCTAssertEqual(log.snapshots.count, mode == "pending" ? 0 : 1)
+        }
+    }
+
+    @MainActor
+    func testHybridNeverFallsBackAfterAuthenticationFailure() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "auth-" + UUID().uuidString))
+        for status in [401, 403] {
+            let api = status == 401 ? client(key: "invalid") : client(base: "https://example.invalid/forbidden")
+            let pool = TextTranslationPool(client: api, defaults: defaults, use: .live, simultaneous: true,
+                                           automaticFallback: true)
+            defer { pool.cancel() }
+            do {
+                _ = try await pool.translate("The deposit is 150 EUR.", from: .english, to: .chinese,
+                                             localFallback: { XCTFail("Must expose the model error"); return "local" },
+                                             localReady: { true }, onPartial: { _ in })
+                XCTFail("Missing authorization failure")
+            } catch {
+                XCTAssertTrue(error.localizedDescription.contains(String(status)))
+                XCTAssertFalse(pool.usedLocalFallback)
+            }
+        }
+    }
+
+    @MainActor
+    func testInterruptedHybridUsesOnlyCompleteAppleAnswerAndHonorsCooldownOptOut() async throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "cut-" + UUID().uuidString))
+        for automatic in [false, true] {
+            let api = client(base: "https://example.invalid/truncated")
+            let store = TranslationHealthStore()
+            let pool = TextTranslationPool(client: api, defaults: defaults, use: .live, simultaneous: true,
+                                           automaticFallback: automatic, healthStore: store)
+            defer { pool.cancel() }
+            let log = Transcript()
+            let answer = try await pool.translate("The deposit is 150 EUR.", from: .english, to: .chinese,
+                                                  localFallback: { "完整的本机译文" }, localReady: { true },
+                                                  onPartial: { log.snapshots.append($0) })
+            XCTAssertEqual(log.snapshots, ["押金"])
+            XCTAssertEqual(answer, "完整的本机译文")
+            XCTAssertTrue(pool.usedLocalFallback)
+            XCTAssertEqual(store.route(for: api.connection, at: ProcessInfo.processInfo.systemUptime),
+                           automatic ? .local : .model)
+        }
+    }
+
+    @MainActor
+    func testComparingSkipsLocalShortcutsAndKeepsTermHintsForTheModel() async throws {
+        let suite = "comparison-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let phrase = "The deposit is 150 EUR."
+        let term = VocabularyTerm(from: .english, to: .chinese, term: phrase, equivalent: "术语直出")
+        TranslationPreferences(scene: .hotel, terms: [term]).save(defaults)
+        let apple = TextTranslationPool(client: nil, defaults: defaults, use: .live, comparing: true)
+        let regular = TextTranslationPool(client: nil, defaults: defaults, use: .live)
+        let api = client(base: "https://example.invalid/comparison")
+        let store = TranslationHealthStore()
+        store.switchedToLocal(for: api.connection, at: ProcessInfo.processInfo.systemUptime)
+        let model = TextTranslationPool(client: api, defaults: defaults, use: .live,
+                                        instructions: "Keep the wording formal.", automaticFallback: true,
+                                        healthStore: store, comparing: true)
+        defer { apple.cancel(); regular.cancel(); model.cancel() }
+        let checkout = "Could I have a late checkout?"
+        let scene = TranslationHints(scene: .hotel, recent: [], terms: [])
+        let glossary = TranslationHints(scene: .hotel, recent: [], terms: [term])
+        XCTAssertEqual(regular.localShortcut(for: phrase, pair: .standard, hints: glossary)?.text, "术语直出")
+        XCTAssertNotNil(regular.localShortcut(for: checkout, pair: .standard, hints: scene))
+        for pool in [apple, model] {
+            XCTAssertNil(pool.localShortcut(for: phrase, pair: .standard, hints: glossary))
+            XCTAssertNil(pool.localShortcut(for: checkout, pair: .standard, hints: scene))
+        }
+        let answer = try await model.translate(phrase, from: .english, to: .chinese, cachedLocal: "草稿",
+                                               localFallback: { "本机结果" }, localReady: { true }, onPartial: { _ in })
+        XCTAssertEqual(answer, "在线译文")
+        XCTAssertFalse(model.usedLocalFallback)
+    }
+    #endif
+
+    @MainActor
+    func testCancellingOnFirstDeltaSuppressesTheFinalAndRemainingUpdates() async throws {
+        let api = client(base: "https://example.invalid/sse")
+        defer { api.session.invalidateAndCancel() }
+        let transcript = Transcript()
+        let call = Task {
+            try await api.translateStreaming("The deposit is 150 EUR.", from: .english, to: .chinese, onPartial: { text in
+                transcript.snapshots.append(text)
+                withUnsafeCurrentTask { $0?.cancel() }
+            })
+        }
+        do { _ = try await call.value; XCTFail("Cancelled result escaped") }
+        catch { XCTAssertTrue(call.isCancelled) }
+        XCTAssertEqual(transcript.snapshots, ["押金"])
+    }
+
     func testTranslationTimeoutOnlyChangesForSimultaneousMode() {
         let simultaneous = CustomMeetingModel.makeSession(for: .live, simultaneous: true)
         let ordinary = CustomMeetingModel.makeSession(for: .live)

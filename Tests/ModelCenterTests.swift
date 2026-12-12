@@ -24,6 +24,78 @@ final class ModelCenterTests: XCTestCase {
         XCTAssertEqual(ModelResource.dialogue(partner: .english, enrollment: true, localTranslation: true, automatic: true), [.speakers])
     }
 
+    func testWhisperPresetsKeepTheOriginalBaseCacheIdentityAndSeparateLargerModels() {
+        XCTAssertEqual(ModelResource.worldSpeech, .whisper(.base))
+        XCTAssertEqual(ModelResource.worldSpeech.verificationKey, "models.verified.whisperkit-1.1.1-base")
+        XCTAssertEqual(WhisperPreset.base.identifier, "openai_whisper-base")
+        XCTAssertEqual(WhisperPreset.base.tokenizer, "base")
+        XCTAssertEqual(WhisperPreset.turbo.tokenizer, "large-v3")
+        let keys = WhisperPreset.allCases.compactMap { ModelResource.whisper($0).verificationKey }
+        XCTAssertEqual(Set(keys).count, WhisperPreset.allCases.count)
+        for preset in WhisperPreset.allCases {
+            XCTAssertEqual(ModelResource.live(variant: .englishUS, target: .chinese, localTranslation: true,
+                                              automatic: true, preset: preset), [.whisper(preset)])
+            XCTAssertEqual(ModelResource.live(variant: .englishUS, target: .chinese, localTranslation: false,
+                                              automatic: false, preset: preset), [.speech(.englishUS)])
+        }
+    }
+
+    @MainActor
+    func testChangingAutomaticSpeechPresetPersistsAndInvalidatesThePreparationKey() throws {
+        let name = "whisper-preset-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let live = TranslationViewModel(defaults: defaults)
+        XCTAssertEqual(live.speechPreset, .base)
+        live.selectDirection(.automatic(.chinese))
+        let original = live.languageKey
+        live.selectSpeechPreset(.small)
+        XCTAssertNotEqual(live.languageKey, original)
+        let restored = TranslationViewModel(defaults: defaults)
+        XCTAssertEqual(restored.speechPreset, .small)
+        XCTAssertEqual(restored.languageKey, live.languageKey)
+        restored.selectSpeechPreset(.base)
+        XCTAssertEqual(restored.languageKey, original)
+    }
+
+    func testAutomaticSearchOffersEveryPresetAndSupportsModelNames() {
+        XCTAssertEqual(ModelResource.matchingWhisperPresets("英语", matchesLanguage: true), WhisperPreset.allCases)
+        XCTAssertEqual(ModelResource.matchingWhisperPresets("自动识别", matchesLanguage: false), WhisperPreset.allCases)
+        XCTAssertEqual(ModelResource.matchingWhisperPresets("whisper", matchesLanguage: false), WhisperPreset.allCases)
+        XCTAssertEqual(ModelResource.matchingWhisperPresets(" SMALL ", matchesLanguage: false), [.small])
+        XCTAssertEqual(ModelResource.matchingWhisperPresets("turbo", matchesLanguage: false), [.turbo])
+        XCTAssertEqual(ModelResource.matchingWhisperPresets("unknown-model", matchesLanguage: false), [])
+    }
+
+    @MainActor
+    func testWhisperSlotRegistersImmediatelyJoinsSamePresetAndRejectsAnotherUntilFinished() async throws {
+        let slot = WhisperLoadSlot<Int>()
+        var starts = 0
+        let request = try slot.start(.small, begin: { starts += 1; return UUID() }) { _ in 42 }
+        XCTAssertEqual(starts, 1)
+        XCTAssertEqual(slot.activePreset, .small)
+        let live = try slot.start(.small, begin: { starts += 1; return UUID() }) { _ in
+            XCTFail("The microphone session must join the manual request")
+            return -1
+        }
+        XCTAssertThrowsError(try slot.start(.turbo, begin: { starts += 1; return UUID() }) { _ in -2 })
+        XCTAssertEqual(starts, 1)
+        let first = try await request.value
+        let second = try await live.value
+        XCTAssertEqual(first, 42)
+        XCTAssertEqual(second, 42)
+        XCTAssertNil(slot.activePreset)
+        let failed = try slot.start(.turbo, begin: { UUID() }) { _ in throw PipelineError.message("retry") }
+        do {
+            _ = try await failed.value
+            XCTFail("Expected failed preparation")
+        } catch is PipelineError {}
+        XCTAssertNil(slot.activePreset)
+        let retry = try slot.start(.turbo, begin: { UUID() }) { _ in 7 }
+        let result = try await retry.value
+        XCTAssertEqual(result, 7)
+    }
+
     func testFluidCacheHitDoesNotSayDownloadingOrReportADownloadPercentage() {
         let cached = ModelResourceState.activity(for: .init(fractionCompleted: 0.5, phase: .downloading(completedFiles: 0, totalFiles: 0)))
         XCTAssertFalse(cached.label.contains("下载"))

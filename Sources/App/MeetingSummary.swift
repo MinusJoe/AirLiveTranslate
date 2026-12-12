@@ -45,7 +45,7 @@ enum MeetingSummary {
     }
 
     static func generate(_ minutes: MeetingMinutes, remote: MeetingConnection? = nil,
-                         progress: @MainActor (Int, Int) -> Void) async throws -> String {
+                         progress: @MainActor (Int, Int) throws -> Void) async throws -> String {
         let client: CustomMeetingModel?
         if let remote {
             let key = try MeetingKeychain.read(remote.endpoint(), slot: remote.credentialSlot ?? .legacy(.summary))
@@ -59,7 +59,8 @@ enum MeetingSummary {
         var result = MeetingFindings()
         for (index, chunk) in chunks.enumerated() {
             try Task.checkCancellation()
-            await progress(index + 1, chunks.count)
+            try await progress(index + 1, chunks.count)
+            try Task.checkCancellation()
             if let client {
                 let facts = try await client.findings(for: chunk)
                 for fact in facts { result.add(fact, from: minutes, allowedSources: chunk.sources) }

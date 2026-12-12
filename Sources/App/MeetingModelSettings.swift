@@ -11,7 +11,13 @@ final class MeetingModelPreferences: ObservableObject {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.storage),
            let saved = try? JSONDecoder().decode(ModelCatalog.self, from: data) {
-            catalog = saved
+            // Older versions could leave a selected private model missing
+            // from the picker after refreshing the provider's model list.
+            var restored = saved
+            for (index, service) in saved.services.enumerated() {
+                restored.services[index].models = saved.refreshedModels(for: service.id, listed: service.models)
+            }
+            catalog = restored
             retryKeyRemoval()
             return
         }
@@ -31,6 +37,57 @@ final class MeetingModelPreferences: ObservableObject {
     }
 
     func remote(for use: ModelUse) -> MeetingConnection? { catalog.connection(for: use) }
+    var travelLocalOnly: Bool { catalog.travelLocalOnly == true }
+    func setTravelLocalOnly(_ enabled: Bool) throws {
+        var next = catalog
+        next.travelLocalOnly = enabled ? true : nil
+        try store(next)
+    }
+    func translationConnection(_ tool: TranslationTool) -> MeetingConnection? {
+        catalog.profile(for: tool).connection
+    }
+    func instructions(for tool: TranslationTool) -> String { catalog.wording?[tool]?.instructions ?? "" }
+    var automaticFallback: Bool { catalog.useAutomaticFallback ?? true }
+
+    func setAutomaticFallback(_ value: Bool) throws {
+        var next = catalog
+        next.useAutomaticFallback = value
+        try store(next)
+    }
+
+    func configure(_ tool: TranslationTool, route: TranslationModelRoute) throws {
+        var next = catalog
+        try next.assign(route, to: tool)
+        try store(next)
+    }
+
+    func chooseModel(_ id: String, from provider: SavedModelService, for tool: TranslationTool) throws {
+        guard let index = catalog.services.firstIndex(where: { $0.id == provider.id }),
+              catalog.services[index].config == provider.config else {
+            throw PipelineError.message("提供商已变更，请重新选择。")
+        }
+        let value = id.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, value.count <= 256, !value.contains(where: \.isNewline) else {
+            throw PipelineError.message("请输入有效的模型 ID。")
+        }
+        var next = catalog
+        next.services[index].rememberIfUnlisted(value)
+        try next.assign(.provider(ModelChoice(serviceID: provider.id, model: value)), to: tool)
+        try store(next)
+    }
+
+    func configure(_ tool: TranslationTool, wording: TranslationWording) throws {
+        var next = catalog
+        var settings = next.wording ?? [:]
+        settings[tool] = wording.normalized
+        next.wording = settings
+        try store(next)
+    }
+
+    private func store(_ next: ModelCatalog) throws {
+        defaults.set(try JSONEncoder().encode(next), forKey: Self.storage)
+        catalog = next
+    }
     func provider(for use: ModelUse) -> SummaryProvider { remote(for: use) == nil ? .apple : .custom }
     var provider: SummaryProvider { provider(for: .summary) }
     var connection: MeetingConnection { remote(for: .summary) ?? MeetingConnection() }
@@ -47,13 +104,23 @@ final class MeetingModelPreferences: ObservableObject {
         let sameEndpoint = (try old?.config.endpoint()) == endpoint
         let slot = (sameEndpoint ? old?.config.credentialSlot : nil) ?? .profile(UUID())
         service.config.credentialSlot = slot
-        if !sameEndpoint { service.legacyAliases = [] }
+        if sameEndpoint {
+            service.manualModels = old?.manualModels
+            service.models = catalog.refreshedModels(for: service.id, listed: service.models)
+        } else {
+            service.legacyAliases = []
+            if old != nil, let previous = service.manualModels {
+                let privateIDs = Set(previous)
+                service.models.removeAll { privateIDs.contains($0) }
+            }
+            service.manualModels = nil
+        }
         service.models = service.options
         var next = catalog
         if let index { next.services[index] = service } else { next.services.append(service) }
         // A different URL is a new destination. Require each use to choose it explicitly.
         if let old, !sameEndpoint {
-            next.choices = next.choices.filter { $0.value.serviceID != service.id }
+            next.disconnect(service.id)
             try next.retireKeys(of: old)
         }
         if useForAll {

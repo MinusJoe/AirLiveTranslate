@@ -8,28 +8,45 @@ import UIKit
 final class TranslationWorkspace: ObservableObject {
     struct Disclosure: Identifiable {
         let id: UUID
+        let tool: TranslationTool
         let connection: MeetingConnection
+        var reversingMemory = false
+        var detail: String {
+            if reversingMemory {
+                return "回译会把这条已保存的个人译文及匹配术语、场景和风格指令发送到 \(connection.baseURL)，使用 \(connection.model)。不会发送整份记忆库。"
+            }
+            let scope = tool == .liveCamera
+                ? "本次实时相机会持续发送画面中稳定识别的高亮文字。"
+                : "本次\(tool.title)会发送待译文字及已启用的上下文。"
+            return scope + "匹配的术语、场景和翻译风格指令会一起发送到 \(connection.baseURL)，使用 \(connection.model)。图片、视频、文件和录音留在本机。"
+        }
     }
 
     let listener: TranslationViewModel
+    private let defaults: UserDefaults
     @Published var source: AppLanguage? { didSet { if source != oldValue { resetContext(); invalidateText() } } }
     @Published var target: AppLanguage { didSet { if target != oldValue { resetContext(); invalidateText() } } }
     @Published var input = "" { didSet { if oldValue != input { invalidateText() } } }
     @Published private(set) var result = ""
+    @Published private(set) var partial = ""
+    @Published private(set) var personalMatch: PersonalTranslationMatch?
+    private let personalLibrary: PersonalTranslationLibrary?
+    @Published private(set) var responseStatus = ""
+    @Published private(set) var firstResponseSeconds: Double?
     @Published private(set) var back = ""
     @Published private(set) var alternative = ""
     @Published private(set) var detected: AppLanguage?
     @Published private(set) var working = false
     @Published var notice = ""
     @Published var disclosure: Disclosure?
-    @Published var preferences = TranslationPreferences.load() {
-        didSet { preferences.save(); resetContext(); invalidateText() }
+    @Published var preferences: TranslationPreferences {
+        didSet { preferences.save(defaults); resetContext(); invalidateText() }
     }
-    @Published var preferLocal = UserDefaults.standard.bool(forKey: "desk.preferLocal") {
-        didSet { UserDefaults.standard.set(preferLocal, forKey: "desk.preferLocal"); resetContext(); invalidateText() }
+    @Published var preferLocal: Bool {
+        didSet { defaults.set(preferLocal, forKey: "desk.preferLocal"); resetContext(); invalidateText() }
     }
-    @Published var saveHistory = UserDefaults.standard.object(forKey: "desk.saveHistory") as? Bool ?? true {
-        didSet { UserDefaults.standard.set(saveHistory, forKey: "desk.saveHistory") }
+    @Published var saveHistory: Bool {
+        didSet { defaults.set(saveHistory, forKey: "desk.saveHistory") }
     }
     @Published private(set) var journal = TranslationJournal()
     private let speech = AVSpeechSynthesizer()
@@ -37,15 +54,23 @@ final class TranslationWorkspace: ObservableObject {
     private var runID = UUID()
     private var generation = UUID()
     private var pool: TextTranslationPool?
-    private var poolConnection: MeetingConnection?
+    private let health = TranslationHealthStore()
+    private var poolProfile: TranslationProfile?
+    private var poolTool: TranslationTool?
     private var approval: CheckedContinuation<Void, Error>?
-    private var approved: MeetingConnection?
+    private var approved: (tool: TranslationTool, profile: TranslationProfile)?
     private var pendingID: UUID?
     private var storageReady = true
     private let location: URL
 
-    init(listener: TranslationViewModel) {
+    init(listener: TranslationViewModel, defaults: UserDefaults = .standard,
+         personalLibrary: PersonalTranslationLibrary? = nil) {
         self.listener = listener
+        self.defaults = defaults
+        self.personalLibrary = personalLibrary ?? (defaults === UserDefaults.standard ? .shared : nil)
+        preferences = TranslationPreferences.load(defaults)
+        preferLocal = defaults.bool(forKey: "desk.preferLocal")
+        saveHistory = defaults.object(forKey: "desk.saveHistory") as? Bool ?? true
         source = nil
         target = listener.target
         location = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -57,13 +82,27 @@ final class TranslationWorkspace: ObservableObject {
         }
     }
 
-    var connection: MeetingConnection? { preferLocal ? nil : listener.modelPreferences.remote(for: .live) }
+    var connection: MeetingConnection? { connection(for: .text) }
+
+    func connection(for tool: TranslationTool) -> MeetingConnection? {
+        profile(for: tool).connection
+    }
+
+    func profile(for tool: TranslationTool) -> TranslationProfile {
+        listener.modelPreferences.catalog.profile(for: tool, localOnly: preferLocal && tool.isDesk)
+    }
+
+    func routeChanged(_ tool: TranslationTool) {
+        if tool == .text { invalidateText() }
+        if poolTool == tool || disclosure?.tool == tool || approved?.tool == tool { resetContext() }
+    }
 
     func resetContext() {
         generation = UUID()
         pool?.cancel()
         pool = nil
-        poolConnection = nil
+        poolProfile = nil
+        poolTool = nil
         approved = nil
         resolve(false)
     }
@@ -77,8 +116,9 @@ final class TranslationWorkspace: ObservableObject {
         if allow { waiter?.resume() } else { waiter?.resume(throwing: CancellationError()) }
     }
 
-    private func authorize(_ remote: MeetingConnection) async throws {
-        guard approved != remote else { return }
+    private func authorize(_ profile: TranslationProfile, tool: TranslationTool, reversingMemory: Bool = false) async throws {
+        guard let remote = profile.connection else { return }
+        if !reversingMemory, tool != .liveCamera, approved?.tool == tool, approved?.profile == profile { return }
         guard approval == nil else { throw PipelineError.message("请先处理上一次翻译确认。") }
         let id = UUID()
         try await withTaskCancellationHandler {
@@ -86,7 +126,7 @@ final class TranslationWorkspace: ObservableObject {
             try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, Error>) in
                 approval = waiter
                 pendingID = id
-                disclosure = Disclosure(id: id, connection: remote)
+                disclosure = Disclosure(id: id, tool: tool, connection: remote, reversingMemory: reversingMemory)
             }
         } onCancel: {
             Task { @MainActor [weak self] in
@@ -94,8 +134,21 @@ final class TranslationWorkspace: ObservableObject {
             }
         }
         try Task.checkCancellation()
-        guard connection == remote else { throw CancellationError() }
-        approved = remote
+        guard self.profile(for: tool) == profile else { throw CancellationError() }
+        if tool != .liveCamera && !reversingMemory { approved = (tool, profile) }
+    }
+
+    /// A continuous camera run has its own lifetime and a fresh disclosure.
+    /// Its OCR snippets never become context for the next tool.
+    func authorizeSession(for tool: TranslationTool) async throws -> TextTranslationPool {
+        let start = generation
+        let settings = profile(for: tool)
+        try await authorize(settings, tool: tool)
+        try Task.checkCancellation()
+        guard start == generation, profile(for: tool) == settings else { throw CancellationError() }
+        return try TextTranslationPool(connection: settings.connection, use: .live, contextual: false,
+                                       instructions: settings.instructions, automaticFallback: settings.automaticFallback,
+                                       healthStore: health)
     }
 
     func detectLanguage(_ text: String) -> AppLanguage? {
@@ -106,37 +159,63 @@ final class TranslationWorkspace: ObservableObject {
         return AppLanguage(rawValue: code) ?? AppLanguage(rawValue: String(code.prefix(while: { $0 != "-" })))
     }
 
-    func translate(_ text: String, detected: AppLanguage? = nil) async throws -> String {
+    func translate(_ text: String, detected: AppLanguage? = nil, tool: TranslationTool = .text,
+                   onPartial: TranslationPartialHandler? = nil) async throws -> String {
         guard let from = source ?? detected ?? detectLanguage(text) else {
             if !text.contains(where: \.isLetter) { return text }
             throw PipelineError.message("语种未确定，请手动选择原文语言。")
         }
-        return try await render(text, from: from, to: target, reverse: false)
+        return try await render(text, from: from, to: target, reverse: false, tool: tool, onPartial: onPartial)
     }
 
-    private func render(_ text: String, from: AppLanguage, to: AppLanguage, reverse: Bool) async throws -> String {
+    private func render(_ text: String, from: AppLanguage, to: AppLanguage, reverse: Bool,
+                        tool: TranslationTool = .text, onPartial: TranslationPartialHandler? = nil) async throws -> String {
         try Task.checkCancellation()
         guard text.count <= 4000 else { throw PipelineError.message("单段文字最多 4000 字，长文请用文档翻译。") }
         if from == to { return text }
+        // Check before requesting consent or reading a remote credential.
+        // A typed sentence always keeps its original wording in the editor.
+        let saved = tool == .text && !reverse
+            ? personalLibrary?.match(text, source: from, target: to, preferences: preferences) : nil
+        if let saved, saved.isExact {
+            personalMatch = saved
+            return saved.entry.translated
+        }
         let token = generation
-        let remote = connection
-        if pool != nil && poolConnection != remote {
+        let settings = profile(for: tool)
+        if pool != nil && (poolProfile != settings || poolTool != tool) {
             resetContext()
             throw CancellationError()
         }
-        if let remote { try await authorize(remote) }
+        try await authorize(settings, tool: tool, reversingMemory: reverse && personalMatch?.isExact == true)
         try Task.checkCancellation()
-        guard generation == token, remote == connection else { throw CancellationError() }
+        guard generation == token, settings == profile(for: tool) else { throw CancellationError() }
         let route: TextTranslationPool
         if !reverse, let current = pool { route = current }
         else {
-            route = try TextTranslationPool(connection: remote, use: .live)
-            if !reverse { pool = route; poolConnection = remote }
+            route = try TextTranslationPool(connection: settings.connection, use: .live,
+                                            instructions: settings.instructions, automaticFallback: settings.automaticFallback,
+                                            healthStore: health, usePersonalMemory: false)
+            if !reverse { pool = route; poolProfile = settings; poolTool = tool }
         }
         defer { if reverse { route.cancel() } }
-        let value = try await route.translate(text, from: from, to: to)
+        if tool == .text {
+            route.onStatusChange = { [weak self] state, seconds in
+                guard let self, self.generation == token, settings == self.profile(for: tool), !Task.isCancelled else { return }
+                self.responseStatus = state
+                self.firstResponseSeconds = seconds
+            }
+        }
+        let value = try await route.translate(text, from: from, to: to, onPartial: onPartial)
         try Task.checkCancellation()
-        guard token == generation, remote == connection else { throw CancellationError() }
+        guard token == generation, settings == profile(for: tool) else { throw CancellationError() }
+        if tool == .text {
+            responseStatus = route.streamStatus
+            firstResponseSeconds = route.firstResponseSeconds
+            if let saved, personalLibrary?.isCurrent(saved, original: text, source: from, target: to) == true {
+                personalMatch = saved
+            }
+        }
         guard !value.isEmpty else { throw PipelineError.message("翻译没有返回内容。") }
         return value
     }
@@ -147,6 +226,10 @@ final class TranslationWorkspace: ObservableObject {
         run = nil
         working = false
         result = ""
+        personalMatch = nil
+        partial = ""
+        responseStatus = ""
+        firstResponseSeconds = nil
         detected = nil
         back = ""
         alternative = ""
@@ -157,6 +240,9 @@ final class TranslationWorkspace: ObservableObject {
         run?.cancel()
         run = nil
         working = false
+        partial = ""
+        responseStatus = ""
+        firstResponseSeconds = nil
         resetContext()
     }
 
@@ -168,28 +254,85 @@ final class TranslationWorkspace: ObservableObject {
             return
         }
         cancelText()
-        if !reverse { result = ""; back = ""; alternative = "" }
+        back = ""
+        if !reverse { result = ""; alternative = ""; personalMatch = nil }
         detected = from
         notice = ""
         let id = runID
         working = true
         run = Task { [weak self] in
             guard let self else { return }
-            defer { if runID == id { working = false; run = nil } }
+            defer { if runID == id { working = false; run = nil; partial = "" } }
             do {
+                let settings = profile(for: .text)
+                let showDraft: TranslationPartialHandler = { [weak self] value in
+                    guard let self, self.runID == id, settings == self.profile(for: .text), !Task.isCancelled else { return }
+                    self.partial = value
+                }
                 if reverse {
-                    let translation = try await render(result, from: target, to: from, reverse: true)
+                    let translation = try await render(result, from: target, to: from, reverse: true, onPartial: showDraft)
                     if id == runID { back = translation }
                 } else {
-                    let translation = try await translate(text, detected: from)
+                    let translation = try await translate(text, detected: from, onPartial: showDraft)
                     guard runID == id else { return }
                     result = translation
                     if from == target { notice = "原文和目标语种相同，已保留原文。" }
                     record(text, translated: translation, kind: .text, detected: from)
                 }
             } catch is CancellationError { }
-            catch { if runID == id { notice = error.localizedDescription } }
+            catch { if runID == id { notice = error.localizedDescription; responseStatus = "" } }
         }
+    }
+
+    func useComparison(_ text: String, original: String, from: AppLanguage, to: AppLanguage, label: String) {
+        guard !working, input.trimmingCharacters(in: .whitespacesAndNewlines) == original,
+              to == target, (source ?? detectLanguage(original)) == from, !text.isEmpty else { return }
+        cancelText()
+        detected = from
+        result = text
+        personalMatch = nil
+        alternative = ""
+        back = ""
+        responseStatus = label
+        notice = ""
+        record(original, translated: text, kind: .text, detected: from)
+    }
+
+    func textReviewSelection(id: UUID = UUID()) -> RepairSelection? {
+        let original = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !working, !result.isEmpty, !original.isEmpty, let from = detected, from != target else { return nil }
+        let line = RepairLine(id: id, original: original, translated: result, source: from, target: target)
+        return RepairSelection(line: line, tool: .text)
+    }
+
+    func adoptPersonalMemory(_ match: PersonalTranslationMatch, entry: PersonalTranslationEntry) {
+        guard match == personalMatch, match.canAdopt, entry == match.entry, let from = detected,
+              personalLibrary?.isCurrent(match, original: input, source: from, target: target) == true,
+              let selected = textReviewSelection() else {
+            notice = "原文或记忆已改变，请重新翻译。"
+            return
+        }
+        let candidate = CaptionRepairCandidate(original: match.query, translated: entry.translated, warnings: [])
+        if adoptRepair(candidate, for: selected) {
+            responseStatus = "已采用个人记忆中的译文"
+        }
+    }
+
+    func adoptRepair(_ candidate: CaptionRepairCandidate, for selected: RepairSelection) -> Bool {
+        guard selected.tool == .text, textReviewSelection(id: selected.id)?.line == selected.line,
+              candidate.isChange(from: selected.line) else { return false }
+        stopVoice()
+        cancelText()
+        input = candidate.original
+        detected = selected.line.source
+        result = candidate.translated
+        personalMatch = nil
+        alternative = ""
+        back = ""
+        responseStatus = "已采用新译文"
+        notice = ""
+        record(candidate.original, translated: candidate.translated, kind: .text, detected: selected.line.source)
+        return true
     }
 
     func offerSceneWording() {
@@ -232,6 +375,7 @@ final class TranslationWorkspace: ObservableObject {
     func acceptAlternative() {
         guard !working, !alternative.isEmpty else { return }
         result = alternative
+        personalMatch = nil
         alternative = ""
         back = ""
         record(input, translated: result, kind: .text, detected: detected)

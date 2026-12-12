@@ -24,6 +24,13 @@ final class MediaTranslationJob: ObservableObject {
     private var work: Task<Void, Never>?
     private var reader: MediaTranslationReader?
     private weak var translationWorkspace: TranslationWorkspace?
+    private(set) var translatedWith: TranslationProfile?
+    private var requestedProfile: TranslationProfile?
+
+    func canResumeTranslation(in workspace: TranslationWorkspace) -> Bool {
+        translationLanguage == workspace.target && translatedWith == workspace.profile(for: .media) &&
+            timeline.translatedCount < timeline.cues.count
+    }
 
     var busy: Bool { phase != nil }
     func canReuseTranscript(source: AppLanguage?) -> Bool {
@@ -151,6 +158,7 @@ final class MediaTranslationJob: ObservableObject {
         phase = reuse ? .translating : .recognizing
         status = reuse ? "正在翻译字幕…" : "正在检查 Whisper Base…"
         workspace.resetContext()
+        requestedProfile = workspace.profile(for: .media)
         translationWorkspace = workspace
         work = Task { [weak self] in
             guard let self else { return }
@@ -158,33 +166,39 @@ final class MediaTranslationJob: ObservableObject {
             do {
                 try self.check(id)
                 if reuse {
-                    let missingOnly = self.translationLanguage == to && self.timeline.translatedCount < self.timeline.cues.count
+                    let missingOnly = self.canResumeTranslation(in: workspace)
                     let count = self.timeline.cues.count
                     // Only filling a missing cue is non-destructive. Keep an
                     // existing translation, its language and save flag intact
                     // until the complete replacement has been approved and read.
-                    var staged: [String] = []
-                    for index in 0..<count {
-                        try self.check(id)
-                        if missingOnly && !self.timeline.cues[index].translated.isEmpty { continue }
-                        let text = try await self.translate(index, workspace: workspace, target: to, id: id)
-                        try self.check(id)
-                        if missingOnly {
+                    if missingOnly {
+                        let skipped = try await MediaSubtitleRepair.fill(self.timeline.cues, translate: { index in
+                            try self.check(id)
+                            return try await self.translate(index, workspace: workspace, target: to, id: id)
+                        }, commit: { index, text in
                             self.timeline.setTranslation(text, at: index)
                             self.saved = false
                             self.progress = Double(self.timeline.translatedCount) / Double(count)
-                        } else {
+                        })
+                        try self.check(id)
+                        if let pack = skipped.pack { self.translationFailed(pack) }
+                        else if skipped.unidentified { self.warning = "部分片段语种未确定，可指定原文语言后重新识别。" }
+                    } else {
+                        var staged: [String] = []
+                        for index in 0..<count {
+                            try self.check(id)
+                            let text = try await self.translate(index, workspace: workspace, target: to, id: id)
+                            try self.check(id)
                             staged.append(text)
                             self.progress = Double(staged.count) / Double(count)
                         }
-                    }
-                    if !missingOnly {
                         try self.check(id)
                         guard let replacement = self.timeline.replacingTranslations(with: staged) else {
                             throw PipelineError.message("新字幕不完整，已保留原有译文。")
                         }
                         self.timeline = replacement
                         self.translationLanguage = to
+                        self.translatedWith = self.requestedProfile
                         self.saved = false
                     }
                 } else {
@@ -223,6 +237,7 @@ final class MediaTranslationJob: ObservableObject {
         timeline = MediaSubtitleTimeline()
         originalLanguage = from
         translationLanguage = to
+        translatedWith = requestedProfile
         saved = false
         finishedReading = false
         status = "正在识别并翻译…"
@@ -274,10 +289,11 @@ final class MediaTranslationJob: ObservableObject {
 
     private func translate(_ index: Int, workspace: TranslationWorkspace, target: AppLanguage, id: UUID) async throws -> String {
         let cue = timeline.cues[index]
-        guard workspace.source == originalLanguage, workspace.target == target else { throw CancellationError() }
+        guard workspace.source == originalLanguage, workspace.target == target,
+              requestedProfile == workspace.profile(for: .media) else { throw CancellationError() }
         let result: String
         if cue.source == target { result = cue.original }
-        else { result = try await workspace.translate(cue.original, detected: cue.source) }
+        else { result = try await workspace.translate(cue.original, detected: cue.source, tool: .media) }
         try check(id)
         guard workspace.source == originalLanguage, workspace.target == target else { throw CancellationError() }
         guard !result.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -303,5 +319,44 @@ final class MediaTranslationJob: ObservableObject {
         else if original.count > 40_000 || translated.count > 40_000 {
             warning = "历史记录只保留前 4 万字，完整字幕可另行导出。"
         }
+    }
+}
+
+/// Only a same-language, same-profile repair may commit cue by cue. Skip a
+/// known missing language pair for this pass, never an authorization failure,
+/// provider failure or cancellation. A later pass checks installed packs anew.
+@MainActor
+enum MediaSubtitleRepair {
+    struct Skipped {
+        var pack: MissingTranslationPack?
+        var unidentified = false
+    }
+
+    static func fill(_ cues: [MediaCue], translate: @MainActor (Int) async throws -> String,
+                     commit: @MainActor (Int, String) -> Void) async throws -> Skipped {
+        var unavailable = Set<AppLanguage>()
+        var skipped = Skipped()
+        for (index, cue) in cues.enumerated() where cue.translated.isEmpty {
+            try Task.checkCancellation()
+            guard let source = cue.source else {
+                // Auto-detection has already tried the recognizer and the text.
+                if cue.original.contains(where: \.isLetter) { skipped.unidentified = true }
+                else { commit(index, cue.original) }
+                continue
+            }
+            guard !unavailable.contains(source) else { continue }
+            do {
+                let text = try await translate(index)
+                try Task.checkCancellation()
+                commit(index, text)
+            } catch let pack as MissingTranslationPack {
+                try Task.checkCancellation()
+                unavailable.insert(source)
+                // Prefer an actionable download over an unsupported pair.
+                if skipped.pack?.supported != true { skipped.pack = pack }
+            }
+        }
+        try Task.checkCancellation()
+        return skipped
     }
 }

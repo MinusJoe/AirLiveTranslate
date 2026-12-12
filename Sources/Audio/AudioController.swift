@@ -9,6 +9,21 @@ struct AudioSnapshot {
     var outputName = "尚未检查"
     var farFieldSupported = false
     var farFieldEnabled = false
+    var fallbackReason: String?
+    var hardwareSampleRate: Double = 0
+    var inputChannelCount: Int = 0
+    var inputModeLabel: String {
+        switch microphone {
+        case .headset: return farFieldEnabled ? "耳机远场" : "耳机普通收音"
+        case .phone: return "iPhone 麦克风"
+        default: return "未收音"
+        }
+    }
+    var farFieldStatus: String {
+        guard microphone == .headset else { return "不适用" }
+        if farFieldEnabled { return "已启用" }
+        return farFieldSupported ? "支持，未启用" : "当前输入未提供"
+    }
     var output = OutputCapability()
     var detail = "开始听译时检查输入与输出。"
 }
@@ -19,6 +34,16 @@ final class AudioController {
     private var engine = AVAudioEngine()
     private var player = AVAudioPlayerNode()
     private let synthesizer = AVSpeechSynthesizer()
+    private var liveReplay: LiveReplayLease?
+    private var replaySynthesizer: AVSpeechSynthesizer?
+    private var stretchedPlayer: AVAudioPlayerNode?
+    private var replayStretch: AVAudioUnitTimePitch?
+    private var activePlayer: AVAudioPlayerNode {
+        if let liveReplay, liveReplay.speed != .normal, let stretchedPlayer { return stretchedPlayer }
+        return player
+    }
+    private var preparedSpeech: PreparedSpeech?
+    private(set) var lastSpeechUsedPrefetch = false
     private var capturedAudio: BufferedMicrophoneAudio?
     private var synthesisContinuation: SpeechPCMProducer.Stream.Continuation?
     private var playbackCompletionContinuation: AsyncThrowingStream<Void, Error>.Continuation?
@@ -43,12 +68,15 @@ final class AudioController {
     private var inputRetry = HeadsetInputRetry()
     private var routeWatch: Task<Void, Never>?
     private var handoffRequested = false
-    private var requiresFarField = false
+    private var fieldPolicy = ListeningFieldPolicy.off
+    private var requiresFarField: Bool { fieldPolicy == .required }
+    private var micNegotiation = AutomaticMicNegotiation(requestingFarField: false)
     private var partnerSpeaker = false
     private var selectedSide: OutputSide = .both
     private var playbackGeneration = UUID()
     private var routeGeneration = UUID()
     private(set) var snapshot = AudioSnapshot()
+    private(set) var rawInputDB: Float?
 
     init() { synthesizer.usesApplicationAudioSession = true }
 
@@ -62,6 +90,29 @@ final class AudioController {
     static func requestPermission() async -> Bool {
         await withCheckedContinuation { continuation in
             AVAudioApplication.requestRecordPermission { granted in continuation.resume(returning: granted) }
+        }
+    }
+
+    private func activateCapture(source: CaptureSource, farField: Bool, mixWithOthers: Bool) throws {
+        var options: AVAudioSession.CategoryOptions
+        switch source {
+        case .phone: options = [.allowBluetoothA2DP]
+        case .headset: options = [.allowBluetoothHFP]
+        case .automatic: options = [.allowBluetoothHFP, .allowBluetoothA2DP]
+        }
+        if farField {
+            guard #available(iOS 26.2, *) else {
+                throw PipelineError.message("耳机远场收音需要 iOS 26.2 或更新版本。")
+            }
+            options.insert(.farFieldInput)
+        }
+        if mixWithOthers { options.insert(.mixWithOthers) }
+        if session.category != .playAndRecord || session.mode != .default || session.categoryOptions != options {
+            try session.setCategory(.playAndRecord, mode: .default, options: options)
+        }
+        if !ownsActiveSession {
+            try session.setActive(true)
+            ownsActiveSession = true
         }
     }
 
@@ -79,41 +130,39 @@ final class AudioController {
         captureRequired = true
         followsDevices = allowPhoneOnly && source != .headset
         automaticInput = source == .automatic
-        requiresFarField = source == .headset && farField
-        var options: AVAudioSession.CategoryOptions = []
-        if requiresFarField {
-            guard #available(iOS 26.2, *) else {
-                throw PipelineError.message("耳机远场收音需要 iOS 26.2 或更新版本。可主动选择手机麦克风备用。")
+        fieldPolicy = ListeningFieldPolicy(source: source, farField: farField)
+        let requestField: Bool
+        if #available(iOS 26.2, *) { requestField = fieldPolicy != .off }
+        else {
+            guard !requiresFarField else {
+                throw PipelineError.message("耳机远场收音需要 iOS 26.2 或更新版本。未切换到手机。")
             }
-            options = [.allowBluetoothHFP, .farFieldInput]
-        } else if source == .automatic {
-            options = [.allowBluetoothHFP, .allowBluetoothA2DP]
-        } else if source == .headset {
-            options = [.allowBluetoothHFP]
-        } else {
-            options = [.allowBluetoothA2DP]
+            requestField = false
         }
-        if mixWithOthers { options.insert(.mixWithOthers) }
-        if session.category != .playAndRecord || session.mode != .default || session.categoryOptions != options {
-            try session.setCategory(.playAndRecord, mode: .default, options: options)
-        }
-        if !ownsActiveSession {
-            try session.setActive(true)
-            ownsActiveSession = true
+        micNegotiation = AutomaticMicNegotiation(requestingFarField: requestField)
+        do { try activateCapture(source: source, farField: requestField, mixWithOthers: mixWithOthers) }
+        catch {
+            try Task.checkCancellation()
+            try checkSession()
+            guard automaticInput, requestField else {
+                if requiresFarField {
+                    throw PipelineError.message("系统拒绝耳机远场收音，未切换到手机。" + error.localizedDescription)
+                }
+                throw error
+            }
+            micNegotiation.useOrdinary(reason: "系统未接受远场请求，已使用耳机普通收音。")
+            try activateCapture(source: source, farField: false, mixWithOthers: mixWithOthers)
         }
         if automaticInput, session.preferredInput?.portType == .builtInMic {
             try? session.setPreferredInput(nil)
         }
-        let bluetoothHint: RoutePortIdentity? = originalOutput.flatMap { port in
-            source == .headset && Self.isBluetooth(port) ? Self.identity(port) : nil
-        }
-        var negotiation = CaptureRouteNegotiation(selectedHeadphones: bluetoothHint)
+        let bluetoothHint: RoutePortIdentity? = originalOutput.flatMap { Self.isBluetooth($0) ? Self.identity($0) : nil }
+        var negotiation = CaptureRouteNegotiation(selectedHeadphones: source == .headset ? bluetoothHint : nil)
         let deadline = ProcessInfo.processInfo.systemUptime + 5
         var triedStereo = false
         var preferenceError: String?
-        var candidateUID: String?
-        var candidateSince = 0.0
         var unavailableHeadsetUID: String?
+        var headsetMismatch = false
         repeat {
             try Task.checkCancellation()
             try checkSession()
@@ -122,21 +171,35 @@ final class AudioController {
             let active = route.inputs.count == 1 ? route.inputs.first : nil
             let output = route.outputs.count == 1 ? route.outputs.first : nil
             let available = session.availableInputs ?? []
-            var preferred = automaticInput ? Self.preferredHeadset(in: available, output: output, active: active) : nil
-            if let candidate = preferred {
-                if candidate.uid != candidateUID { candidateUID = candidate.uid; candidateSince = now }
-                if followsDevices, now - candidateSince >= 2,
-                   active?.uid != candidate.uid || output.map(Self.isHeadphone) != true {
-                    unavailableHeadsetUID = candidate.uid
+            let field = Self.fieldCapabilities(active)
+            var preferred: RoutePortIdentity?
+            if automaticInput {
+                // Switching categories can temporarily replace A2DP with the
+                // receiver before HFP is routed. Don't select an unrelated mic
+                // while the user's original Bluetooth output is negotiating.
+                let useHint = output.map(Self.isHeadphone) != true ? bluetoothHint : nil
+                preferred = Self.preferredHeadset(in: available, output: output, active: active, hint: useHint)
+                let bluetooth = useHint != nil || output.map(Self.isBluetooth) == true
+                    || available.contains { $0.uid == preferred?.uid && Self.isBluetooth($0) }
+                switch micNegotiation.next(candidateUID: preferred?.uid, activeUID: active?.uid,
+                                           headphones: output.map(Self.isHeadphone) == true,
+                                           bluetooth: bluetooth, supported: field.supported,
+                                           enabled: field.enabled, now: now) {
+                case .waitForInventory:
+                    try await Task.sleep(for: .milliseconds(50))
+                    continue
+                case .retryOrdinary:
+                    // No tap is installed during negotiation. Only the optional
+                    // preference changes; the strict route cannot enter here.
+                    try activateCapture(source: source, farField: false, mixWithOthers: mixWithOthers)
+                    negotiation = CaptureRouteNegotiation(selectedHeadphones: nil)
+                    triedStereo = false
+                    continue
+                case .headset: break
+                case .phone:
+                    unavailableHeadsetUID = preferred?.uid
+                    preferred = nil
                 }
-                if unavailableHeadsetUID == candidate.uid {
-                    if active?.uid == candidate.uid && output.map(Self.isHeadphone) == true {
-                        unavailableHeadsetUID = nil
-                    } else { preferred = nil }
-                }
-            } else {
-                candidateUID = nil
-                unavailableHeadsetUID = nil
             }
             let resolved: CaptureSource = automaticInput ? (preferred == nil ? .phone : .headset) : source
             if resolved != selectedSource || (preferred != nil && negotiation.target?.uid != preferred?.uid) {
@@ -153,13 +216,17 @@ final class AudioController {
                 catch { preferenceError = error.localizedDescription }
             }
             let privateOutput = output.flatMap { Self.isHeadphone($0) ? $0.uid : nil }
+            if requiresFarField, let matched, privateOutput != nil {
+                headsetMismatch = !matched.matchesHeadphones(output.map(Self.identity),
+                                                            microphones: inputs.map(Self.identity))
+            } else { headsetMismatch = false }
             if let selected, matched?.uid == selected.uid, privateOutput != nil,
                (side != .both || probeStereo), !triedStereo {
                 triedStereo = true
                 requestStereoIfSupported()
             }
             let subtitlesOnly = followsDevices && privateOutput == nil && resolved == .phone
-            let ok = (!requiresFarField || Self.farFieldEnabled(active)) &&
+            let ok = !headsetMismatch && fieldPolicy.accepts(supported: field.supported, enabled: field.enabled) &&
                 (subtitlesOnly || side == .both || (privateOutput != nil && inspectRoute().output.permits(side)))
             let outputUID = subtitlesOnly ? output?.uid : privateOutput
             if negotiation.ready(input: matched?.uid, output: outputUID, capabilitiesOK: ok, now: now) {
@@ -179,7 +246,9 @@ final class AudioController {
                 reason = "系统未切换到“" + (negotiation.target?.name ?? source.name) + "”。"
             } else if !snapshot.output.isHeadphones {
                 reason = "请将系统音频输出切换到耳机。"
-            } else if requiresFarField && !snapshot.farFieldEnabled {
+            } else if headsetMismatch {
+                reason = "无法确认收音和播放使用同一副耳机，请重新选择耳机。未切换到手机。"
+            } else if !fieldPolicy.accepts(supported: snapshot.farFieldSupported, enabled: snapshot.farFieldEnabled) {
                 reason = snapshot.farFieldSupported ? "系统尚未启用耳机远场收音。" : "当前耳机路由未提供远场收音。"
             } else if !snapshot.output.permits(side) {
                 reason = "当前录放音路由未提供指定耳侧，请在设置中选择双耳后重试。"
@@ -191,13 +260,12 @@ final class AudioController {
             throw PipelineError.message(details)
         }
         try validateRoute()
-        snapshot.microphone = selectedSource
-        if snapshot.output.isHeadphones {
-            try configureOutputGraph()
-            snapshot.detail = "\(snapshot.inputName) 收音 · \(snapshot.outputName) 播放"
-        } else {
-            snapshot.detail = "iPhone 收音 · 仅显示字幕"
+        if selectedSource == .phone, let unavailableHeadsetUID {
+            inputRetry.deferUnreachable(unavailableHeadsetUID, routed: snapshot.output.isHeadphones,
+                                        now: ProcessInfo.processInfo.systemUptime)
         }
+        if snapshot.output.isHeadphones { try configureOutputGraph() }
+        updateCaptureSnapshot()
         return snapshot
     }
 
@@ -211,7 +279,7 @@ final class AudioController {
         selectedSource = .phone
         observeSession()
         selectedSide = .both
-        requiresFarField = false
+        fieldPolicy = .off
         captureRequired = true
         phoneInputOnly = true
         try session.setCategory(.record, mode: .default, options: [])
@@ -231,6 +299,9 @@ final class AudioController {
                     expectedInputUID = mic.uid
                     snapshot.hasBeenChecked = true
                     snapshot.inputName = mic.portName
+                    snapshot.microphone = .phone
+                    snapshot.hardwareSampleRate = session.sampleRate
+                    snapshot.inputChannelCount = session.inputNumberOfChannels
                     snapshot.outputName = "仅收音"
                     snapshot.detail = "使用 iPhone 麦克风，点喇叭时播放译文。"
                     try validateRoute()
@@ -297,10 +368,12 @@ final class AudioController {
         return snapshot
     }
 
-    func start(side: OutputSide, onDeviceChange: (@MainActor () -> Void)? = nil,
+    func start(side: OutputSide, onInputStatus: (@MainActor (AudioSnapshot) -> Void)? = nil,
+               onDeviceChange: (@MainActor () -> Void)? = nil,
                onLevel: @escaping @MainActor (Float) -> Void,
                onRouteFailure: @escaping @MainActor (String) -> Void)
         throws -> BufferedMicrophoneAudio {
+        try Task.checkCancellation()
         try checkSession()
         if !phoneInputOnly && playbackFormat != nil {
             guard inspectRoute().output.permits(side) else {
@@ -318,6 +391,7 @@ final class AudioController {
         let token = routeGeneration
         let canFollow = followsDevices
         let meter = InputLevelMeter()
+        rawInputDB = nil
         engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable [weak self] buffer, _ in
             // A new hardware format can arrive before the route notification. Do not
             // put it in the old FIFO: doing so terminates its reader before the handoff.
@@ -336,31 +410,53 @@ final class AudioController {
                 return
             }
             if let level = meter.measure(buffer) {
-                Task { @MainActor in onLevel(level) }
+                let decibels = meter.lastDecibels
+                Task { @MainActor in
+                    guard let self, self.routeGeneration == token else { return }
+                    self.rawInputDB = decibels
+                    onLevel(level)
+                }
             }
         }
         tapInstalled = true
         engine.prepare()
         try engine.start()
         try validateRoute()
-        observeRoute(onDeviceChange: onDeviceChange, onFailure: onRouteFailure)
+        if !phoneInputOnly { updateCaptureSnapshot() }
+        observeRoute(onInputStatus: onInputStatus, onDeviceChange: onDeviceChange, onFailure: onRouteFailure)
         return capture
+    }
+
+    /// A model load can finish before the pending hardware-change callback.
+    /// Validate the live route again before publishing the new conversation.
+    func validateOpeningCapture(_ fifo: BufferedMicrophoneAudio) throws {
+        try Task.checkCancellation()
+        try validateRoute()
+        guard capturedAudio === fifo, tapInstalled, engine.isRunning, hardwareFormatsMatch else {
+            throw PipelineError.message("收音设备在模型加载期间发生变化，请重新开始。")
+        }
     }
 
     /// A route may move between negotiation and engine.start(), before observers
     /// are installed. Retry this narrow race without starting a new listening session.
-    func startListening(source: CaptureSource, side: OutputSide, mixWithOthers: Bool = false,
+    func startListening(source: CaptureSource, side: OutputSide, mixWithOthers: Bool = false, farField: Bool = true,
+                        beforeStart: @MainActor () throws -> Void = {},
+                        onInputStatus: (@MainActor (AudioSnapshot) -> Void)? = nil,
                         onDeviceChange: @escaping @MainActor () -> Void,
                         onLevel: @escaping @MainActor (Float) -> Void,
                         onFailure: @escaping @MainActor (String) -> Void) async throws -> BufferedMicrophoneAudio {
         for attempt in 1...3 {
             let initial = session.currentRoute
             do {
-                _ = try await configure(source: source, side: side, allowPhoneOnly: true, mixWithOthers: mixWithOthers)
+                _ = try await configure(source: source, side: side, farField: farField, allowPhoneOnly: true,
+                                        mixWithOthers: mixWithOthers)
                 try Task.checkCancellation()
-                return try start(side: side, onDeviceChange: onDeviceChange, onLevel: onLevel, onRouteFailure: onFailure)
+                try beforeStart()
+                return try start(side: side, onInputStatus: onInputStatus, onDeviceChange: onDeviceChange,
+                                 onLevel: onLevel, onRouteFailure: onFailure)
             } catch {
                 try Task.checkCancellation()
+                if error is ControlReadinessError || error is CancellationError { throw error }
                 try checkSession()
                 let current = session.currentRoute
                 let moved = initial.inputs.first?.uid != current.inputs.first?.uid || initial.outputs.first?.uid != current.outputs.first?.uid
@@ -372,45 +468,155 @@ final class AudioController {
         throw PipelineError.message("音频设备尚未就绪。")
     }
 
-    func speak(_ text: String, language: AppLanguage, rate: Float,
-               onFirstBufferScheduled: (@MainActor () -> Void)? = nil) async throws {
+    /// Take only the output, after verifying the exact route already running.
+    /// No category, preferred rate, input tap or engine connection changes.
+    func beginLiveReplay(side: OutputSide, speed: ReplaySpeed) throws -> UUID {
         try Task.checkCancellation()
-        guard let playbackFormat else { throw PipelineError.message("音频尚未启动。") }
+        guard liveReplay == nil, let output = expectedOutputUID else {
+            throw PipelineError.message("当前没有空闲的耳机播放通道。")
+        }
+        let lease = LiveReplayLease(route: routeGeneration, outputUID: output, side: side, speed: speed)
+        try validateLiveReplay(lease, id: lease.id)
+        // A failed preflight leaves the current live utterance intact.
+        stopAllPlayback()
+        if speed != .normal {
+            replayStretch?.reset()
+            replayStretch?.rate = speed.multiplier
+        }
+        liveReplay = lease
+        return lease.id
+    }
+
+    func endLiveReplay(_ id: UUID) {
+        guard liveReplay?.id == id else { return }
+        stopAllPlayback()
+    }
+
+    private func validateLiveReplay(_ lease: LiveReplayLease, id: UUID?) throws {
         try validateRoute()
+        guard ownsActiveSession, !handoffRequested, !phoneInputOnly, !partnerSpeaker,
+              (captureRequired && tapInstalled && capturedAudio != nil) || mixingSourcePlayback,
+              engine.isRunning, playbackFormat != nil, hardwareFormatsMatch,
+              player.engine === engine, expectedOutputUID == lease.outputUID,
+              lease.accepts(id, route: routeGeneration, outputUID: session.currentRoute.outputs.first?.uid,
+                            selected: selectedSide, output: inspectRoute().output) else {
+            throw PipelineError.message("当前耳机或耳侧尚未就绪，无法边听译边补听。")
+        }
+        if lease.speed != .normal, stretchedPlayer?.engine !== engine || replayStretch?.engine !== engine {
+            throw PipelineError.message("当前输出不支持变速补听。")
+        }
+    }
+
+    private func validatePlayback(_ id: UUID?) throws {
+        guard liveReplay?.id == id else { throw CancellationError() }
+        if let liveReplay { try validateLiveReplay(liveReplay, id: id) }
+        else { try validateRoute() }
+    }
+
+    private func beginPacketStream(_ id: UUID?) throws -> AVAudioPlayerNode {
+        try Task.checkCancellation()
+        try validatePlayback(id)
+        // Alternating replay is strictly serial, even with a valid lease.
+        guard playbackCompletionContinuation == nil else { throw CancellationError() }
+        return activePlayer
+    }
+
+    private func speechKey(id: UUID, text: String, language: AppLanguage, voice: AVSpeechSynthesisVoice,
+                           rate: Float, format: AVAudioFormat) -> PreparedSpeech.Key? {
+        guard liveReplay == nil, captureRequired || mixingSourcePlayback, !partnerSpeaker, !phoneInputOnly, engine.isRunning,
+              hardwareFormatsMatch,
+              snapshot.output.permits(selectedSide), let output = expectedOutputUID else { return nil }
+        return PreparedSpeech.Key(id: id, text: text, language: language, voiceID: voice.identifier, rate: rate,
+                                  route: routeGeneration, output: output, side: selectedSide, format: format)
+    }
+
+    func prepareSpeech(id: UUID, text: String, language: AppLanguage, rate: Float) {
+        guard !Task.isCancelled, let format = playbackFormat,
+              let voice = AVSpeechSynthesisVoice(language: language.speechLocale),
+              let key = speechKey(id: id, text: text, language: language, voice: voice, rate: rate, format: format)
+        else { cancelPreparedSpeech(); return }
+        do { try validateRoute() } catch { cancelPreparedSpeech(); return }
+        guard preparedSpeech?.key != key else { return }
+        cancelPreparedSpeech()
+        guard let prepared = PreparedSpeech(key: key) else { return }
+        preparedSpeech = prepared
+        prepared.start(voice: voice)
+    }
+
+    func cancelPreparedSpeech() {
+        preparedSpeech?.cancel()
+        preparedSpeech = nil
+    }
+
+    func speak(_ text: String, language: AppLanguage, rate: Float, preparedID: UUID? = nil, liveReplayID: UUID? = nil,
+               onFirstBufferScheduled: (@MainActor () -> Void)? = nil) async throws {
+        let output = try beginPacketStream(liveReplayID)
+        lastSpeechUsedPrefetch = false
+        var candidate = preparedSpeech
+        preparedSpeech = nil
+        defer { candidate?.cancel() }
+        guard let playbackFormat else { throw PipelineError.message("音频尚未启动。") }
         guard let voice = AVSpeechSynthesisVoice(language: language.speechLocale) else {
             throw PipelineError.message("没有所选语言的系统语音，请在系统设置中安装对应声音。")
         }
         guard text.count <= 1800 else { throw PipelineError.oversizedSegment }
         let token = UUID()
         playbackGeneration = token
-        // Bound producer lead by duration (512 × 80 ms in live mode), independent of
-        // the often tiny fragments delivered by AVSpeechSynthesizer.write.
-        let pair = SpeechPCMProducer.Stream.makeStream(bufferingPolicy: .bufferingOldest(512))
+        let packets: SpeechPCMProducer.Stream
         let completions = AsyncThrowingStream<Void, Error>.makeStream(bufferingPolicy: .bufferingOldest(4))
         playbackCompletionContinuation = completions.continuation
-        synthesisContinuation = pair.continuation
         var completionIterator = completions.stream.makeAsyncIterator()
-        let producer = SpeechPCMProducer(format: playbackFormat, side: selectedSide, live: captureRequired || mixingSourcePlayback,
-                                         continuation: pair.continuation)
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = voice
-        utterance.rate = min(max(rate, 0.35), 0.65)
-        synthesizer.write(utterance, toBufferCallback: producer.receive)
+        if let preparedID,
+           let key = speechKey(id: preparedID, text: text, language: language, voice: voice, rate: rate, format: playbackFormat),
+           let ready = candidate?.take(matching: key) {
+            packets = ready
+            lastSpeechUsedPrefetch = true
+        } else {
+            candidate?.cancel()
+            // Normal synthesis retains its own lead bound and tiny-chunk handling.
+            // Keep 80 ms live packets for fast route cancellation. A longer
+            // manual chunk can use the same 32 MiB ceiling as paused replay.
+            let capacity: Int
+            if liveReplayID != nil {
+                capacity = SpeechPCMProducer.replayPacketCapacity(playbackFormat)
+            } else { capacity = 512 }
+            let pair = SpeechPCMProducer.Stream.makeStream(bufferingPolicy: .bufferingOldest(capacity))
+            packets = pair.stream
+            synthesisContinuation = pair.continuation
+            let producer = SpeechPCMProducer(format: playbackFormat, side: selectedSide,
+                                             live: captureRequired || mixingSourcePlayback,
+                                             continuation: pair.continuation)
+            let utterance = AVSpeechUtterance(string: text)
+            utterance.voice = voice
+            utterance.rate = min(max(rate, 0.35), 0.65)
+            if liveReplayID != nil {
+                // Do not enqueue behind a live synthesizer still cancelling.
+                let voiceEngine = replaySynthesizer ?? AVSpeechSynthesizer()
+                voiceEngine.usesApplicationAudioSession = true
+                replaySynthesizer = voiceEngine
+                voiceEngine.write(utterance, toBufferCallback: producer.receive)
+            } else {
+                synthesizer.write(utterance, toBufferCallback: producer.receive)
+            }
+        }
+        // Release a missed buffer before the first callback can warm the next
+        // sentence. An accepted stream now owns only the packets being played.
+        candidate = nil
         var inFlight = 0
         var started = false
         var scheduledFinalBuffer = false
         do {
-            for try await packet in pair.stream {
+            for try await packet in packets {
                 try Task.checkCancellation()
                 guard playbackGeneration == token else { throw CancellationError() }
-                try validateRoute()
+                try validatePlayback(liveReplayID)
                 guard engine.isRunning else { throw PipelineError.message("当前音频引擎已停止。") }
-                player.scheduleBuffer(packet.buffer, completionCallbackType: packet.completionType) { _ in
+                output.scheduleBuffer(packet.buffer, completionCallbackType: packet.completionType) { _ in
                     completions.continuation.yield(())
                 }
                 if packet.isFinal { scheduledFinalBuffer = true }
                 hasScheduledSpeech = true
-                if !player.isPlaying { player.play() }
+                if !output.isPlaying { output.play() }
                 if !started {
                     started = true
                     onFirstBufferScheduled?()
@@ -429,9 +635,10 @@ final class AudioController {
             }
             try Task.checkCancellation()
             guard playbackGeneration == token else { throw CancellationError() }
+            if liveReplayID != nil { try validatePlayback(liveReplayID) }
             guard scheduledFinalBuffer else { throw PipelineError.message("语音播放未完成。") }
         } catch {
-            if playbackGeneration == token { stopSpeech() }
+            if playbackGeneration == token { stopAllPlayback() }
             throw error
         }
         if playbackGeneration == token {
@@ -442,16 +649,16 @@ final class AudioController {
         }
     }
 
-    /// Only after private output routing is confirmed and capture has stopped.
-    /// Stream the original into the very same side-isolated playback graph as TTS.
-    func playOriginal(_ samples: [Int16]) async throws {
-        try Task.checkCancellation()
-        guard !samples.isEmpty, !captureRequired, !mixingSourcePlayback, !partnerSpeaker,
+    /// Only paused playback or an explicit live microphone replay may use the
+    /// original. A screen-audio or Control Center session never owns raw clips.
+    func playOriginal(_ samples: [Int16], liveReplayID: UUID? = nil) async throws {
+        let output = try beginPacketStream(liveReplayID)
+        guard !samples.isEmpty, !mixingSourcePlayback, !partnerSpeaker,
+              !captureRequired || (liveReplayID != nil && !session.categoryOptions.contains(.mixWithOthers)),
               let playbackFormat, engine.isRunning, let inputFormat = AVAudioFormat(
                 standardFormatWithSampleRate: Double(OriginalSpeechArchive.sampleRate), channels: 1) else {
-            throw PipelineError.message("请先暂停听译并连接耳机，再回听原声。")
+            throw PipelineError.message("当前没有可用的耳机原声回听通道。")
         }
-        try validateRoute()
         let token = UUID()
         playbackGeneration = token
         let converter = PCMConverter(to: playbackFormat)
@@ -462,13 +669,13 @@ final class AudioController {
         func schedule(_ buffer: AVAudioPCMBuffer, final: Bool) async throws {
             try Task.checkCancellation()
             guard playbackGeneration == token, engine.isRunning else { throw CancellationError() }
-            try validateRoute()
+            try validatePlayback(liveReplayID)
             try PCMUtilities.isolate(buffer, side: selectedSide)
-            player.scheduleBuffer(buffer, completionCallbackType: final ? .dataPlayedBack : .dataConsumed) { _ in
+            output.scheduleBuffer(buffer, completionCallbackType: final ? .dataPlayedBack : .dataConsumed) { _ in
                 completions.continuation.yield(())
             }
             hasScheduledSpeech = true
-            if !player.isPlaying { player.play() }
+            if !output.isPlaying { output.play() }
             scheduled += 1
             if scheduled >= 4 {
                 guard try await iterator.next() != nil else { throw CancellationError() }
@@ -477,7 +684,8 @@ final class AudioController {
         }
         do {
             var last: AVAudioPCMBuffer?
-            let blockSize = OriginalSpeechArchive.sampleRate / 5
+            let blockSize = liveReplayID == nil ? OriginalSpeechArchive.sampleRate / 5
+                : OriginalSpeechArchive.sampleRate * 80 / 1_000
             for offset in stride(from: 0, to: samples.count, by: blockSize) {
                 try Task.checkCancellation()
                 let count = min(blockSize, samples.count - offset)
@@ -503,25 +711,40 @@ final class AudioController {
             }
             try Task.checkCancellation()
             guard playbackGeneration == token else { throw CancellationError() }
-            try validateRoute()
+            try validatePlayback(liveReplayID)
             hasScheduledSpeech = false
             playbackCompletionContinuation?.finish()
             playbackCompletionContinuation = nil
         } catch {
-            if playbackGeneration == token { stopSpeech() }
+            if playbackGeneration == token { stopAllPlayback() }
             throw error
         }
     }
 
     func stopSpeech() {
+        // A delayed cancellation from the automatic speaker cannot silence a
+        // newer manual replay. Route loss always calls stopAllPlayback instead.
+        guard liveReplay == nil else { return }
+        stopAllPlayback()
+    }
+
+    private func stopAllPlayback() {
+        let wasStretched = liveReplay.map { $0.speed != .normal } ?? false
+        liveReplay = nil
+        cancelPreparedSpeech()
+        lastSpeechUsedPrefetch = false
         hasScheduledSpeech = false
         playbackGeneration = UUID()
         synthesisContinuation?.finish(throwing: CancellationError())
         synthesisContinuation = nil
         synthesizer.stopSpeaking(at: .immediate)
+        replaySynthesizer?.stopSpeaking(at: .immediate)
+        replaySynthesizer = nil
         playbackCompletionContinuation?.finish(throwing: CancellationError())
         playbackCompletionContinuation = nil
         if player.engine != nil { player.stop() }
+        if let stretchedPlayer, stretchedPlayer.engine != nil { stretchedPlayer.stop() }
+        if wasStretched { replayStretch?.reset() }
     }
 
     func finishTurnCapture(keepingSessionActive: Bool = false) {
@@ -586,7 +809,7 @@ final class AudioController {
             sessionFailureHandler = nil
             sessionFailure = nil
         }
-        stopSpeech()
+        stopAllPlayback()
         if tapInstalled {
             engine.inputNode.removeTap(onBus: 0)
             tapInstalled = false
@@ -595,6 +818,8 @@ final class AudioController {
         capturedAudio?.discard()
         capturedAudio = nil
         playbackFormat = nil
+        stretchedPlayer = nil
+        replayStretch = nil
         expectedHardwareOutput = nil
         expectedInputUID = nil
         expectedOutputUID = nil
@@ -603,6 +828,8 @@ final class AudioController {
         phoneInputOnly = false
         followsDevices = false
         automaticInput = false
+        fieldPolicy = .off
+        micNegotiation = AutomaticMicNegotiation(requestingFarField: false)
         if !keepingSessionActive { inputRetry = HeadsetInputRetry() }
         engine = AVAudioEngine()
         player = AVAudioPlayerNode()
@@ -628,6 +855,18 @@ final class AudioController {
         engine.attach(player)
         if replaySpeed == .normal {
             engine.connect(player, to: engine.mainMixerNode, format: format)
+            if captureRequired || mixingSourcePlayback {
+                // Build before engine.start(). The normal live path stays
+                // direct; only non-1x manual playback uses the second input.
+                let alternate = AVAudioPlayerNode()
+                let stretch = AVAudioUnitTimePitch()
+                engine.attach(alternate)
+                engine.attach(stretch)
+                engine.connect(alternate, to: stretch, format: format)
+                engine.connect(stretch, to: engine.mainMixerNode, format: format)
+                stretchedPlayer = alternate
+                replayStretch = stretch
+            }
         } else {
             // Use time stretching rather than changing PCM sample-rate metadata or
             // multiplying the nonlinear AVSpeechUtterance.rate control.
@@ -655,9 +894,14 @@ final class AudioController {
                                          hasLeftRightLabels: stereoLabels,
                                          systemMono: UIAccessibility.isMonoAudioEnabled,
                                          isHeadphones: route.outputs.count == 1 && output.map(Self.isHeadphone) == true)
-        if #available(iOS 26.2, *), let capability = input?.bluetoothMicrophoneExtension?.farFieldCapture {
-            result.farFieldSupported = capability.isSupported
-            result.farFieldEnabled = capability.isEnabled
+        if captureRequired, let input {
+            if input.portType == .builtInMic { result.microphone = .phone }
+            else if Self.accepts(input, source: .headset) { result.microphone = .headset }
+            result.hardwareSampleRate = session.sampleRate
+            result.inputChannelCount = session.inputNumberOfChannels
+            let capabilities = Self.fieldCapabilities(input)
+            result.farFieldSupported = capabilities.supported
+            result.farFieldEnabled = capabilities.enabled
         }
         result.detail = result.output.supportsSingleEar ? "检测到独立左右声道；物理听感仍需确认" : "当前路由未确认独立左右声道，仅可选择双耳"
         return result
@@ -680,13 +924,13 @@ final class AudioController {
     }
 
     private static func preferredHeadset(in available: [AVAudioSessionPortDescription], output: AVAudioSessionPortDescription?,
-                                         active: AVAudioSessionPortDescription?) -> RoutePortIdentity? {
+                                         active: AVAudioSessionPortDescription?, hint: RoutePortIdentity? = nil) -> RoutePortIdentity? {
         if output?.portType == .headphones {
             if let active, active.portType == .headsetMic { return identity(active) }
             let wired = available.filter { $0.portType == .headsetMic }
             return wired.count == 1 ? identity(wired[0]) : nil
         }
-        let routedHeadset = output.flatMap { isHeadphone($0) ? identity($0) : nil }
+        let routedHeadset = output.flatMap { isHeadphone($0) ? identity($0) : nil } ?? hint
         return preferredListeningMic(headsets: available.filter { accepts($0, source: .headset) }.map(identity),
                                      output: routedHeadset, active: active.flatMap { accepts($0, source: .headset) ? identity($0) : nil })
     }
@@ -707,26 +951,61 @@ final class AudioController {
             && (!captureRequired || capturedAudio?.format == inputFormat)
     }
 
-    private func requestAvailableHeadset() {
+    private func requestAvailableHeadset(report: (@MainActor (AudioSnapshot) -> Void)?) {
         guard automaticInput, selectedSource == .phone else { return }
         let inputs = session.availableInputs ?? []
         let route = session.currentRoute
         let candidate = Self.preferredHeadset(in: inputs, output: route.outputs.first, active: route.inputs.first)
         guard inputRetry.shouldRequest(candidate?.uid, routed: Self.headphonesSelected, now: ProcessInfo.processInfo.systemUptime),
               let candidate, let port = inputs.first(where: { $0.uid == candidate.uid }) else { return }
-        try? session.setPreferredInput(port)
+        do { try session.setPreferredInput(port) }
+        catch {
+            updateCaptureSnapshot(reason: "系统未接受耳机麦克风切换，正在使用 iPhone 麦克风。", report: report)
+        }
     }
 
     private func requestHandoff(_ action: @MainActor () -> Void) {
         guard !handoffRequested else { return }
         handoffRequested = true
-        stopSpeech()
+        stopAllPlayback()
         action()
     }
 
-    private static func farFieldEnabled(_ port: AVAudioSessionPortDescription?) -> Bool {
-        if #available(iOS 26.2, *) { return port?.bluetoothMicrophoneExtension?.farFieldCapture.isEnabled == true }
-        return false
+    private static func fieldCapabilities(_ port: AVAudioSessionPortDescription?) -> (supported: Bool, enabled: Bool) {
+        if #available(iOS 26.2, *), let field = port?.bluetoothMicrophoneExtension?.farFieldCapture {
+            return (field.isSupported, field.isEnabled)
+        }
+        return (false, false)
+    }
+
+    /// Only report the route we validated. The port UID may stay unchanged
+    /// when the system starts or stops processing distant speech.
+    private func updateCaptureSnapshot(reason: String? = nil, report: (@MainActor (AudioSnapshot) -> Void)? = nil) {
+        guard captureRequired, !phoneInputOnly else { return }
+        let route = session.currentRoute
+        guard let input = route.inputs.first, input.uid == expectedInputUID,
+              let output = route.outputs.first, output.uid == expectedOutputUID else { return }
+        let capabilities = Self.fieldCapabilities(input)
+        let old = snapshot
+        snapshot.inputName = input.portName
+        snapshot.outputName = output.portName
+        snapshot.microphone = selectedSource
+        snapshot.hardwareSampleRate = session.sampleRate
+        snapshot.inputChannelCount = session.inputNumberOfChannels
+        snapshot.farFieldSupported = capabilities.supported
+        snapshot.farFieldEnabled = capabilities.enabled
+        let fallback = micNegotiation.reason(for: selectedSource, policy: fieldPolicy,
+                                             supported: capabilities.supported, enabled: capabilities.enabled)
+        snapshot.fallbackReason = reason ?? (selectedSource == .phone ? old.fallbackReason ?? fallback : fallback)
+        let mode = snapshot.inputModeLabel
+        let outputDetail = snapshot.output.isHeadphones ? "\(output.portName) 播放" : "仅显示字幕"
+        snapshot.detail = "\(mode) · \(outputDetail)"
+        if let fallbackReason = snapshot.fallbackReason { snapshot.detail += "。\(fallbackReason)" }
+        if old.detail != snapshot.detail || old.farFieldSupported != snapshot.farFieldSupported ||
+            old.farFieldEnabled != snapshot.farFieldEnabled || old.inputName != snapshot.inputName ||
+            old.hardwareSampleRate != snapshot.hardwareSampleRate || old.inputChannelCount != snapshot.inputChannelCount {
+            report?(snapshot)
+        }
     }
 
     private func requestStereoIfSupported() {
@@ -777,12 +1056,16 @@ final class AudioController {
         if selectedSide != .both && !inspectRoute().output.permits(selectedSide) {
             throw PipelineError.message("当前耳机声道无法单独向所选耳侧播放。请检查声道或选择双耳。")
         }
-        if captureRequired && requiresFarField && !Self.farFieldEnabled(route.inputs.first) {
-            throw PipelineError.message("系统已停用耳机远场收音。" + routeSummary())
+        if captureRequired && requiresFarField {
+            let field = Self.fieldCapabilities(route.inputs.first)
+            guard fieldPolicy.accepts(supported: field.supported, enabled: field.enabled) else {
+                throw PipelineError.message("系统已停用耳机远场收音，未切换到手机。" + routeSummary())
+            }
         }
     }
 
-    private func observeRoute(onDeviceChange: (@MainActor () -> Void)? = nil,
+    private func observeRoute(onInputStatus: (@MainActor (AudioSnapshot) -> Void)? = nil,
+                              onDeviceChange: (@MainActor () -> Void)? = nil,
                               onFailure: @escaping @MainActor (String) -> Void) {
         sessionFailureHandler = onFailure
         let token = routeGeneration
@@ -791,20 +1074,40 @@ final class AudioController {
                                          .AVAudioEngineConfigurationChange,
                                          UIAccessibility.monoAudioStatusDidChangeNotification]
         if followsDevices { names.append(AVAudioSession.availableInputsChangeNotification) }
-        if followsDevices, let onDeviceChange {
+        if followsDevices || requiresFarField {
             // Re-read the active route, including just after observer installation.
             // Some Bluetooth notifications precede the HFP/A2DP inventory update.
             routeWatch = Task { @MainActor [weak self] in
                 while !Task.isCancelled {
                     do {
                         guard let self, self.routeGeneration == token, self.sessionFailure == nil else { return }
-                        if self.needsDeviceSwitch {
+                        if let onDeviceChange, self.needsDeviceSwitch {
                             self.requestHandoff(onDeviceChange)
                             return
                         }
-                        if self.session.category == .playAndRecord { self.requestAvailableHeadset() }
+                        if self.requiresFarField {
+                            // Strict mode must never keep recording through a
+                            // fallback, even without a route-change notification.
+                            do {
+                                try self.validateRoute()
+                                guard self.engine.isRunning, self.hardwareFormatsMatch else {
+                                    throw PipelineError.message("耳机远场收音已中断或音频格式改变，未切换到手机。")
+                                }
+                            }
+                            catch {
+                                self.snapshot = self.inspectRoute()
+                                self.snapshot.detail = error.localizedDescription
+                                self.stopAllPlayback()
+                                onFailure(error.localizedDescription + " 已暂停，请手动恢复。")
+                                return
+                            }
+                        }
+                        if self.session.category == .playAndRecord {
+                            self.updateCaptureSnapshot(report: onInputStatus)
+                            self.requestAvailableHeadset(report: onInputStatus)
+                        }
                     }
-                    do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                    do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
                 }
             }
         }
@@ -829,19 +1132,21 @@ final class AudioController {
                     do { try self.validateRoute() } catch { invalid = error.localizedDescription }
                     let running = self.engine.isRunning
                     let formatsOK = invalid == nil && running && self.hardwareFormatsMatch
-                    let playerStopped = signal == .engineChanged && self.hasScheduledSpeech && !self.player.isPlaying
+                    let playerStopped = signal == .engineChanged && self.hasScheduledSpeech && !self.activePlayer.isPlaying
                     if playerStopped, self.followsDevices, invalid == nil, let onDeviceChange {
                         self.requestHandoff(onDeviceChange)
                         return
                     }
-                    if signal == .routeChanged, self.followsDevices, formatsOK { self.requestAvailableHeadset() }
+                    if signal == .routeChanged, formatsOK {
+                        self.updateCaptureSnapshot(report: onInputStatus)
+                        if self.followsDevices { self.requestAvailableHeadset(report: onInputStatus) }
+                    }
                     let reason = signal.pauseReason(routeFailure: invalid, engineRunning: running, formatMatches: formatsOK)
                         ?? (playerStopped ? "系统重新配置音频引擎时中止了当前播报。" : nil)
                     if let reason {
-                        self.snapshot.inputName = self.session.currentRoute.inputs.first?.portName ?? "无输入"
-                        self.snapshot.outputName = self.session.currentRoute.outputs.first?.portName ?? "无输出"
+                        self.snapshot = self.inspectRoute()
                         self.snapshot.detail = reason
-                        self.stopSpeech()
+                        self.stopAllPlayback()
                         onFailure(reason + " 已暂停，请手动恢复。")
                     }
                 }
@@ -870,7 +1175,7 @@ final class AudioController {
                 Task { @MainActor in
                     guard let self, self.sessionObserverID == token, let reason = signal.immediateStop else { return }
                     self.sessionFailure = reason
-                    self.stopSpeech()
+                    self.stopAllPlayback()
                     self.sessionFailureHandler?(reason + " 已暂停，请手动恢复。")
                 }
             })
@@ -880,17 +1185,32 @@ final class AudioController {
 
 /// Used by one serial audio tap; throttles UI metering to roughly 10 Hz.
 final class InputLevelMeter: @unchecked Sendable {
-    private var samplesSinceUpdate = 0
+    private var window = InputMeterWindow()
+    var lastDecibels: Float? { window.lastDecibels }
 
     func measure(_ buffer: AVAudioPCMBuffer) -> Float? {
-        samplesSinceUpdate += Int(buffer.frameLength)
-        guard samplesSinceUpdate >= Int(buffer.format.sampleRate / 10),
-              let channel = buffer.floatChannelData?.pointee, buffer.frameLength > 0 else { return nil }
-        samplesSinceUpdate = 0
-        var squareSum: Float = 0
-        for index in 0..<Int(buffer.frameLength) { squareSum += channel[index] * channel[index] }
-        let rms = sqrt(squareSum / Float(buffer.frameLength))
-        let decibels = 20 * log10(max(rms, 0.00001))
-        return min(1, max(0, (decibels + 60) / 60))
+        let frames = Int(buffer.frameLength)
+        let count = Int(buffer.format.channelCount)
+        guard frames > 0, count > 0 else { return nil }
+        let interleaved = buffer.format.isInterleaved
+        let planes = interleaved ? 1 : count
+        let width = interleaved ? frames * count : frames
+        func energy<T>(_ channels: UnsafePointer<UnsafeMutablePointer<T>>, _ normalized: (T) -> Double) -> Double {
+            var sum = 0.0
+            for plane in 0..<planes {
+                let samples = channels[plane]
+                for index in 0..<width {
+                    let value = normalized(samples[index])
+                    sum += value * value
+                }
+            }
+            return sum
+        }
+        let sum: Double
+        if let channels = buffer.floatChannelData { sum = energy(channels) { Double($0) } }
+        else if let channels = buffer.int16ChannelData { sum = energy(channels) { Double($0) / 32_768 } }
+        else if let channels = buffer.int32ChannelData { sum = energy(channels) { Double($0) / 2_147_483_648 } }
+        else { return nil }
+        return window.append(squareSum: sum, frameCount: frames, channelCount: count, sampleRate: buffer.format.sampleRate)
     }
 }

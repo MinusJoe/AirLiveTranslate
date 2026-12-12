@@ -7,10 +7,12 @@ struct CounterDisplayView: View {
     @State private var pinnedID: UUID?
     @State private var supplement: Supplement?
     @State private var approvedSupplement: SupplementKey?
+    @State private var confirmSupplement = false
+    @State private var requestedSupplement: SupplementKey?
 
     private struct SupplementKey: Equatable {
         let text: CounterText?
-        let connection: MeetingConnection?
+        let profile: TranslationProfile
     }
     private struct SupplementRequest: Equatable {
         let key: SupplementKey
@@ -29,9 +31,9 @@ struct CounterDisplayView: View {
         let index = pinnedID.flatMap { id in rows.firstIndex { $0.id == id } } ?? rows.indices.last
         let row = index.map { rows[$0] }
         let key = row.map { CounterText($0, fallbackPartner: coordinator.language) }
-        let selection = SupplementKey(text: key, connection: coordinator.textConnection)
+        let selection = SupplementKey(text: key, profile: coordinator.textProfile)
         let extra = supplement?.key == selection ? supplement : nil
-        let allowed = selection.connection == nil || coordinator.phase == .capturing || approvedSupplement == selection
+        let allowed = selection.profile.connection == nil || coordinator.phase == .capturing || approvedSupplement == selection
         let partner = key?.partner ?? coordinator.language
         let controls = VStack(spacing: 4) {
             AdaptiveRow {
@@ -67,6 +69,10 @@ struct CounterDisplayView: View {
                     Image(airLive: .next).frame(width: 44, height: 44)
                 }.disabled((index ?? 0) + 1 >= rows.count).accessibilityLabel("下一句")
             }.font(.footnote)
+            if coordinator.phase == .capturing, coordinator.device == .headphones, let guest = coordinator.focusedGuest {
+                Label("仅自动播报" + VoiceParty.guest(guest).label, systemImage: "headphones")
+                    .font(.caption).foregroundStyle(AudioTheme.accent)
+            }
             if !coordinator.message.isEmpty {
                 Text(coordinator.message).font(.caption).foregroundStyle(AudioTheme.secondary)
             }
@@ -74,13 +80,18 @@ struct CounterDisplayView: View {
                 ModelPreparationStatus(library: coordinator.listener.modelLibrary, resources: coordinator.preparationResources)
             }
             if !allowed, let key, key.needsSupplement,
-               extra?.finished != true, let service = selection.connection {
-                Button("发送此句到 \(service.baseURL) 补译") { approvedSupplement = selection }.font(.caption)
+               extra?.finished != true, selection.profile.connection != nil {
+                Button("用提供商补译此句") {
+                    requestedSupplement = selection
+                    confirmSupplement = true
+                }.font(.caption)
             }
         }.padding(.horizontal, 12).padding(.vertical, 6)
         GeometryReader { bounds in
             VStack(spacing: 0) {
-                panel(language: partner, value: key?.foreign ?? extra?.foreign, key: key, finished: !allowed || extra?.finished == true)
+                panel(language: partner, value: key?.foreign ?? extra?.foreign, key: key,
+                      draft: coordinator.preview?.counterText(for: row, language: partner),
+                      finished: !allowed || extra?.finished == true)
                     .rotationEffect(.degrees(180))
                 ViewThatFits(in: .vertical) {
                     controls.fixedSize(horizontal: false, vertical: true)
@@ -90,7 +101,21 @@ struct CounterDisplayView: View {
                 .glassSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous), role: .panel)
                 .padding(.horizontal, 12)
                 .layoutPriority(1)
-                panel(language: .chinese, value: key?.chinese ?? extra?.chinese, key: key, finished: !allowed || extra?.finished == true)
+                panel(language: .chinese, value: key?.chinese ?? extra?.chinese, key: key,
+                      draft: coordinator.preview?.counterText(for: row, language: .chinese),
+                      finished: !allowed || extra?.finished == true)
+            }
+        }
+        .confirmationDialog("用提供商补译这句？", isPresented: $confirmSupplement,
+                            titleVisibility: .visible, presenting: requestedSupplement) { request in
+            Button("发送并补译") {
+                guard selection == request, coordinator.textProfile == request.profile else { return }
+                approvedSupplement = request
+            }
+            Button("取消", role: .cancel) {}
+        } message: { request in
+            if let service = request.profile.connection, let text = request.text {
+                Text("将「\(text.original)」、匹配术语和翻译风格指令发给 \(service.baseURL)，使用 \(service.model)。")
             }
         }
         .onChange(of: rows.last?.id) { _, _ in
@@ -104,7 +129,8 @@ struct CounterDisplayView: View {
                 if existing != nil { continue }
                 // A same-language reply can lack the other reader's language.
                 // This supplemental translation is for display only.
-                let text = try? await DialogueTextTranslation.translate(key.original, from: source, to: dest, connection: selection.connection)
+                guard !Task.isCancelled, coordinator.textProfile == selection.profile else { return }
+                let text = try? await DialogueTextTranslation.translate(key.original, from: source, to: dest, profile: selection.profile)
                 guard !Task.isCancelled else { return }
                 if dest == .chinese { result.chinese = text } else { result.foreign = text }
             }
@@ -113,14 +139,17 @@ struct CounterDisplayView: View {
         }
     }
 
-    private func panel(language: AppLanguage, value: String?, key: CounterText?, finished: Bool) -> some View {
+    private func panel(language: AppLanguage, value: String?, key: CounterText?, draft: String?, finished: Bool) -> some View {
         let originalOnly = key != nil && value == nil && key?.translationPending != true
             && (key?.needsSupplement == false || finished)
         return ScrollView {
             VStack(spacing: 12) {
                 Text(originalOnly ? originalLabel(language) : language.name)
                     .font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
-                if let text = value ?? (originalOnly ? key?.original : nil) {
+                if let draft, value == nil {
+                    Label("暂译", systemImage: "ellipsis").font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
+                    Text(draft).captionLine(scale: 1.6).textSelection(.enabled)
+                } else if let text = value ?? (originalOnly ? key?.original : nil) {
                     Text(text).captionLine(scale: 1.6).textSelection(.enabled)
                 } else if key != nil {
                     ProgressView()

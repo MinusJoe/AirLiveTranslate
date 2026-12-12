@@ -3,19 +3,24 @@ import SwiftUI
 struct LiveReplayButton: View {
     @ObservedObject var model: TranslationViewModel
     let caption: Caption
+    let review: () -> Void
 
     var body: some View {
-        if model.canReplay(caption) || model.hasOriginal(caption) {
+        let playable = model.canReplay(caption) || model.hasOriginal(caption)
+        if playable || caption.repairLine != nil {
             Menu {
                 LivePlaybackMenu(model: model, caption: caption)
+                if caption.repairLine != nil {
+                    Button("纠错与重译", systemImage: "wand.and.stars", action: review)
+                }
             } label: {
-                Image(systemName: "headphones")
+                Image(systemName: playable ? "headphones" : "ellipsis.circle")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(AudioTheme.accent)
                     .frame(minWidth: 44, minHeight: 44)
                     .contentShape(Rectangle())
             }
-            .accessibilityLabel(model.hasOriginal(caption) ? "回听原声或译音" : "回听译音")
+            .accessibilityLabel(playable ? "回听、纠错与重译" : "纠错与重译")
             .disabled(model.isBusy || model.dialogueOwnsAudio)
         }
     }
@@ -54,31 +59,5 @@ struct LivePlaybackMenu: View {
             .pickerStyle(.menu)
             .disabled(model.isReplaying)
         }
-    }
-}
-
-private struct ListeningReplayConfirmation: ViewModifier {
-    @ObservedObject var model: TranslationViewModel
-
-    func body(content: Content) -> some View {
-        content.confirmationDialog("暂停收音并回听？", isPresented: Binding(
-            get: { model.pendingListeningReplay != nil },
-            set: { if !$0 { model.pendingListeningReplay = nil } }
-        ), titleVisibility: .visible, presenting: model.pendingListeningReplay) { request in
-            Button("暂停并回听" + request.mode.rawValue) { model.performListeningReplay(request) }
-            Button("取消", role: .cancel) { model.pendingListeningReplay = nil }
-        } message: { request in
-            if request.following {
-                Text("按字幕顺序交替播放原声和译音，最多 20 条。没有完整音频的句子会跳过。结束后需手动恢复收音。")
-            } else {
-                Text("只通过耳机播放，结束后需手动恢复收音。")
-            }
-        }
-    }
-}
-
-extension View {
-    func livePlaybackConfirmation(_ model: TranslationViewModel) -> some View {
-        modifier(ListeningReplayConfirmation(model: model))
     }
 }

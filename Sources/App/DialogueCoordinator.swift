@@ -5,6 +5,24 @@ import Translation
 @MainActor
 final class DialogueCoordinator: ObservableObject {
     enum Phase { case idle, preparing, capturing, finishing, enrolling, externalPlayback, privatePlayback, editing }
+    struct StartRequest: Equatable {
+        let profile: TranslationProfile
+        let replacing: UUID?
+        var needsConfirmation: Bool { replacing != nil || !profile.allowsStart(approved: nil) }
+    }
+    var startRequest: StartRequest {
+        StartRequest(profile: textProfile, replacing: entries.isEmpty && minutes.lines.isEmpty ? nil : minutes.id)
+    }
+    struct SendApproval {
+        let title: String
+        let button: String
+        let text: String
+        let profile: TranslationProfile
+        let epoch: UUID
+        let phase: Phase
+        let send: @MainActor () -> Void
+    }
+    @Published var pendingSend: SendApproval?
     unowned let listener: TranslationViewModel
     let reply = ConversationReplyModel()
     @Published private(set) var language: AppLanguage
@@ -13,6 +31,8 @@ final class DialogueCoordinator: ObservableObject {
     private var initialReplyLanguage: AppLanguage
     @Published private(set) var device: DialogueDevice = .phone
     @Published private(set) var phase: Phase = .idle
+    @Published private(set) var bufferingOpening = false
+    private var openingFIFO: BufferedMicrophoneAudio?
     @Published private(set) var preparationResources: [ModelResource] = []
     @Published private(set) var entries: [DialogueEntry] = [] {
         didSet { cachedParagraphs = nil }
@@ -30,28 +50,50 @@ final class DialogueCoordinator: ObservableObject {
     @Published private var typingFallback: DialogueEditor?
     var canShowTypingFallback: Bool { typingFallback != nil }
     @Published private(set) var pendingSpeakers: [UUID: VoiceParty] = [:]
+    @Published private(set) var focusedGuest: Int?
+    @Published private(set) var preview: DialogueTranslationPreview?
+    var guestOptions: [Int] {
+        let bound = gallery.recognizedGuests
+        return DialogueEarItem.guests(in: entries, retaining: focusedGuest).filter { bound.contains($0) }
+    }
+    var translationStatus: String? {
+        guard phase == .capturing, sessionConnection != nil, let pool = translationPool else { return nil }
+        var status = pool.streamStatus
+        if !pool.usedLocalFallback, let seconds = pool.firstResponseSeconds, seconds.isFinite, seconds >= 0 {
+            status += String(format: " · 最近首响 %.2f 秒", seconds)
+        }
+        return status
+    }
     @Published var configuration: TranslationSession.Configuration?
     private var models: GroupSpeechAnalyzer?
     private let audio = AudioController()
     private var gallery = VoiceGallery()
     private var owner: [[Float]] = []
     private var history = DialogueTranscript(existing: [])
-    private(set) var minutes = MeetingMinutes()
+    let notebook = ListeningNotebook()
+    private var beganConversation = false
+    private(set) var minutes = MeetingMinutes() {
+        didSet { notebook.observe(minutes) }
+    }
+    var minutesForReview: MeetingMinutes { notebook.snapshot(minutes) }
     private var epoch = UUID()
     private var task: Task<Void, Never>?
     private var earWorker: Task<Void, Never>?
-    private var earQueue: [(id: UUID, text: String, language: AppLanguage)] = []
+    private var earQueue: [DialogueEarItem] = []
     private var earRun = UUID()
-    private var activeEarID: UUID?
-    private var assignments: [UUID: (request: UUID, source: AppLanguage, task: Task<Void, Never>)] = [:]
+    private var activeEar: DialogueEarItem?
+    private var assignments: [UUID: (request: UUID, source: AppLanguage, online: Bool, task: Task<Void, Never>)] = [:]
     @Published private(set) var devicePreference: DialogueDevice?
     private var translationPool: TextTranslationPool?
-    private var translationWorker: Task<Void, Never>?
+    private var translationWorker: (pool: TextTranslationPool, profile: TranslationProfile, task: Task<Void, Never>)?
     private var translationQueue = DialogueTranslationQueue()
-    private var sessionConnection: MeetingConnection?
-    var textConnection: MeetingConnection? {
-        phase == .idle ? listener.modelPreferences.remote(for: .dialogue) : sessionConnection
+    private static let localProfile = TranslationProfile(connection: nil, instructions: "", automaticFallback: false)
+    private var sessionProfile = DialogueCoordinator.localProfile
+    private var sessionConnection: MeetingConnection? { sessionProfile.connection }
+    var textProfile: TranslationProfile {
+        phase == .idle ? listener.modelPreferences.catalog.profile(for: .dialogue) : sessionProfile
     }
+    var textConnection: MeetingConnection? { textProfile.connection }
     private var preparePair: (AppLanguage, AppLanguage)?
     private var prepareWaiter: CheckedContinuation<Void, Error>?
     private var attempted = Set<LiveLanguagePair>()
@@ -69,6 +111,7 @@ final class DialogueCoordinator: ObservableObject {
         let initial = saved ?? ConversationTurn.partnerLanguage(source: listener.source, target: listener.target)
         initialReplyLanguage = initial
         language = initial
+        notebook.observe(minutes)
     }
 
     var realtimeBusy: Bool { listener.isBusy || listener.isRunning || listener.isReplaying }
@@ -112,22 +155,32 @@ final class DialogueCoordinator: ObservableObject {
         }
     }
 
-    func start(enrollment: Bool = false, additional: Bool = false) {
-        guard phase == .idle, listener.reserveDialogueAudio() else { return }
+    func start(enrollment: Bool = false, additional: Bool = false, approved: TranslationProfile? = nil,
+               replacing: UUID? = nil, keepQuestions: Bool = false) {
+        guard phase == .idle else { return }
+        if !enrollment, !textProfile.allowsStart(approved: approved) || startRequest.replacing != replacing {
+            message = "对话记录或翻译设置已变化，请重新确认后开始。"
+            return
+        }
+        guard listener.reserveDialogueAudio() else { return }
+        pendingSend = nil
         if !enrollment { cancelTranslations() }
         gallery = VoiceGallery()
         if automaticLanguage && !enrollment { language = initialReplyLanguage }
-        launch(enrollment: enrollment, newConversation: !enrollment, additional: additional)
+        launch(enrollment: enrollment, newConversation: !enrollment, additional: additional,
+               keepQuestions: keepQuestions || replacing == nil)
     }
 
-    private func launch(enrollment: Bool = false, newConversation: Bool = false, additional: Bool = false, notice: String? = nil) {
+    private func launch(enrollment: Bool = false, newConversation: Bool = false, additional: Bool = false,
+                        notice: String? = nil, keepQuestions: Bool = false) {
         switchingDevice = false
+        preview = nil
         let token = UUID()
         epoch = token
         let analyzer = models ?? GroupSpeechAnalyzer()
         models = analyzer
         let restoring = !enrollment && !newConversation && translationPool != nil
-        if !restoring { sessionConnection = enrollment ? nil : listener.modelPreferences.remote(for: .dialogue) }
+        if !restoring { sessionProfile = enrollment ? Self.localProfile : textProfile }
         let remote = sessionConnection
         typingFallback = nil
         let required = ModelResource.dialogue(partner: language, enrollment: enrollment, localTranslation: remote == nil, automatic: automaticLanguage)
@@ -140,6 +193,12 @@ final class DialogueCoordinator: ObservableObject {
                 if !restoring {
                     try await listener.modelLibrary.checkForStartup(required, allowUnavailablePairs: automaticLanguage)
                     try validate(token)
+                    if listener.modelPreferences.travelLocalOnly, let missing = required.first(where: {
+                        let state = listener.modelLibrary.states[$0]
+                        return state != .installed && state != .cached
+                    }) {
+                        throw PipelineError.message("离线旅行模式需要「\(missing.title)」。请先在旅行包或模型中心准备资源。")
+                    }
                 }
                 if !restoring && (!enrollment || additional) {
                     owner = try WearerVoiceprint.read()
@@ -161,48 +220,110 @@ final class DialogueCoordinator: ObservableObject {
                             try validate(token)
                         }
                     }
-                    translationPool = try TextTranslationPool(connection: remote, use: .dialogue)
+                    translationPool = try TextTranslationPool(
+                        connection: remote, use: .dialogue,
+                        instructions: sessionProfile.instructions, automaticFallback: sessionProfile.automaticFallback
+                    )
                 }
-                try await analyzer.prepare(enrollment: enrollment, wide: automaticLanguage || !AppLanguage.eastAsianModelLanguages.contains(language), library: listener.modelLibrary)
                 try validate(token)
                 guard await AudioController.requestPermission() else { throw PipelineError.message("请允许麦克风访问后重试。") }
                 try validate(token)
+                let localCount = required.filter { resource in
+                    let state = listener.modelLibrary.states[resource]
+                    return state == .installed || state == .cached
+                }.count
+                let order = DialogueStartup(enrollment: enrollment, restoring: restoring,
+                                            required: required.count, onDevice: localCount)
+                let wide = automaticLanguage || !AppLanguage.eastAsianModelLanguages.contains(language)
+                if order == .prepareThenCapture {
+                    message = enrollment ? "正在准备声纹模型，尚未收音。" : "正在准备本机资源，完成后开始收音。"
+                    try await analyzer.prepare(enrollment: enrollment, wide: wide, library: listener.modelLibrary)
+                    try validate(token)
+                }
+                if !enrollment && listener.modelPreferences.catalog.profile(for: .dialogue) != sessionProfile {
+                    throw PipelineError.message("翻译设置已变化，请重新确认后开始。")
+                }
                 var changedDuringStart = false
                 let changed: @MainActor () -> Void = { [weak self] in
                     guard let self, self.epoch == token else { return }
-                    if self.phase == .preparing { changedDuringStart = true }
+                    if self.phase == .preparing {
+                        guard !changedDuringStart else { return }
+                        if enrollment { self.fail("设备已变化，请重新开始采样。", token: token); return }
+                        // Seal the old route immediately. Its one consumer drains
+                        // validated opening samples before negotiating a new input.
+                        changedDuringStart = true
+                        self.audio.finishTurnCapture(keepingSessionActive: true)
+                        self.bufferingOpening = false
+                        self.message = "设备已变化，正在处理已收音的开头，随后重新连接。"
+                    }
                     else if self.phase == .capturing { self.drain(switchingDevice: true) { [weak self] in self?.launch() } }
                     else if self.phase == .enrolling { self.fail("设备已变化，请重新开始采样。", token: token) }
                 }
                 let failed: @MainActor (String) -> Void = { [weak self] reason in self?.fail(reason, token: token) }
+                let status: @MainActor (AudioSnapshot) -> Void = { [weak self] snapshot in
+                    guard let self, self.epoch == token, self.phase == .capturing else { return }
+                    self.message = snapshot.detail
+                }
                 let fifo: BufferedMicrophoneAudio
                 if devicePreference == .phone {
                     device = .phone
                     try await audio.configurePhoneMicrophone()
+                    try validate(token)
                     fifo = try audio.start(side: .both, onLevel: { _ in }, onRouteFailure: failed)
-                } else if devicePreference == .headphones && listener.captureSource == .headset {
+                } else if listener.captureSource == .headset {
                     device = .headphones
                     let side = listener.outputSide
                     _ = try await audio.configure(source: listener.captureSource, side: side, farField: !enrollment)
-                    fifo = try audio.start(side: side, onLevel: { _ in }, onRouteFailure: failed)
+                    try validate(token)
+                    fifo = try audio.start(side: side, onInputStatus: status, onLevel: { _ in }, onRouteFailure: failed)
                 } else {
                     let source: CaptureSource = devicePreference == nil ? .automatic : listener.captureSource
-                    fifo = try await audio.startListening(source: source, side: listener.outputSide, onDeviceChange: changed,
+                    fifo = try await audio.startListening(source: source, side: listener.outputSide, farField: !enrollment,
+                                                          onInputStatus: status, onDeviceChange: changed,
                                                           onLevel: { _ in }, onFailure: failed)
                     device = audio.snapshot.output.isHeadphones ? .headphones : .phone
                 }
                 try validate(token)
+                let useHeadsetGain = !enrollment && listener.enhanceHeadset && audio.snapshot.microphone == .headset
+                if useHeadsetGain { fifo.enableHeadsetEnhancement() }
+                if order == .captureThenPrepare {
+                    openingFIFO = fifo
+                    if !changedDuringStart {
+                        bufferingOpening = true
+                        message = "已收音 · " + audio.snapshot.inputModeLabel + "。模型加载中，开头暂存在内存。"
+                    }
+                    try await analyzer.prepare(enrollment: false, wide: wide, library: listener.modelLibrary)
+                    try validate(token)
+                    guard listener.modelPreferences.catalog.profile(for: .dialogue) == sessionProfile else {
+                        throw PipelineError.message("翻译设置已变化，已停止收音。")
+                    }
+                }
+                if !changedDuringStart, audio.needsDeviceSwitch { changed(); try validate(token) }
+                if !changedDuringStart { try audio.validateOpeningCapture(fifo) }
+                try fifo.validateOpening(allowFinishedInput: changedDuringStart)
+                openingFIFO = nil
+                bufferingOpening = false
                 if newConversation {
-                    history = DialogueTranscript(existing: []); minutes = MeetingMinutes(); entries = []
+                    focusedGuest = nil
+                    let fresh = MeetingMinutes()
+                    notebook.observe(fresh, retainingQuestions: keepQuestions)
+                    history = DialogueTranscript(existing: []); minutes = fresh; entries = []
+                    beganConversation = true
                 }
                 phase = enrollment ? .enrolling : .capturing
                 if enrollment { message = "声纹模型已就绪，请一个人自然说约五秒，然后停顿。" }
                 else if let notice { message = notice }
-                else if device == .headphones { message = "正在连续听译 · 对方译音送到耳机" }
+                else if device == .headphones { message = audio.snapshot.inputModeLabel + " · 耳机播报" }
                 else if devicePreference == .headphones { message = "正在连续听译 · 等待耳机输出" }
                 else { message = "正在连续听译 · 点喇叭可外放" }
-                if changedDuringStart { changed(); try validate(token) }
-                try await analyzer.consume(fifo, enrollment: enrollment, fast: automaticLanguage && listener.lowLatencyEnabled, receive: { [weak self] line in
+                if changedDuringStart {
+                    phase = .finishing
+                    switchingDevice = true
+                    afterDrain = { [weak self] in self?.launch() }
+                    message = "正在处理开头并切换音频设备…"
+                }
+                try await analyzer.consume(fifo, enrollment: enrollment, fast: automaticLanguage && listener.lowLatencyEnabled,
+                                           farField: useHeadsetGain, automaticLanguage: automaticLanguage, receive: { [weak self] line in
                     guard let self else { throw CancellationError() }
                     try self.receive(line, token: token)
                 }, register: { [weak self] vector in
@@ -221,7 +342,7 @@ final class DialogueCoordinator: ObservableObject {
                 if phase == .capturing && audio.needsDeviceSwitch {
                     // The reader already exited. There is no consumer left to drain.
                     earRun = UUID()
-                    earWorker?.cancel(); earWorker = nil; activeEarID = nil; earQueue.removeAll()
+                    earWorker?.cancel(); earWorker = nil; activeEar = nil; earQueue.removeAll()
                     audio.stop(keepingSessionActive: true)
                     launch()
                 } else { fail(error.localizedDescription, token: token) }
@@ -251,11 +372,14 @@ final class DialogueCoordinator: ObservableObject {
 
     private func receive(_ input: GroupUtterance, token: UUID) throws {
         try validate(token)
+        let heardAt = ProcessInfo.processInfo.systemUptime
         let line = GroupUtterance(text: TranslationPreferences.load().corrected(input.text, source: input.source),
                                   source: input.source, embedding: input.embedding, mixed: input.mixed)
-        let party: VoiceParty = line.mixed ? .unidentified : gallery.identify(line.embedding, owner: owner, language: line.source)
+        let party: VoiceParty = line.mixed ? .unidentified : gallery.identify(
+            line.embedding, owner: owner, language: line.source, pendingLabels: Array(pendingSpeakers.values)
+        )
         guard let source = line.source, automaticLanguage || source == .chinese || source == language else {
-            history.addSpoken(line, translation: "", party: party, direction: nil, partner: language)
+            history.addSpoken(line, translation: "", party: party, direction: nil, partner: language, heardAt: heardAt)
             publishLine()
             message = automaticLanguage ? "这句语种未确定，已保留原文。" : "这句语言未确认或不在当前语言组合，已保留原文。"
             return
@@ -265,14 +389,15 @@ final class DialogueCoordinator: ObservableObject {
         let partner = direction.partnerLanguage
         if language != direction.nextReplyLanguage { language = direction.nextReplyLanguage }
         if source == direction.target {
-            history.addSpoken(line, translation: line.text, party: party, direction: direction, partner: partner)
+            history.addSpoken(line, translation: line.text, party: party, direction: direction, partner: partner, heardAt: heardAt)
             publishLine()
             return
         }
-        let id = history.addSpoken(line, translation: "", party: party, direction: direction, partner: partner, pending: true)
+        let id = history.addSpoken(line, translation: "", party: party, direction: direction, partner: partner,
+                                   pending: true, heardAt: heardAt)
         let job = DialogueTranslationJob(id: id, original: line.text, pair: .init(source: source, target: direction.target),
                                          capture: token, automaticHeadphones: direction.automaticHeadphones,
-                                         queuedAt: ProcessInfo.processInfo.systemUptime)
+                                         queuedAt: heardAt)
         guard let pool = translationPool else {
             history.finishTranslation(job, notice: "翻译暂不可用，已保留原文。")
             publishLine()
@@ -290,20 +415,39 @@ final class DialogueCoordinator: ObservableObject {
     private func translateQueuedLines(using pool: TextTranslationPool) {
         guard translationWorker == nil else { return }
         let conversation = minutes.id
-        translationWorker = Task { [weak self] in
+        let approved = sessionProfile
+        let work = Task { [weak self] in
             guard let self else { return }
             defer {
-                if !Task.isCancelled, minutes.id == conversation { translationWorker = nil }
+                if !Task.isCancelled, minutes.id == conversation, translationWorker?.pool === pool { translationWorker = nil }
                 if translationPool !== pool { pool.cancel() }
             }
             while !Task.isCancelled, minutes.id == conversation, let job = translationQueue.next() {
+                defer { if preview?.id == job.id { preview = nil } }
+                guard permitsText(approved) else { cancelQueuedLines(); return }
                 do {
-                    let text = try await pool.translate(job.original, from: job.pair.source, to: job.pair.target)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
+                    let text = try await pool.translate(job.original, from: job.pair.source, to: job.pair.target,
+                                                        onPartial: { [weak self] partial in
+                        guard let self, !Task.isCancelled, self.minutes.id == conversation, self.permitsText(approved),
+                              let draft = DialogueTranslationPreview(
+                                partial, job: job, current: self.entries.last(where: { $0.id == job.id }),
+                                activeCapture: self.phase == .capturing ? self.epoch : nil,
+                                reassigning: self.pendingSpeakers[job.id] != nil
+                              ), self.preview != draft else { return }
+                        self.preview = draft
+                    }).trimmingCharacters(in: .whitespacesAndNewlines)
                     guard !Task.isCancelled, minutes.id == conversation else { return }
+                    guard permitsText(approved) else { cancelQueuedLines(); return }
                     guard !text.isEmpty else { throw PipelineError.message("没有返回译文。") }
-                    minutes.completeDialogueTranslation(job, text: text)
-                    guard history.finishTranslation(job, text: text) else { pool.resetContext(); continue }
+                    let origin = job.memoryNotice(pool.memoryMatch, translation: text)
+                    let updated = history.finishTranslation(job, text: text, notice: origin)
+                    // A trimmed row can still belong to the minutes. Never
+                    // overwrite the source or attribution of a repaired row.
+                    if updated || !history.entries.contains(where: { $0.id == job.id }),
+                       let index = minutes.index(of: job.id), minutes.lines[index].original == job.original {
+                        minutes.completeDialogueTranslation(job, text: text)
+                    }
+                    guard updated else { pool.resetContext(); continue }
                     entries = history.entries
                     if phase == .capturing, pendingSpeakers[job.id] == nil,
                        job.canAutoPlay(during: epoch, device: device, now: ProcessInfo.processInfo.systemUptime),
@@ -312,6 +456,7 @@ final class DialogueCoordinator: ObservableObject {
                     }
                 } catch {
                     guard !Task.isCancelled, minutes.id == conversation else { return }
+                    guard permitsText(approved) else { cancelQueuedLines(); return }
                     let missing = (error as? MissingTranslationPack).flatMap { $0.supported ? $0.pair : nil }
                     if history.finishTranslation(job, missingPack: missing, notice: missing == nil ? error.localizedDescription : nil) {
                         entries = history.entries
@@ -319,13 +464,39 @@ final class DialogueCoordinator: ObservableObject {
                 }
             }
         }
+        translationWorker = (pool, approved, work)
+    }
+
+    private func permitsText(_ profile: TranslationProfile) -> Bool {
+        let settings = listener.modelPreferences
+        return DialogueStartup.permitsText(profile, current: settings.catalog.profile(for: .dialogue),
+                                           localOnly: settings.travelLocalOnly)
+    }
+
+    /// The microphone can already be released, with the speech session
+    /// reset to local, while its original provider is still translating.
+    func stopOnlineWorkForTravel() {
+        guard phase == .idle else { return }
+        if pendingSend?.profile.connection != nil { pendingSend = nil }
+        for (id, request) in assignments.filter({ $0.value.online }) {
+            request.task.cancel()
+            assignments[id] = nil
+            pendingSpeakers[id] = nil
+        }
+        if translationWorker?.profile.connection != nil { cancelQueuedLines() }
     }
 
     private func cancelTranslations() {
         for edit in assignments.values { edit.task.cancel() }
         assignments.removeAll()
         pendingSpeakers.removeAll()
-        translationWorker?.cancel()
+        cancelQueuedLines()
+    }
+
+    private func cancelQueuedLines() {
+        preview = nil
+        translationWorker?.task.cancel()
+        if let pool = translationWorker?.pool, pool !== translationPool { pool.cancel() }
         translationWorker = nil
         translationQueue.removeAll()
         translationPool?.cancel()
@@ -336,10 +507,27 @@ final class DialogueCoordinator: ObservableObject {
         }
     }
 
-    private func enqueueEarpiece(_ text: String, id: UUID, language: AppLanguage, token: UUID) {
-        guard device == .headphones, phase == .capturing else { return }
+    func selectGuest(_ guest: Int?) {
+        guard phase == .capturing, focusedGuest != guest else { return }
+        if let guest, !guestOptions.contains(guest) { return }
+        focusedGuest = guest
+        earQueue = earQueue.filter { mayPlay($0) }
+        if let activeEar, !activeEar.manual,
+           !activeEar.matches(row: entries.last(where: { $0.id == activeEar.id }), focusedGuest: guest) {
+            interruptCurrentEarpiece()
+        }
+    }
+
+    private func mayPlay(_ item: DialogueEarItem) -> Bool {
+        item.allowed(for: entries.last(where: { $0.id == item.id }), focusedGuest: focusedGuest)
+    }
+
+    private func enqueueEarpiece(_ text: String, id: UUID, language: AppLanguage, token: UUID, manual: Bool = false) {
+        let item = DialogueEarItem(id: id, text: text, language: language, manual: manual)
+        guard device == .headphones, phase == .capturing, epoch == token, mayPlay(item) else { return }
+        earQueue = earQueue.filter { mayPlay($0) }
         if earQueue.count >= 8 { earQueue.removeFirst(); message = "耳机播报积压，较早的译文可看字幕。" }
-        earQueue.append((id, text, language))
+        earQueue.append(item)
         drainEarQueue(token: token)
     }
 
@@ -353,7 +541,10 @@ final class DialogueCoordinator: ObservableObject {
                     try validate(token)
                     guard earRun == run else { return }
                     let item = earQueue.removeFirst()
-                    activeEarID = item.id
+                    // TTS can lag well behind the translation worker. Recheck
+                    // age and focus here, while explicit replays stay available.
+                    guard mayPlay(item) else { continue }
+                    activeEar = item
                     do {
                         for part in ReplayPolicy.chunks(for: item.text) {
                             try validate(token)
@@ -367,7 +558,7 @@ final class DialogueCoordinator: ObservableObject {
                         message = "这句未完整播出，字幕已保留。正在继续听译。"
                     }
                 }
-                if epoch == token && earRun == run { activeEarID = nil; earWorker = nil }
+                if epoch == token && earRun == run { activeEar = nil; earWorker = nil }
             } catch {
                 guard !Task.isCancelled, earRun == run, epoch == token else { return }
                 if phase == .capturing, audio.needsDeviceSwitch {
@@ -381,14 +572,35 @@ final class DialogueCoordinator: ObservableObject {
         if history.markAudioStarted(id) { entries = history.entries }
     }
 
+    func reviewSelection(_ id: UUID) -> RepairSelection? {
+        guard canAct, pendingSpeakers[id] == nil else { return nil }
+        return RepairSelection.select(entries, id: id, tool: .dialogue, extract: { $0.repairLine })
+    }
+
+    func adoptRepair(_ candidate: CaptionRepairCandidate, for selected: RepairSelection) -> Bool {
+        guard selected.tool == .dialogue, reviewSelection(selected.id)?.line == selected.line,
+              candidate.isChange(from: selected.line) else { return false }
+        var amended = history
+        guard amended.adopt(candidate, for: selected.line) else { return false }
+        if minutes.index(of: selected.id) != nil, !minutes.adopt(candidate, for: selected.line) { return false }
+        withdrawAudio(for: selected.id)
+        translationQueue.remove(selected.id)
+        translationPool?.resetContext()
+        history = amended
+        entries = amended.entries
+        return true
+    }
+
     private func withdrawAudio(for id: UUID) {
         earQueue.removeAll { $0.id == id }
-        if activeEarID == id {
-            earRun = UUID()
-            earWorker?.cancel(); earWorker = nil; activeEarID = nil
-            audio.stopSpeech()
-            drainEarQueue(token: epoch)
-        }
+        if activeEar?.id == id { interruptCurrentEarpiece() }
+    }
+
+    private func interruptCurrentEarpiece() {
+        earRun = UUID()
+        earWorker?.cancel(); earWorker = nil; activeEar = nil
+        audio.stopSpeech()
+        drainEarQueue(token: epoch)
     }
 
     func end() {
@@ -400,8 +612,9 @@ final class DialogueCoordinator: ObservableObject {
         self.switchingDevice = switchingDevice
         afterDrain = next
         phase = .finishing
+        preview = nil
         message = switchingDevice ? "正在切换音频设备…" : "正在处理最后一段发言…"
-        earRun = UUID(); activeEarID = nil
+        earRun = UUID(); activeEar = nil
         earWorker?.cancel(); earWorker = nil; earQueue.removeAll()
         audio.finishTurnCapture(keepingSessionActive: switchingDevice)
     }
@@ -409,8 +622,22 @@ final class DialogueCoordinator: ObservableObject {
     private func quietForAction(_ action: @escaping () -> Void) {
         guard canAct, listener.reserveDialogueAudio() else { return }
         resumeAfterAction = phase == .capturing
-        if !resumeAfterAction { sessionConnection = listener.modelPreferences.remote(for: .dialogue) }
+        if !resumeAfterAction { sessionProfile = textProfile }
         if resumeAfterAction { drain(then: action) } else { action() }
+    }
+
+    private func askToSend(_ text: String, title: String, button: String, send: @escaping @MainActor () -> Void) {
+        pendingSend = SendApproval(title: title, button: button, text: text, profile: textProfile,
+                                   epoch: epoch, phase: phase, send: send)
+    }
+
+    func confirm(_ request: SendApproval) {
+        pendingSend = nil
+        guard request.epoch == epoch, request.phase == phase, request.profile == textProfile else {
+            message = "对话或翻译模型已变化，请重新确认。"
+            return
+        }
+        request.send()
     }
 
     func play(_ entry: DialogueEntry) {
@@ -434,7 +661,7 @@ final class DialogueCoordinator: ObservableObject {
         }
         let token = epoch
         if phase == .capturing {
-            enqueueEarpiece(text, id: id, language: language, token: token)
+            enqueueEarpiece(text, id: id, language: language, token: token, manual: true)
             return
         }
         guard listener.reserveDialogueAudio() else { return }
@@ -480,7 +707,7 @@ final class DialogueCoordinator: ObservableObject {
             self.task = Task {
                 do {
                     let text = try await DialogueTextTranslation.translate(value, from: .chinese, to: destination,
-                                                                          connection: approved)
+                                                                          profile: self.sessionProfile)
                     try self.validate(token)
                     self.history.addReply(original: value, translated: text, kind: .reply(destination), language: destination)
                     self.publishLine()
@@ -498,8 +725,14 @@ final class DialogueCoordinator: ObservableObject {
         }
     }
 
-    func ask(_ question: DialogueQuestion) {
+    func ask(_ question: DialogueQuestion, approved: Bool = false) {
         if case .confirm = question, amountQuestion != question { return }
+        if !approved, phase == .idle, textConnection != nil, question.phrase(in: language) == nil {
+            askToSend(question.prompt, title: "使用提供商翻译这句追问？", button: "翻译并播放") { [weak self] in
+                self?.ask(question, approved: true)
+            }
+            return
+        }
         let selectedLanguage = language
         quietForAction { [weak self] in
             guard let self else { return }
@@ -519,7 +752,7 @@ final class DialogueCoordinator: ObservableObject {
             self.task = Task {
                 do {
                     let text = try await DialogueTextTranslation.translate(question.prompt, from: .chinese, to: destination,
-                                                                          connection: self.sessionConnection)
+                                                                          profile: self.sessionProfile)
                     try self.validate(token)
                     self.publicSpeech(original: question.label, text: text, language: destination, question: question)
                 } catch {
@@ -563,7 +796,7 @@ final class DialogueCoordinator: ObservableObject {
         quietForAction { [weak self] in self?.editor = draft; self?.phase = .editing }
     }
 
-    func submitEditor(_ id: UUID, text: String) {
+    func submitEditor(_ id: UUID, text: String, approved: Bool = false) {
         guard phase == .editing, !isEditingPlayback, let draft = editor, draft.id == id, draft.accepts(text) else { return }
         switch draft.purpose {
         case .partnerInput:
@@ -571,9 +804,15 @@ final class DialogueCoordinator: ObservableObject {
             publishLine()
             completeAction()
         case .correction(let oldID):
+            if !approved, textConnection != nil {
+                askToSend(text, title: "翻译更正并用手机播放？", button: "翻译并播放") { [weak self] in
+                    self?.submitEditor(id, text: text, approved: true)
+                }
+                return
+            }
             isEditingPlayback = true
             let token = epoch
-            reply.speakCorrection(text, language: draft.language, rate: Float(listener.speakingRate), connection: textConnection, onStopped: { [weak self] in
+            reply.speakCorrection(text, language: draft.language, rate: Float(listener.speakingRate), profile: sessionProfile, onStopped: { [weak self] in
                 guard let self, self.epoch == token else { return }
                 self.isEditingPlayback = false
             }, onPlayed: { [weak self] in
@@ -619,19 +858,28 @@ final class DialogueCoordinator: ObservableObject {
         catch { message = error.localizedDescription }
     }
 
-    func assignSpeaker(_ entryID: UUID, to party: VoiceParty, source: AppLanguage) {
+    func assignSpeaker(_ entryID: UUID, to party: VoiceParty, source: AppLanguage, approved: Bool = false) {
         guard canAct, VoiceParty.assignable.contains(party),
               let row = history.entries.first(where: { $0.id == entryID }), row.canAssignSpeaker,
               let partner = row.partnerLanguage,
               row.sourceLanguage.map({ $0 == source }) ?? (source == .chinese || source == partner) else { return }
         if pendingSpeakers[entryID] == party && assignments[entryID]?.source == source { return }
         if row.party == party && row.sourceLanguage == source && !row.overlapping && pendingSpeakers[entryID] == nil { return }
+        let target: AppLanguage = party == .wearer ? partner : .chinese
+        if !approved, phase == .idle, textConnection != nil, source != target {
+            askToSend(row.original, title: "改为\(party.label)并重译？", button: "发送并重译") { [weak self] in
+                self?.assignSpeaker(entryID, to: party, source: source, approved: true)
+            }
+            return
+        }
         assignments[entryID]?.task.cancel()
+        if preview?.id == entryID { preview = nil }
         withdrawAudio(for: entryID)
         let request = UUID()
         let capture = epoch
         let wasCapturing = phase == .capturing
-        let remote = textConnection
+        let profile = textProfile
+        let online = source != target && profile.connection != nil
         pendingSpeakers[entryID] = party
         let job = Task {
             defer {
@@ -641,11 +889,13 @@ final class DialogueCoordinator: ObservableObject {
                 }
             }
             do {
-                let target: AppLanguage = party == .wearer ? partner : .chinese
-                let text = try await DialogueTextTranslation.translate(row.original, from: source, to: target, connection: remote)
                 try Task.checkCancellation()
-                guard assignments[entryID]?.request == request,
+                guard !online || permitsText(profile) else { return }
+                let text = try await DialogueTextTranslation.translate(row.original, from: source, to: target, profile: profile)
+                try Task.checkCancellation()
+                guard !online || permitsText(profile), assignments[entryID]?.request == request,
                       let revised = history.reassign(entryID, to: party, source: source, translation: text) else { return }
+                if wasCapturing && phase != .idle { gallery.reserveManualLabel(party, for: entryID) }
                 translationQueue.remove(entryID)
                 translationPool?.resetContext()
                 minutes.updateAttribution(revised)
@@ -658,7 +908,7 @@ final class DialogueCoordinator: ObservableObject {
                 message = "说话人修改未完成，原记录已保留。\(error.localizedDescription)"
             }
         }
-        assignments[entryID] = (request, source, job)
+        assignments[entryID] = (request, source, online, job)
     }
 
     private func validate(_ token: UUID) throws {
@@ -682,7 +932,11 @@ final class DialogueCoordinator: ObservableObject {
         epoch = UUID()
         afterDrain = nil
         task?.cancel(); task = nil
-        earRun = UUID(); activeEarID = nil
+        openingFIFO?.discard()
+        openingFIFO = nil
+        bufferingOpening = false
+        preview = nil; focusedGuest = nil
+        earRun = UUID(); activeEar = nil
         earWorker?.cancel(); earWorker = nil; earQueue.removeAll()
         reply.cancel()
         audio.stop()
@@ -692,13 +946,16 @@ final class DialogueCoordinator: ObservableObject {
             if translationWorker == nil { translationPool?.cancel() }
             translationPool = nil
         } else { cancelTranslations() }
-        sessionConnection = nil
+        sessionProfile = Self.localProfile
+        pendingSend = nil
         preparePair = nil; configuration = nil; editor = nil
         prepareWaiter?.resume(throwing: CancellationError())
         prepareWaiter = nil
         gallery = VoiceGallery(); owner = []
         resumeAfterAction = false; isEditingPlayback = false; typingFallback = nil
         models = nil
+        if beganConversation && entries.isEmpty && minutes.lines.isEmpty { minutes = MeetingMinutes() }
+        beganConversation = false
         phase = .idle
         listener.releaseDialogueAudio()
         message = note
@@ -708,18 +965,20 @@ final class DialogueCoordinator: ObservableObject {
 enum DialogueTextTranslation {
     /// A text-only request may run while the microphone and its recognition translator are busy.
     @MainActor
-    static func translate(_ text: String, from: AppLanguage, to: AppLanguage, connection: MeetingConnection? = nil) async throws -> String {
+    static func translate(_ text: String, from: AppLanguage, to: AppLanguage, profile: TranslationProfile? = nil) async throws -> String {
         try Task.checkCancellation()
         if from == to { return text }
         let source = Locale.Language(identifier: from.rawValue)
         let target = Locale.Language(identifier: to.rawValue)
-        if connection == nil {
+        if profile?.connection == nil {
             guard await LanguageAvailability().status(from: source, to: target) == .installed else {
                 throw PipelineError.message("本机尚未备好 \(from.name) → \(to.name) 的语言资源。")
             }
         }
         try Task.checkCancellation()
-        let session = try TextTranslationRoute(from: from, to: to, connection: connection, use: .dialogue)
+        let session = try TextTranslationRoute(from: from, to: to, connection: profile?.connection, use: .dialogue,
+                                               instructions: profile?.instructions ?? "",
+                                               automaticFallback: profile?.automaticFallback ?? false)
         defer { session.cancel() }
         let result = try await session.translate(text).trimmingCharacters(in: .whitespacesAndNewlines)
         try Task.checkCancellation()

@@ -96,6 +96,7 @@ final class LocalPreviewTranslator {
 /// Tracks successive transcriptions of one growing audio window. Only the final
 /// observation owns the window; previews never become separate, overlapping finals.
 struct AutomaticInterpretationStream {
+    private let speed: InterpretationSpeed
     private var start: Double?
     private var language: AppLanguage?
     private var committer: StreamingCommitter?
@@ -103,6 +104,8 @@ struct AutomaticInterpretationStream {
     private var revoked: Set<UUID> = []
     private var finalEnd: Double = -.infinity
     var pendingIDs: [UUID] { (committer?.pendingIDs ?? []) + replaced }
+
+    init(speed: InterpretationSpeed = .balanced) { self.speed = speed }
 
     mutating func process(_ update: RecognitionUpdate, source: AppLanguage?, target: AppLanguage,
                           now: TimeInterval) -> CommitBatch {
@@ -119,7 +122,7 @@ struct AutomaticInterpretationStream {
             replaced.append(contentsOf: old)
             withdrawn += old.filter { revoked.insert($0).inserted }
             language = source
-            committer = source.map { StreamingCommitter(language: $0, simultaneous: true) }
+            committer = source.map { StreamingCommitter(language: $0, simultaneous: true, speed: speed) }
         }
         var batch = CommitBatch(draft: update.isFinal ? "" : update.text)
         if source != nil, source != target, replaced.isEmpty, let committed = committer?.process(update, now: now) {
@@ -146,29 +149,43 @@ struct AutomaticInterpretationStream {
 /// Skip optional model passes when recognition falls behind capture. Every
 /// completed window is still submitted in order regardless of this budget.
 struct SpeechPreviewCadence {
+    private let speed: InterpretationSpeed
     private var lastEnd: Double = -.infinity
     private var passCost = 0.0
     private var windowStart: Double?
     private var passes = 0
 
+    init(speed: InterpretationSpeed = .balanced) { self.speed = speed }
+
     mutating func shouldDecode(_ clip: TimedSpeechClip, capturedThrough: Double, windowLimit: Int) -> Bool {
         let duration = clip.end - clip.start
-        let count = clip.start == windowStart ? passes : 0
-        // Reserve a second observation for confirmation. With a one-second
-        // first pass, a 2.5x delay would always exceed a four-second window.
-        let interval = count == 0 ? 0 : max(0.60, passCost * (count == 1 ? 1.15 : 2.5))
-        guard duration >= 1.0, Double(windowLimit) - duration > max(0.25, passCost + 0.08),
-              clip.end - lastEnd >= interval,
+        if windowStart != clip.start {
+            // A cold pass can cost >2 s and leave no room for previews in
+            // a 3 s window. Relax once per fully skipped window, never once
+            // per callback, so a stale cost cannot lock out future previews.
+            if windowStart != nil && passes == 0 { passCost *= 0.6 }
+            windowStart = clip.start
+            passes = 0
+        }
+        // These are minimum gaps. All three modes back off on a slow model
+        // and reserve enough time for the final hypothesis.
+        let timing = speed.preview
+        let first = min(1.0, max(timing.first, passCost * 0.9))
+        let interval = passes == 0 ? 0 : (passes == 1 ? max(timing.secondGap, passCost * 1.15)
+                                                        : max(timing.laterGap, passCost * 1.85))
+        guard capturedThrough.isFinite, duration + 0.00001 >= first,
+              Double(windowLimit) - duration > max(0.25, passCost + 0.08),
+              clip.end - lastEnd + 0.00001 >= interval,
               capturedThrough - clip.end <= 0.45 else { return false }
-        windowStart = clip.start
-        passes = count + 1
+        passes += 1
         lastEnd = clip.end
         return true
     }
 
     mutating func observeCost(_ seconds: Double) {
         // A slow cold pass shouldn't permanently disable previews in later windows.
-        passCost = min(2, max(0, seconds))
+        guard seconds.isFinite, seconds >= 0 else { return }
+        passCost = min(2, max(passCost * 0.6, seconds))
     }
 }
 
@@ -177,6 +194,7 @@ struct TimedHypothesis: Sendable {
     let source: AppLanguage?
     let boundaries: [TextAudioBoundary]
     let nextLanguageHint: String?
+    var languageSwitch: SpeechLanguageSwitch?
 
     func update(for clip: TimedSpeechClip, final: Bool) -> RecognitionUpdate {
         let times = boundaries.map { TextAudioBoundary(characterOffset: $0.characterOffset, audioEnd: clip.start + $0.audioEnd) }
@@ -189,36 +207,79 @@ struct TimedHypothesis: Sendable {
 actor SpeechPreviewWorker {
     typealias Decode = @Sendable (TimedSpeechClip, String?) async throws -> TimedHypothesis?
     typealias Receive = @MainActor @Sendable (RecognitionUpdate, AppLanguage?) -> Void
+    typealias OnWindow = @MainActor @Sendable (Bool) -> Void
+    typealias CanSplit = @MainActor @Sendable () -> Bool
+    typealias DecodeLive = @Sendable (TimedSpeechClip, String?, WhisperContinuity?, Bool) async throws -> TimedHypothesis?
 
-    private let decode: Decode
+    private let decode: DecodeLive
     private let receive: Receive
-    private var cadence = SpeechPreviewCadence()
+    private let onWindow: OnWindow
+    private let canSplit: CanSplit
+    private let captured: @Sendable () -> Double
+    private var cadence: SpeechPreviewCadence
     private var task: Task<Void, Never>?
-    private var hint: (start: Double, tag: String)?
+    private var hint: (start: Double, tag: String, checkedAt: Double, remaining: Int)?
+    private var lastVerifiedTag: String?
+    private var overlap: WhisperContinuity?
+    private var finalTask: Task<Void, Error>?
+    private var finalizing = false
 
-    init(decode: @escaping Decode, receive: @escaping Receive) {
-        self.decode = decode
+    init(speed: InterpretationSpeed = .balanced, decode: @escaping Decode, receive: @escaping Receive) {
+        self.cadence = SpeechPreviewCadence(speed: speed)
+        self.decode = { clip, hint, _, _ in try await decode(clip, hint) }
+        self.onWindow = { _ in }
+        self.canSplit = { false }
+        self.captured = { 0 }
+        self.receive = receive
+    }
+
+    init(speed: InterpretationSpeed = .balanced, decodeLive: @escaping DecodeLive, captured: @escaping @Sendable () -> Double,
+         canSplit: @escaping CanSplit = { false }, onWindow: @escaping OnWindow, receive: @escaping Receive) {
+        self.cadence = SpeechPreviewCadence(speed: speed)
+        self.decode = decodeLive
+        self.captured = captured
+        self.canSplit = canSplit
+        self.onWindow = onWindow
         self.receive = receive
     }
 
     @discardableResult
     func submit(_ clip: TimedSpeechClip, capturedThrough: Double, windowLimit: Int) -> Task<Void, Never>? {
-        guard !Task.isCancelled, task == nil,
+        guard !Task.isCancelled, task == nil, finalTask == nil,
               cadence.shouldDecode(clip, capturedThrough: capturedThrough, windowLimit: windowLimit) else { return nil }
-        // Consume each hint at most once, and only for more audio from the same window.
-        let language = hint?.start == clip.start ? hint?.tag : nil
-        hint = nil
+        // A single confident detection buys one preview, two agreeing checks
+        // buy at most two. Expiry is measured in audio time, not callbacks.
+        if hint?.start != clip.start { lastVerifiedTag = nil }
+        let language: String?
+        if let lease = hint, lease.start == clip.start, clip.end - lease.checkedAt <= 1.0, lease.remaining > 0 {
+            language = lease.tag
+            hint?.remaining -= 1
+        } else {
+            language = nil
+            hint = nil
+        }
+        let context = overlap.flatMap { $0.isAdjacent(to: clip) ? $0 : nil }
         task = Task {
             let began = ProcessInfo.processInfo.systemUptime
-            let result = try? await decode(clip, language)
+            let result = try? await decode(clip, language, context, false)
             guard !Task.isCancelled else { return }
             cadence.observeCost(ProcessInfo.processInfo.systemUptime - began)
             if let result {
-                if language == nil, let tag = result.nextLanguageHint { hint = (clip.start, tag) }
+                if language == nil, let tag = result.nextLanguageHint, let source = result.source,
+                   AppLanguage(rawValue: tag) == source {
+                    hint = (clip.start, tag, clip.end, lastVerifiedTag == tag ? 2 : 1)
+                    lastVerifiedTag = tag
+                } else if language == nil || language.flatMap(AppLanguage.init(rawValue:)) != result.source {
+                    lastVerifiedTag = nil
+                    hint = nil
+                }
                 let update = result.update(for: clip, final: false)
                 await MainActor.run { [receive] in
                     if !Task.isCancelled { receive(update, result.source) }
                 }
+            } else {
+                hint = nil
+                lastVerifiedTag = nil
             }
             if !Task.isCancelled { task = nil }
         }
@@ -229,12 +290,90 @@ actor SpeechPreviewWorker {
         task?.cancel()
         task = nil
         hint = nil
+        lastVerifiedTag = nil
+    }
+
+    /// Leave the single microphone reader free to convert the next utterance
+    /// while one final is decoding. A second endpoint waits for the first,
+    /// applying backpressure to the existing bounded FIFO without dropping
+    /// windows or spawning an unbounded number of inference tasks.
+    func ingest(_ clips: [TimedSpeechClip], partial: TimedSpeechClip?, windowLimit: Int) async throws {
+        try Task.checkCancellation()
+        if !finalizing { try await drainFinal() }
+        for clip in clips {
+            endWindow()
+            try await drainFinal()
+            try Task.checkCancellation()
+            let context = overlap.flatMap { $0.isAdjacent(to: clip) ? $0 : nil }
+            overlap = nil
+            finalizing = true
+            finalTask = Task {
+                defer { finalizing = false }
+                try Task.checkCancellation()
+                await MainActor.run { [onWindow] in if !Task.isCancelled { onWindow(true) } }
+                try Task.checkCancellation()
+                let result = try await decode(clip, nil, context, true)
+                try Task.checkCancellation()
+                let capturedThrough = captured()
+                let split = result.flatMap {
+                    $0.languageSwitch?.finals(for: $0, clip: clip, captured: capturedThrough)
+                }
+                let times = result?.update(for: clip, final: true).boundaries ?? []
+                let update = RecognitionUpdate(text: result?.text ?? "", isFinal: true, start: clip.start, end: clip.end,
+                                               boundaries: times, capturedSeconds: capturedThrough)
+                let separated = await MainActor.run { [receive, onWindow, canSplit] in
+                    guard !Task.isCancelled else { return false }
+                    // Check the actual committer immediately before delivery.
+                    // An already spoken prefix must reconcile against one
+                    // whole-window final, never two competing confirmations.
+                    if let split, canSplit() {
+                        for part in split { receive(part.update, part.source) }
+                        return true
+                    }
+                    if update.text.isEmpty { onWindow(false) }
+                    receive(update, result?.source)
+                    return false
+                }
+                try Task.checkCancellation()
+                var tail = result
+                if separated, let last = split?.last {
+                    tail = TimedHypothesis(text: last.update.text, source: last.source,
+                                           boundaries: [], nextLanguageHint: nil)
+                }
+                overlap = WhisperContinuity(clip, hypothesis: tail, windowLimit: windowLimit)
+            }
+        }
+        if let partial, finalTask == nil {
+            submit(partial, capturedThrough: captured(), windowLimit: windowLimit)
+        }
+    }
+
+    private func drainFinal() async throws {
+        guard let pending = finalTask else { return }
+        defer { finalTask = nil }
+        try await withTaskCancellationHandler {
+            try await pending.value
+        } onCancel: { pending.cancel() }
+    }
+
+    func finish() async throws {
+        endWindow()
+        defer { overlap = nil }
+        try await drainFinal()
+    }
+
+    func cancel() {
+        endWindow()
+        finalTask?.cancel()
+        finalTask = nil
+        overlap = nil
     }
 }
 
 struct TimedWord {
     let text: String
     let end: Double
+    var start: Double? = nil
 }
 
 /// Match times against the exact decoded text. Never guess a word's position if

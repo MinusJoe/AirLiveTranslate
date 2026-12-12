@@ -8,10 +8,11 @@ struct TranslationHistoryView: View {
     @State private var favorites = false
     @State private var clearing = false
     @State private var review = false
+    @State private var meetingsOnly = false
     private var deck: [TranslationRecord] { workspace.journal.items.filter { $0.starred && $0.kind != .meeting } }
     private var items: [TranslationRecord] {
         workspace.journal.items.filter { item in
-            (!favorites || item.starred) && (search.isEmpty ||
+            (!meetingsOnly || item.kind == .meeting) && (!favorites || item.starred) && (search.isEmpty ||
                 [item.original, item.translated, item.example, item.kind.title].contains { $0.localizedCaseInsensitiveContains(search) })
         }
     }
@@ -21,6 +22,10 @@ struct TranslationHistoryView: View {
                 Text("全部").tag(false)
                 Text("收藏").tag(true)
             }.pickerStyle(.segmented).listRowBackground(Color.clear)
+            if meetingsOnly {
+                Button("仅搜索会议记录 · 显示全部") { meetingsOnly = false }
+                    .font(.footnote).listRowBackground(Color.clear)
+            }
             if items.isEmpty {
                 ContentUnavailableView(search.isEmpty ? (favorites ? "还没有收藏" : "还没有翻译记录") : "没有匹配结果",
                                        systemImage: favorites ? "star" : "clock",
@@ -61,6 +66,7 @@ struct TranslationHistoryView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
                         Toggle("保存历史", isOn: $workspace.saveHistory)
+                        Toggle("仅搜索会议记录", isOn: $meetingsOnly)
                         Button("清空未收藏的记录", role: .destructive) { clearing = true }
                     } label: { Image(systemName: "ellipsis.circle") }
                 }
@@ -87,6 +93,11 @@ private struct TranslationRecordDetail: View {
             if let item = workspace.journal.items.first(where: { $0.id == id }) {
                 VStack(alignment: .leading, spacing: 14) {
                     if item.truncated { Text("此处只保留前 4 万字。").font(.footnote) }
+                    if item.kind == .meeting {
+                        NavigationLink { MeetingQAView(record: item) } label: {
+                            Label("会议问答", systemImage: "text.bubble")
+                        }
+                    }
                     block(item.original, code: item.source, label: item.kind == .meeting ? "会议记录" : nil)
                     block(item.translated, code: item.target, label: item.kind == .meeting ? "纪要" : nil)
                     if item.kind != .meeting {

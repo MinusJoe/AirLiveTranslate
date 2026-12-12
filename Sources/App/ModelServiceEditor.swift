@@ -19,9 +19,15 @@ struct ModelServiceEditor: View {
         _draft = State(initialValue: service ?? SavedModelService(id: UUID(), name: "", config: MeetingConnection(), models: []))
     }
 
-    private var uses: [ModelUse] { preferences.uses(draft.id) }
+    private var uses: [String] {
+        let catalog = preferences.catalog
+        let summary = catalog.choices[.summary]?.serviceID == draft.id ? [ModelUse.summary.title] : []
+        return summary + TranslationTool.allCases.filter { catalog.selectedModel(for: $0)?.serviceID == draft.id }.map(\.title)
+    }
     private var locked: Bool {
-        (uses.contains(.live) && (live.isBusy || live.isRunning)) || (uses.contains(.dialogue) && live.dialogueOwnsAudio)
+        let tool: TranslationTool = live.interpretationMode == .simultaneous ? .simultaneous : .live
+        return (uses.contains(tool.title) && (live.isBusy || live.isRunning)) ||
+            (uses.contains(TranslationTool.dialogue.title) && live.dialogueOwnsAudio)
     }
     private var sameAddress: Bool {
         guard let old = service, let endpoint = try? draft.config.endpoint() else { return false }
@@ -47,7 +53,8 @@ struct ModelServiceEditor: View {
                 TextField("默认模型 ID", text: $draft.config.model)
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                 Button(fetching == nil ? "获取模型列表" : "正在获取…") { fetching = UUID() }
-                    .disabled(fetching != nil || (try? draft.config.endpoint()) == nil)
+                    .disabled(preferences.travelLocalOnly || fetching != nil || (try? draft.config.endpoint()) == nil)
+                if preferences.travelLocalOnly { Text("旅行离线模式下不向提供商请求模型列表。").font(.footnote) }
                 if !draft.models.isEmpty {
                     Menu("选择默认模型（\(draft.models.count) 个）") {
                         ForEach(draft.models, id: \.self) { id in Button(id) { draft.config.model = id } }
@@ -65,7 +72,7 @@ struct ModelServiceEditor: View {
                         .disabled(!live.canChangeSharedModel && !useForAll)
                 } footer: {
                     Text(useForAll
-                         ? "保存后，会议总结、实时听译和面对面对话的文字将使用 \(draft.config.baseURL) 的默认模型。"
+                         ? "保存后，会议总结及所有翻译入口跟随此服务。工具页只用本机的开关仍然有效。"
                          : "只保存提供商，也可以稍后在模型中心统一选择。")
                 }.surfaceRow()
             }
@@ -83,13 +90,13 @@ struct ModelServiceEditor: View {
         .audioList().navigationTitle(service == nil ? "添加提供商" : "编辑提供商").navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .onChange(of: draft.config.baseURL) { _, _ in
-            key = ""; fetching = nil; draft.models = []; status = ""
+            key = ""; fetching = nil; draft.models = []; draft.manualModels = nil; status = ""
         }
         .onChange(of: key) { _, _ in fetching = nil }
         .confirmationDialog("更新正在使用的共享配置？", isPresented: $confirmEdit, titleVisibility: .visible) {
             Button("保存更改") { save() }
         } message: {
-            Text("关联用途：\(uses.map(\.title).joined(separator: "、"))。默认模型：\(draft.config.model)。修改服务地址后，这些用途会先切回本机，需重新选择。")
+            Text("关联用途包括\(uses.joined(separator: "、"))。默认模型为 \(draft.config.model)。修改服务地址后，这些用途会先切回本机，需重新选择。")
         }
         .confirmationDialog("删除此服务及其 Key？", isPresented: $deleteService, titleVisibility: .visible) {
             Button("删除", role: .destructive) {
@@ -104,8 +111,9 @@ struct ModelServiceEditor: View {
                 catch { status = error.localizedDescription }
             }
         }
+        .onChange(of: preferences.travelLocalOnly) { _, restricted in if restricted { fetching = nil } }
         .task(id: fetching) {
-            guard let token = fetching else { return }
+            guard let token = fetching, !preferences.travelLocalOnly else { return }
             let config = draft.config
             do {
                 let endpoint = try config.endpoint()
@@ -116,8 +124,13 @@ struct ModelServiceEditor: View {
                 let session = CustomMeetingModel.makeSession()
                 defer { session.invalidateAndCancel() }
                 let ids = try await CustomMeetingModel(connection: config, key: secret, session: session).listModels()
-                guard fetching == token, !Task.isCancelled else { return }
-                draft.models = ids
+                guard fetching == token, !Task.isCancelled, !preferences.travelLocalOnly else { return }
+                guard draft.config == config else {
+                    fetching = nil
+                    status = "服务已更改，请重新获取模型列表。"
+                    return
+                }
+                draft.models = sameAddress ? preferences.catalog.refreshedModels(for: draft.id, listed: ids) : ids
                 if draft.config.model.isEmpty, let first = ids.first { draft.config.model = first }
                 status = ids.isEmpty ? "服务未列出模型，可手填 ID。" : "已获取 \(ids.count) 个模型。"
             } catch {

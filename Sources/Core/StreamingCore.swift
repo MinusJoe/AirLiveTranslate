@@ -88,6 +88,7 @@ struct StreamingCommitter {
     let lowLatencyEnabled: Bool
     let simultaneous: Bool
     let language: AppLanguage
+    private let speed: InterpretationSpeed
     let stabilitySeconds: TimeInterval
     let confirmations: Int
     private var finalizedThrough: Double = -.infinity
@@ -106,10 +107,11 @@ struct StreamingCommitter {
     var pendingIDs: [UUID] { committedIDs }
 
     init(lowLatencyEnabled: Bool = true, language: AppLanguage = .english, simultaneous: Bool = false,
-         stabilitySeconds: TimeInterval = 0.45, confirmations: Int = 3) {
+         speed: InterpretationSpeed = .balanced, stabilitySeconds: TimeInterval = 0.45, confirmations: Int = 3) {
         self.lowLatencyEnabled = lowLatencyEnabled || simultaneous
         self.simultaneous = simultaneous
         self.language = language
+        self.speed = simultaneous ? speed : .balanced
         self.stabilitySeconds = stabilitySeconds
         self.confirmations = confirmations
     }
@@ -171,11 +173,14 @@ struct StreamingCommitter {
         let characters = Array(update.text)
         let earlier = priorPartial
         let observations = recentPreviews
+        let evidence = speed.evidence
         if simultaneous {
             if let last = recentPreviews.last, last.end == update.end { recentPreviews.removeLast() }
             if let last = recentPreviews.last, last.end > update.end { recentPreviews.removeAll() }
             recentPreviews.append(update)
-            if recentPreviews.count > 4 { recentPreviews.removeFirst() }
+            // Apple may report several revisions within a single second.
+            // Keep enough history for the additional accuracy check.
+            if recentPreviews.count > (speed == .accurate ? 12 : 4) { recentPreviews.removeFirst() }
         }
         func previousCompletePrefix(at offset: Int) -> Double? {
             guard simultaneous, let earlier, update.end > earlier.end else { return nil }
@@ -195,10 +200,10 @@ struct StreamingCommitter {
                     let offset = observation.text.distance(from: observation.text.startIndex, to: cut)
                     if let previous = reliableEnd(at: offset, text: Array(observation.text),
                                                   boundaries: observation.boundaries),
-                       abs(previous - timed) > 0.18 { break }
+                       abs(previous - timed) > evidence.alignmentTolerance { break }
                     if observation.text[cut...].contains(where: { !$0.isWhitespace }) { continue }
                 }
-                if update.end - observation.end >= 0.30 { upperBound = observation.end }
+                if update.end - observation.end >= evidence.clauseTail { upperBound = observation.end }
             }
             return upperBound
         }
@@ -209,14 +214,14 @@ struct StreamingCommitter {
             guard simultaneous else { return true }
             guard let time = reliableEnd(at: offset, text: characters, boundaries: update.boundaries)
                     ?? previousCompletePrefix(at: offset) else { return false }
-            return time > max(update.start, committedThrough) && update.end - time >= 0.15
+            return time > max(update.start, committedThrough) && update.end - time >= evidence.sentenceTail
         }
         let candidates = ClauseBoundary.candidates(in: characters, after: committedCount, language: language, simultaneous: simultaneous)
         let clause = candidates.first { offset in
             guard offset < (sentence ?? Int.max),
                   let time = reliableEnd(at: offset, text: characters, boundaries: update.boundaries) ?? previousCompletePrefix(at: offset)
             else { return false }
-            return time > max(update.start, committedThrough) && update.end - time >= 0.30
+            return time > max(update.start, committedThrough) && update.end - time >= evidence.clauseTail
         }
         guard let boundary = clause ?? sentence else {
             candidate = ""
@@ -237,7 +242,7 @@ struct StreamingCommitter {
         }
         let precedingEnd = previousCompletePrefix(at: boundary)
         guard let audioEnd = reliableEnd(at: boundary, text: characters, boundaries: update.boundaries) ?? precedingEnd,
-              audioEnd > max(update.start, committedThrough), update.end - audioEnd >= 0.15 else {
+              audioEnd > max(update.start, committedThrough), update.end - audioEnd >= evidence.sentenceTail else {
             firstTimedObservation = nil
             timedCandidate = nil
             return batch
@@ -246,8 +251,8 @@ struct StreamingCommitter {
         // contain additional speech. Duplicate callbacks alone cannot advance it.
         var agreed = false
         if simultaneous {
-            if let first = timedCandidate, abs(first.audioEnd - audioEnd) <= 0.18 {
-                agreed = update.end - first.inputEnd >= 0.16 && update.end - audioEnd >= 0.25
+            if let first = timedCandidate, abs(first.audioEnd - audioEnd) <= evidence.alignmentTolerance {
+                agreed = update.end - first.inputEnd >= evidence.advance && update.end - audioEnd >= evidence.confirmationTail
                     && characters[boundary...].contains(where: \.isLetter)
             } else { timedCandidate = (audioEnd, update.end) }
         }
@@ -268,16 +273,21 @@ struct StreamingCommitter {
         }
         if simultaneous, characters[boundary...].contains(where: \.isLetter) {
             if precedingEnd != nil { agreed = true }
-            else if !agreed, let earlier, update.end - earlier.end >= 0.16,
+            else if !agreed, let earlier, update.end - earlier.end >= evidence.advance,
                     earlier.text.hasPrefix(String(characters[..<boundary])),
                     let firstEnd = reliableEnd(at: boundary, text: Array(earlier.text), boundaries: earlier.boundaries),
-                    abs(firstEnd - audioEnd) <= 0.18, update.end - audioEnd >= 0.25 {
+                    abs(firstEnd - audioEnd) <= evidence.alignmentTolerance, update.end - audioEnd >= evidence.confirmationTail {
                 // The previous pass may have heard this whole prefix before enough
                 // of the following clause existed to recognize a semantic break.
                 agreed = true
             }
         }
         guard (simultaneous ? agreed : (stable || growingEnglish)) else { return batch }
+        if speed == .accurate {
+            let full = String(characters[..<boundary])
+            let timed = reliableEnd(at: boundary, text: characters, boundaries: update.boundaries)
+            guard hasTwoPriorReadings(of: full, in: observations, update: update, timed: timed) else { return batch }
+        }
         let segment = SpeechSegment(text: ClauseBoundary.fragment(prefix),
                                     start: max(update.start, committedThrough), end: audioEnd, committedAtUptime: now)
         batch.segments.append(CommittedSegment(segment: segment, isProvisional: true, subtitleOnly: false))
@@ -290,6 +300,30 @@ struct StreamingCommitter {
         timedCandidate = nil
         batch.draft = ClauseBoundary.fragment(String(characters.dropFirst(boundary)))
         return batch
+    }
+
+    /// The accuracy setting checks both the timed and untimed shortcuts.
+    /// A repeated callback at the same audio position is not another vote.
+    private func hasTwoPriorReadings(of prefix: String, in observations: [RecognitionUpdate],
+                                     update: RecognitionUpdate, timed: Double?) -> Bool {
+        let evidence = speed.evidence
+        var lastVote = update.end
+        var votes = 0
+        for pass in observations.reversed() {
+            guard pass.end < update.end, pass.end > max(update.start, committedThrough),
+                  abs(pass.start - update.start) <= 0.05,
+                  let cut = PrefixAlignment.matchingEnd(of: prefix, in: pass.text) else { return false }
+            if let timed {
+                let offset = pass.text.distance(from: pass.text.startIndex, to: cut)
+                if let previous = reliableEnd(at: offset, text: Array(pass.text), boundaries: pass.boundaries),
+                   abs(previous - timed) > evidence.alignmentTolerance { return false }
+            }
+            guard lastVote - pass.end >= evidence.advance else { continue }
+            lastVote = pass.end
+            votes += 1
+            if votes == 2 { return true }
+        }
+        return false
     }
 
     private func correctedSegments(_ update: RecognitionUpdate, now: TimeInterval) -> [CommittedSegment]? {
@@ -453,6 +487,10 @@ struct FirstInterpretationTiming: Sendable {
 }
 
 struct ProcessingMetrics: Sendable {
+    var firstModelTextSeconds: Double?
+    var streamUpdates = 0
+    var synthesisSeconds: Double?
+    var prefetchedUtterances = 0
     var automaticPreviews = 0
     var localDraftsShown = 0
     var earlyClauses = 0

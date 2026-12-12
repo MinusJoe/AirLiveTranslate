@@ -39,21 +39,53 @@ private struct OpenAirLiveControl: ControlWidget {
 private struct ListeningActivityWidget: Widget {
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: ListeningActivityAttributes.self) { context in
-            HStack {
-                Label(context.state.phase.title, systemImage: "waveform")
-                Spacer()
-                pauseButton(context)
-            }.padding()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 10) {
+                    Label(context.state.label, systemImage: "waveform").font(.subheadline.weight(.semibold))
+                    Spacer(minLength: 4)
+                    if let pending = context.state.pending, pending > 0 {
+                        Text("等待 \(pending)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    }
+                    pauseButton(context)
+                }
+                if let direction = context.state.direction { Text(direction).font(.caption).foregroundStyle(.secondary) }
+                captions(context)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.vertical, 10)
         } dynamicIsland: { context in
             DynamicIsland {
-                DynamicIslandExpandedRegion(.center) { Text(context.state.phase.title) }
+                DynamicIslandExpandedRegion(.leading) {
+                    Label(context.state.label, systemImage: "waveform").font(.caption.weight(.semibold))
+                }
                 DynamicIslandExpandedRegion(.trailing) { pauseButton(context) }
+                DynamicIslandExpandedRegion(.bottom) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack {
+                            if let direction = context.state.direction { Text(direction) }
+                            Spacer()
+                            if let pending = context.state.pending, pending > 0 { Text("等待 \(pending)") }
+                        }.font(.caption2).foregroundStyle(.secondary)
+                        captions(context)
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
             } compactLeading: {
-                Image(systemName: "waveform")
+                Image(systemName: context.state.replaying == true ? "headphones" : "waveform")
             } compactTrailing: {
-                Text("听译")
+                if let count = context.state.pending, count > 0 {
+                    Text("\(count)").monospacedDigit().accessibilityLabel("等待 \(count) 段")
+                } else {
+                    Text(context.state.simultaneous == true ? "同传" : "听译")
+                }
             } minimal: {
                 Image(systemName: "waveform")
+            }
+        }
+    }
+
+    @ViewBuilder private func captions(_ context: ActivityViewContext<ListeningActivityAttributes>) -> some View {
+        if !context.isStale, context.state.phase == .listening, let translation = context.state.translated {
+            Text(verbatim: translation).font(.subheadline.weight(.medium)).lineLimit(2).privacySensitive()
+            if let original = context.state.original {
+                Text(verbatim: original).font(.caption).lineLimit(1).foregroundStyle(.secondary).privacySensitive()
             }
         }
     }

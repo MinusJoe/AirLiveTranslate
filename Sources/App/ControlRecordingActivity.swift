@@ -8,6 +8,10 @@ final class ControlRecordingActivity {
     private var observer: Task<Void, Never>?
     private var authorizationObserver: Task<Void, Never>?
     private var update: Task<Void, Never>?
+    private var lastState: ListeningActivityAttributes.ContentState?
+    private var lastPreview: LockCaptionPreview?
+    private var pendingContent: ActivityContent<ListeningActivityAttributes.ContentState>?
+    private(set) var startedFromControl = false
     var sessionID: String? { activity?.attributes.sessionID }
 
     var permitsCapture: Bool {
@@ -22,7 +26,7 @@ final class ControlRecordingActivity {
         }
     }
 
-    func begin(onDismiss: @escaping @MainActor (String) -> Void) throws -> String {
+    func begin(fromControl: Bool = true, onDismiss: @escaping @MainActor (String) -> Void) throws -> String {
         let authorization = ActivityAuthorizationInfo()
         guard authorization.areActivitiesEnabled else {
             throw ControlReadinessError("请在 iPhone 设置中为 DuoWave 开启实时活动，再从控制中心开始听译。")
@@ -31,6 +35,10 @@ final class ControlRecordingActivity {
         let item = try Recording.request(attributes: .init(sessionID: id),
                                          content: .init(state: .init(phase: .connecting), staleDate: nil), pushType: nil)
         activity = item
+        startedFromControl = fromControl
+        lastPreview = nil
+        pendingContent = nil
+        lastState = nil
         observer = Task {
             guard !Task.isCancelled else { return }
             if item.activityState == .dismissed || item.activityState == .ended { onDismiss(id); return }
@@ -50,24 +58,50 @@ final class ControlRecordingActivity {
         return id
     }
 
-    func show(_ phase: ListeningActivityAttributes.Phase) {
+    func show(_ phase: ListeningActivityAttributes.Phase, direction: String? = nil, pending: Int = 0,
+              replaying: Bool = false, simultaneous: Bool = false, preview: LockCaptionPreview? = nil) {
         guard let activity else { return }
-        let previous = update
-        update = Task {
-            await previous?.value
-            guard !Task.isCancelled else { return }
-            await activity.update(.init(state: .init(phase: phase), staleDate: nil))
+        let visible = phase == .listening ? preview : nil
+        let changed = lastPreview != visible
+        lastPreview = visible
+        let expires = visible?.expires
+        let fresh = (expires?.timeIntervalSinceNow ?? 0) > 0
+        var state = ListeningActivityAttributes.ContentState(phase: phase)
+        state.direction = direction.map { LockScreenCaptions.clip($0, bytes: 80) }
+        state.pending = max(0, min(pending, 99))
+        state.replaying = replaying
+        state.simultaneous = simultaneous
+        if fresh {
+            state.original = visible?.original
+            state.translated = visible?.translated
+        }
+        guard changed || state != lastState else { return }
+        lastState = state
+        pendingContent = ActivityContent(state: state, staleDate: fresh ? expires : nil)
+        guard update == nil else { return }
+        let id = activity.attributes.sessionID
+        update = Task { [weak self] in
+            while !Task.isCancelled, let self, self.sessionID == id {
+                guard let content = self.pendingContent else { self.update = nil; return }
+                self.pendingContent = nil
+                await activity.update(content)
+            }
         }
     }
 
     func finish(failed: Bool) {
         guard let activity else { return }
         self.activity = nil
+        startedFromControl = false
+        lastState = nil
+        lastPreview = nil
+        pendingContent = nil
         observer?.cancel()
         observer = nil
         authorizationObserver?.cancel()
         authorizationObserver = nil
         let previous = update
+        previous?.cancel()
         update = nil
         Task {
             await previous?.value

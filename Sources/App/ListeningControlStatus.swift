@@ -1,16 +1,18 @@
 import ActivityKit
 import AVFAudio
 import SwiftUI
+import UIKit
 import WidgetKit
 
 enum ControlEntry: String, Codable, CaseIterable {
-    case tile, shortcut, openApp
+    case tile, shortcut, openApp, foregroundShortcut
 
     var title: String {
         switch self {
         case .tile: "实时听译磁贴"
         case .shortcut: "听译快捷指令"
         case .openApp: "打开 DuoWave 磁贴"
+        case .foregroundShortcut: "前台听译快捷指令"
         }
     }
 }
@@ -52,8 +54,6 @@ struct ControlReadinessError: LocalizedError {
 struct ListeningControlStatus: View {
     @ObservedObject var model: TranslationViewModel
     @Environment(\.scenePhase) private var scene
-    @AppStorage("live.localControlConsent") private var localConsent = false
-    @State private var confirmLocal = false
     @State private var configured = "正在读取"
     @State private var microphone = ""
     @State private var activitiesEnabled = false
@@ -61,6 +61,7 @@ struct ListeningControlStatus: View {
     @State private var checkStarted: Date?
     @State private var hostActions = "正在读取"
     @State private var widgetActions = "正在读取"
+    @State private var foregroundAction = "正在读取"
     private struct Query: Equatable { let scene: ScenePhase; let revision: Int }
 
     private static func embeddedControl(in bundle: Bundle) -> Bundle? {
@@ -118,12 +119,21 @@ struct ListeningControlStatus: View {
         return "已找到"
     }
 
-    private static func readActions(in bundle: Bundle?, host: Bool) -> String {
+    static func foregroundStatus(data: Data) -> String {
+        guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let actions = json["actions"] as? [String: Any] else { return "无法判断" }
+        guard actions["ForegroundListeningIntent"] != nil else { return "未找到前台指令" }
+        let shortcuts = json["autoShortcuts"] as? [[String: Any]] ?? []
+        return shortcuts.contains { $0["actionIdentifier"] as? String == "ForegroundListeningIntent" }
+            ? "已找到" : "未注册为快捷指令"
+    }
+
+    private static func readActions(in bundle: Bundle?, host: Bool, foreground: Bool = false) -> String {
         guard let bundle else { return "未找到扩展" }
         let url = bundle.bundleURL.appendingPathComponent("Metadata.appintents/extract.actionsdata")
         guard FileManager.default.fileExists(atPath: url.path) else { return "未找到文件" }
         guard let data = try? Data(contentsOf: url) else { return "文件不可读" }
-        return actionStatus(data: data, host: host)
+        return foreground ? foregroundStatus(data: data) : actionStatus(data: data, host: host)
     }
 
     static func configurationLabel(kinds: [String]) -> String {
@@ -150,6 +160,26 @@ struct ListeningControlStatus: View {
         }
     }
 
+    // Do not include subtitle text, activity content, model URLs, Keychain
+    // information, or the user-defined name of an audio device.
+    private var checkReport: String {
+        var rows = [
+            "DuoWave " + (ControlTapReceipt.installedVersion ?? "版本未知"),
+            "iOS " + UIDevice.current.systemVersion,
+            Self.extensionStatus(in: .main), Self.permissionLabel(mode: fileMode),
+            configured, "麦克风 " + microphone, activitiesEnabled ? "实时活动已开启" : "实时活动已关闭",
+            "主程序 " + hostActions, "扩展 " + widgetActions, "前台快捷指令 " + foregroundAction
+        ]
+        for origin in ControlEntry.allCases {
+            let arrived = model.controlReceipts.contains {
+                $0.origin == origin && $0.appVersion != nil && $0.appVersion == ControlTapReceipt.installedVersion &&
+                $0.time >= (checkStarted ?? .distantPast)
+            }
+            rows.append(origin.title + (arrived ? " 已送达" : " 未送达"))
+        }
+        return rows.joined(separator: "\n")
+    }
+
     var body: some View {
         List {
             Section {
@@ -173,32 +203,29 @@ struct ListeningControlStatus: View {
                     revision += 1
                 }
                 if checkStarted != nil {
-                    Text("分别点两个磁贴，再运行听译快捷指令。回到这里查看哪些操作已送达。")
+                    Text("分别点两个磁贴，再运行后台和前台快捷指令。回到这里查看哪些操作已送达。")
                         .font(.footnote).foregroundStyle(AudioTheme.secondary)
+                    ShareLink(item: checkReport) { Label("分享检查结果", systemImage: "square.and.arrow.up") }
                 }
             } header: { AudioSectionTitle("主 App 收到的操作") }.surfaceRow()
             Section {
                 DisclosureGroup("控件空白或点按无响应") {
                     LabeledContent("主 App 指令文件", value: hostActions)
+                    LabeledContent("前台备用快捷指令", value: foregroundAction)
                     LabeledContent("扩展指令文件", value: widgetActions)
                     Text("先添加「打开 DuoWave」测试显示和启动。它不会开启麦克风。")
                     Text("听译磁贴不可用时，在系统「快捷指令」中运行 DuoWave 的「开始或暂停听译」。成功后可将这条指令放到控制中心。")
+                    Text("如果后台启动也失败，可改用「打开并切换听译」。它会先打开主 App，不依赖控件扩展。")
                     Text("若都未送达，请核对重签后的主程序与控件扩展。文件存在和权限齐全不能证明签名有效。")
                 }
             }.surfaceRow()
-            if !localConsent && model.modelPreferences.remote(for: .live) == nil {
-                Section { Button("提前确认本机听译") { confirmLocal = true } }.surfaceRow()
-            }
         }
         .audioList().navigationTitle("控制中心听译").navigationBarTitleDisplayMode(.inline)
-        .confirmationDialog("允许从控制中心开始本机听译？", isPresented: $confirmLocal, titleVisibility: .visible) {
-            Button("允许") { localConsent = true }
-            Button("取消", role: .cancel) {}
-        } message: { Text("以后点控件会使用麦克风，请先告知在场人员。自定义服务仍需单独确认。") }
         .task(id: Query(scene: scene, revision: revision)) {
             guard scene == .active else { return }
             configured = "正在读取"
             hostActions = Self.readActions(in: .main, host: true)
+            foregroundAction = Self.readActions(in: .main, host: true, foreground: true)
             widgetActions = Self.readActions(in: Self.embeddedControl(in: .main), host: false)
             switch AVAudioApplication.shared.recordPermission {
             case .granted: microphone = "已允许"

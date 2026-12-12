@@ -17,11 +17,24 @@ struct ToggleListeningIntent: AudioRecordingIntent, LiveActivityIntent {
         return .result()
     }
 
-    static func confirmation(for connection: MeetingConnection?) -> IntentDialog {
-        if let connection {
-            return "请告知在场人员。本次待译文字会发送至 \(connection.baseURL)，使用 \(connection.model)。将参考本场最近两句和命中术语。开始听译？"
+    static func confirmation(for connection: MeetingConnection) -> IntentDialog {
+        return "待译文字、已启用的上下文、命中术语与风格指令会发送至 \(connection.baseURL)，使用 \(connection.model)。允许本次并开始听译？"
+    }
+}
+
+/// An explicit alternative for an installation whose widget extension
+/// cannot be loaded after signing. This action always opens the main app.
+struct ForegroundListeningIntent: AppIntent {
+    static let title: LocalizedStringResource = "打开并切换听译"
+    static let supportedModes: IntentModes = .foreground(.immediate)
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
+
+    @MainActor func perform() async throws -> some IntentResult {
+        try await TranslationViewModel.shared.toggleFromControl(origin: .foregroundShortcut) { remote in
+            try await requestConfirmation(dialog: ToggleListeningIntent.confirmation(for: remote))
         }
-        return "将使用麦克风在本机听译。每次开始前请告知在场人员。启用并开始？"
+        return .result()
     }
 }
 
@@ -30,6 +43,9 @@ struct AirLiveShortcuts: AppShortcutsProvider {
         AppShortcut(intent: ToggleListeningIntent(),
                     phrases: ["用 \(.applicationName) 切换听译"],
                     shortTitle: "开始或暂停听译", systemImageName: "mic.fill")
+        AppShortcut(intent: ForegroundListeningIntent(),
+                    phrases: ["打开 \(.applicationName) 并切换听译"],
+                    shortTitle: "打开并切换听译", systemImageName: "waveform")
     }
 }
 

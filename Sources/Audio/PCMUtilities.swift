@@ -74,12 +74,27 @@ final class SpeechPCMProducer: @unchecked Sendable {
     private let continuation: Stream.Continuation
     private var finished = false
 
+    static func packetFrames(_ format: AVAudioFormat) -> Int {
+        max(1, Int((format.sampleRate * 0.080).rounded()))
+    }
+
+    static func packetBytes(_ format: AVAudioFormat) -> Int {
+        packetFrames(format) * max(1, Int(format.channelCount)) * MemoryLayout<Float>.stride
+    }
+
+    static func replayPacketCapacity(_ format: AVAudioFormat) -> Int {
+        min(1_500, max(1, 32 * 1024 * 1024 / packetBytes(format)))
+    }
+
     init(format: AVAudioFormat, side: OutputSide, live: Bool, continuation: Stream.Continuation) {
         self.converter = PCMConverter(to: format)
-        self.pending = ReplayPCMBuffer(format: format)
+        // Cap allocated frames, not just frameLength. The generic buffer
+        // otherwise rounds even a very short Bluetooth packet up to 4096.
+        self.pending = live ? ReplayPCMBuffer(format: format, byteLimit: Self.packetBytes(format))
+                            : ReplayPCMBuffer(format: format)
         self.side = side
         self.continuation = continuation
-        self.framesPerPacket = live ? max(1, Int((format.sampleRate * 0.080).rounded())) : nil
+        self.framesPerPacket = live ? Self.packetFrames(format) : nil
     }
 
     func receive(_ raw: AVAudioBuffer) {

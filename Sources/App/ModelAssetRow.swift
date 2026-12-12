@@ -18,6 +18,8 @@ struct ModelAssetRow: View {
                         .fixedSize(horizontal: false, vertical: true)
                 } else if case .preparing(let phase, _) = state {
                     Text(phase).font(.caption).foregroundStyle(AudioTheme.secondary)
+                } else if state != .installed, let busy = library.otherWhisperPreparing(kind) {
+                    Text("请等待 \(busy.label) 准备完成").font(.caption).foregroundStyle(AudioTheme.secondary)
                 }
             }
             Spacer(minLength: 4)
@@ -71,12 +73,15 @@ struct ModelAssetControl: View {
     }
 
     private func action(_ symbol: AirLiveSymbol, _ label: String) -> some View {
-        Button { library.request(kind) } label: {
+        let busy = library.otherWhisperPreparing(kind)
+        let disabled = busy != nil || library.waitingForOtherPair(kind)
+        return Button { library.request(kind) } label: {
             Image(airLive: symbol).frame(width: 44, height: 44).contentShape(Rectangle())
         }
-        .foregroundStyle(AudioTheme.accent)
-        .disabled(library.waitingForOtherPair(kind))
+        .foregroundStyle(disabled ? AudioTheme.secondary : AudioTheme.accent)
+        .disabled(disabled)
         .accessibilityLabel("\(label)，\(kind.title)")
+        .accessibilityHint(busy.map { "\($0.label) 正在准备，完成后请重试。" } ?? "")
     }
 }
 

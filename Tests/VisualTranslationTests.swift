@@ -99,6 +99,79 @@ final class VisualTranslationTests: XCTestCase {
         XCTAssertThrowsError(try VisualWordText.paragraphs(in: Data("<broken>".utf8)))
     }
 
+    func testWordReaderExcludesHiddenRunsBeforeTranslationAndPreservesExplicitOff() throws {
+        let xml = """
+        <d:document xmlns:d="http://purl.oclc.org/ooxml/wordprocessingml/main">
+        <d:body><d:p>
+        <d:r><d:t>Show</d:t></d:r>
+        <d:r><d:rPr><d:vanish/></d:rPr><d:br/><d:t>private</d:t></d:r>
+        <d:r><d:rPr><d:webHidden d:val="true"/></d:rPr><d:t><![CDATA[secret]]></d:t></d:r>
+        <d:r><d:rPr><d:vanish d:val="1"/></d:rPr><d:tab/><d:t>hidden</d:t></d:r>
+        <d:r><d:rPr><d:vanish d:val="false"/></d:rPr><d:t>A</d:t></d:r>
+        <d:r><d:rPr><d:vanish d:val="0"/></d:rPr><d:t>B</d:t></d:r>
+        <d:r><d:rPr><d:vanish d:val="off"/></d:rPr><d:t>C</d:t></d:r>
+        </d:p></d:body></d:document>
+        """
+        XCTAssertEqual(try VisualWordText.paragraphs(in: Data(xml.utf8)), ["ShowABC"])
+    }
+
+    func testWordReaderHonorsInheritedParagraphCharacterAndTableStyles() throws {
+        let styles = """
+        <w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:style w:type="character" w:styleId="Child"><w:basedOn w:val="Private"/></w:style>
+        <w:style w:type="character" w:styleId="Private"><w:rPr><w:vanish/></w:rPr></w:style>
+        <w:style w:type="paragraph" w:styleId="HiddenP"><w:rPr><w:vanish/></w:rPr></w:style>
+        <w:style w:type="paragraph" w:styleId="Notes"><w:basedOn w:val="HiddenP"/></w:style>
+        <w:style w:type="table" w:styleId="Staff"><w:rPr><w:vanish/></w:rPr></w:style>
+        </w:styles>
+        """
+        let xml = """
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+        <w:body>
+        <w:p><w:r><w:t>Menu</w:t></w:r><w:r><w:rPr><w:rStyle w:val="Child"/></w:rPr><w:t>private</w:t></w:r></w:p>
+        <w:p><w:pPr><w:pStyle w:val="Notes"/></w:pPr><w:r><w:t>internal</w:t></w:r>
+        <w:r><w:rPr><w:vanish w:val="false"/></w:rPr><w:t>Visible</w:t></w:r></w:p>
+        <w:tbl><w:tblPr><w:tblStyle w:val="Staff"/></w:tblPr>
+        <w:tr><w:tc><w:p><w:r><w:t>staff only</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:p><w:r><w:t>End</w:t></w:r></w:p>
+        </w:body></w:document>
+        """
+        let body = Data(xml.utf8)
+        XCTAssertEqual(try VisualWordText.paragraphs(in: body, styles: Data(styles.utf8)), ["Menu", "Visible", "End"])
+        let cycle = styles.replacingOccurrences(of: "<w:basedOn w:val=\"Private\"/>", with: "<w:basedOn w:val=\"Child\"/>")
+        for invalid in [cycle, "<broken/>", "<!DOCTYPE w:styles>" + styles] {
+            XCTAssertThrowsError(try VisualWordText.paragraphs(in: body, styles: Data(invalid.utf8)))
+        }
+    }
+
+    func testDocumentDefaultAndDefaultStyleCanHideEntireDocument() throws {
+        let namespace = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        let xml = """
+        <w:document xmlns:w="\(namespace)"><w:body><w:p><w:r><w:t>private</w:t></w:r></w:p></w:body></w:document>
+        """
+        let defaults = [
+            "<w:docDefaults><w:rPrDefault><w:rPr><w:vanish/></w:rPr></w:rPrDefault></w:docDefaults>",
+            "<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:rPr><w:vanish/></w:rPr></w:style>"
+        ]
+        for rule in defaults {
+            let styles = "<w:styles xmlns:w=\"\(namespace)\">\(rule)</w:styles>"
+            XCTAssertEqual(try VisualWordText.paragraphs(in: Data(xml.utf8), styles: Data(styles.utf8)), [])
+        }
+    }
+
+    func testSparsePDFTextDoesNotSuppressOCRAndRemovesOnlyTheMatchingHeader() {
+        XCTAssertEqual(VisualPDFText.content(selectable: "1") { ["Double room", "€90", "1"] }, "1\nDouble room\n€90")
+        XCTAssertEqual(VisualPDFText.content(selectable: "Hotel A\nPage 2") {
+            ["Hotel  A", "Check in after 2", "Page 2"]
+        }, "Hotel A\nPage 2\nCheck in after 2")
+        XCTAssertEqual(VisualPDFText.content(selectable: "$10") { ["$100", "$10", "$10"] }, "$10\n$100\n$10")
+        XCTAssertEqual(VisualPDFText.content(selectable: "") { ["A", "B"] }, "A\nB")
+        XCTAssertEqual(VisualPDFText.content(selectable: "AB CD") { ["AB", "CD"] }, "AB CD")
+        XCTAssertEqual(VisualPDFText.content(selectable: "Hello") { [] }, "Hello")
+        let dense = String(repeating: "Readable text. ", count: 80).trimmingCharacters(in: .whitespaces)
+        XCTAssertEqual(VisualPDFText.content(selectable: dense) { XCTFail("Unexpected raster pass"); return [] }, dense)
+    }
+
     func testExportUsesOnlyCompletedBlocksAndEscapesWordContent() throws {
         let block = VisualTextBlock(id: 1, page: 3, box: nil, original: "A < B & C", translated: "原文\t保留\n換行")
         let pending = VisualTextBlock(id: 2, page: 4, box: nil, original: "unfinished")

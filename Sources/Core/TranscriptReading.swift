@@ -61,16 +61,18 @@ struct ReadingLine {
     init?(caption: Caption) {
         guard caption.status != .superseded else { return nil }
         let note: String?
-        if caption.status == .originalOnly { note = caption.note ?? "原文" }
+        if caption.visiblePartial != nil { note = caption.partialLabel }
+        else if caption.status == .originalOnly { note = caption.note ?? "原文" }
         else if caption.isProvisional { note = caption.translated.isEmpty ? "暂定原文 · 可能修订" : "暂译 · 可能修订" }
         else if caption.status == .unconfirmed { note = "未定稿" }
         else if caption.status == .corrected { note = "更正" }
         else if caption.status == .briefed { note = "AI 精简播报" }
         else if caption.translated.isEmpty && [.waiting, .translating].contains(caption.status) { note = "待译原文" }
         else { note = nil }
-        self.init(original: caption.original, translated: caption.translated, speaker: nil,
+        self.init(original: caption.original, translated: caption.visiblePartial ?? caption.translated, speaker: nil,
                   source: caption.detectedLanguage ?? caption.sourceLanguage, target: caption.targetLanguage,
-                  time: caption.speechTime, note: note, separate: caption.isProvisional || caption.status == .unconfirmed)
+                  time: caption.speechTime, note: note,
+                  separate: caption.visiblePartial != nil || caption.isProvisional || caption.status == .unconfirmed)
     }
 
     init?(entry: DialogueEntry, time: Date?) {

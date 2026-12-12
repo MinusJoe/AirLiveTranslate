@@ -51,7 +51,13 @@ final class SpeechRecognizer {
         try Task.checkCancellation()
     }
 
-    func start(variant: SpeechVariant, lowLatency: Bool, finiteTurn: Bool = false,
+    static func reportingOptions(lowLatency: Bool, speed: InterpretationSpeed) -> Set<SpeechTranscriber.ReportingOption> {
+        // Keep provisional text in every mode. For accuracy, let Speech
+        // choose its normal result timing. Only its own finals are definitive.
+        lowLatency && speed != .accurate ? [.volatileResults, .fastResults] : [.volatileResults]
+    }
+
+    func start(variant: SpeechVariant, lowLatency: Bool, speed: InterpretationSpeed = .balanced, finiteTurn: Bool = false,
                onLocale: @escaping @MainActor (String) -> Void,
                audio: BufferedMicrophoneAudio,
                onResult: @escaping @MainActor (RecognitionUpdate) -> Void,
@@ -66,7 +72,7 @@ final class SpeechRecognizer {
         try Task.checkCancellation()
         guard generation == token else { throw CancellationError() }
         onLocale(locale.identifier)
-        let reporting: Set<SpeechTranscriber.ReportingOption> = lowLatency ? [.volatileResults, .fastResults] : [.volatileResults]
+        let reporting = Self.reportingOptions(lowLatency: lowLatency, speed: speed)
         let transcriber = SpeechTranscriber(locale: locale, transcriptionOptions: [],
                                             reportingOptions: reporting, attributeOptions: [.audioTimeRange])
         guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber], considering: audio.format) else {

@@ -26,8 +26,19 @@ enum VoiceParty: Equatable, Sendable {
 }
 
 struct VoiceGallery {
-    private var guests: [[Float]] = []
+    private var guests: [Int: [Float]] = [:]
+    private var labelOnly: [UUID: Int] = [:]
     static let dimension = 256
+    var recognizedGuests: Set<Int> { Set(guests.keys) }
+
+    /// A correction only names that utterance. Keep its number out of the
+    /// allocator without manufacturing a reference voice from the correction.
+    mutating func reserveManualLabel(_ party: VoiceParty, for entry: UUID) {
+        // Correcting the same row twice must not exhaust all eight numbers.
+        labelOnly[entry] = nil
+        guard case .guest(let index) = party, (0..<8).contains(index), guests[index] == nil else { return }
+        labelOnly[entry] = index
+    }
 
     static func unit(_ v: [Float]) -> [Float]? {
         guard v.count == dimension, v.allSatisfy(\.isFinite) else { return nil }
@@ -40,11 +51,12 @@ struct VoiceGallery {
         zip(a, b).reduce(0) { $0 + $1.0 * $1.1 }
     }
 
-    mutating func identify(_ embedding: [Float]?, owner: [[Float]], language: AppLanguage?) -> VoiceParty {
+    mutating func identify(_ embedding: [Float]?, owner: [[Float]], language: AppLanguage?,
+                           pendingLabels: [VoiceParty] = []) -> VoiceParty {
         // Without enrollment, Chinese selects the translation direction, not an identity.
         if owner.isEmpty, language == .chinese { return .chineseSide }
         guard let embedding, let vector = Self.unit(embedding) else { return .unidentified }
-        let rankings = guests.indices.map { ($0, Self.similarity(vector, guests[$0])) }.sorted { $0.1 > $1.1 }
+        let rankings = guests.map { ($0.key, Self.similarity(vector, $0.value)) }.sorted { $0.1 > $1.1 }
         let best = rankings.first?.1 ?? -1
         if let score = owner.map({ Self.similarity(vector, $0) }).max() {
             if score >= 0.64, score - best >= 0.10 { return .wearer }
@@ -53,9 +65,13 @@ struct VoiceGallery {
         if let first = rankings.first, best >= 0.58, best - (rankings.dropFirst().first?.1 ?? -1) >= 0.09 {
             return .guest(first.0)
         }
-        guard best < 0.34, guests.count < 8 else { return .unidentified }
-        guests.append(vector)
-        return .guest(guests.count - 1)
+        // A remote correction may still be awaiting its translation while
+        // another participant speaks. Also exclude those pending numbers.
+        guard best < 0.34, let free = (0..<8).first(where: {
+            guests[$0] == nil && !labelOnly.values.contains($0) && !pendingLabels.contains(.guest($0))
+        }) else { return .unidentified }
+        guests[free] = vector
+        return .guest(free)
     }
 }
 
@@ -135,14 +151,32 @@ struct UtteranceWindower {
     private var noise: Float = 0.001
     let enrollment: Bool
     private let fast: Bool
+    private let farField: Bool
+    private let simultaneous: Bool
+    private let speed: InterpretationSpeed
+    private var gate = HeadsetGate()
+    private var followsHardCut = false
     private var processedFrames: Int64 = 0
 
-    init(enrollment: Bool = false, fast: Bool = false) {
+    init(enrollment: Bool = false, fast: Bool = false, farField: Bool = false, simultaneous: Bool = false,
+         speed: InterpretationSpeed = .balanced) {
         self.enrollment = enrollment
         self.fast = fast
+        self.farField = !enrollment && farField
+        self.simultaneous = !enrollment && simultaneous
+        self.speed = speed
     }
 
-    var maximumSeconds: Int { enrollment ? 9 : fast ? 4 : 7 }
+    var maximumSeconds: Int {
+        if simultaneous { return speed.window.limitSeconds }
+        return enrollment ? 9 : fast ? 4 : 7
+    }
+
+    private var quietLimit: Int {
+        guard simultaneous else { return enrollment ? 50 : fast ? 15 : 23 }
+        let plan = speed.window
+        return audio.count >= (plan.limitSeconds - 1) * 16_000 ? plan.breathFrames : plan.quietFrames
+    }
 
     var partialClip: TimedSpeechClip? {
         guard !enrollment, voicedFrames >= 9, quietFrames == 0 else { return nil }
@@ -162,8 +196,9 @@ struct UtteranceWindower {
             offset += frameSize
             processedFrames += Int64(frameSize)
             let rms = sqrt(frame.reduce(0) { $0 + $1 * $1 } / Float(frameSize))
-            let voiced = rms > max(0.0025, noise * 2.6)
+            let voiced = farField ? gate.accepts(frame, rms: rms) : rms > max(0.0025, noise * 2.6)
             if audio.isEmpty && !voiced {
+                followsHardCut = false
                 noise = 0.96 * noise + 0.04 * min(rms, 0.018)
                 lead.append(frame)
                 if lead.count > 8 { lead.removeFirst() }
@@ -172,7 +207,8 @@ struct UtteranceWindower {
             if audio.isEmpty { audio = lead.flatMap { $0 }; lead.removeAll(keepingCapacity: true) }
             audio.append(contentsOf: frame)
             if voiced { voicedFrames += 1; quietFrames = 0 } else { quietFrames += 1 }
-            if quietFrames >= (enrollment ? 50 : fast ? 15 : 23) || audio.count >= maximumSeconds * 16_000 {
+            // Prefer a real breath just before the cap over cutting mid-word.
+            if quietFrames >= quietLimit || audio.count >= maximumSeconds * 16_000 {
                 if let clip = take() { result.append(clip) }
             }
         }
@@ -192,8 +228,15 @@ struct UtteranceWindower {
     }
 
     private mutating func take() -> TimedSpeechClip? {
-        defer { audio = []; quietFrames = 0; voicedFrames = 0 }
-        guard voicedFrames >= (enrollment ? 135 : 9) else { return nil }
+        let continuous = simultaneous && quietFrames == 0 && audio.count >= maximumSeconds * 16_000
+        defer {
+            followsHardCut = continuous
+            audio = []; quietFrames = 0; voicedFrames = 0
+        }
+        // Preserve the last syllable when a forced cut lands just before a
+        // pause. A fresh onset after any gap still needs the full noise gate.
+        let minimum = followsHardCut ? 1 : (enrollment ? 135 : (farField || simultaneous ? 6 : 9))
+        guard voicedFrames >= minimum else { return nil }
         return TimedSpeechClip(samples: audio, endFrame: processedFrames)
     }
 }

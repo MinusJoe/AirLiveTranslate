@@ -15,7 +15,7 @@ struct ListeningActivityAttributes: ActivityAttributes {
         case connecting, buffering, listening, paused, failed
         var title: String {
             switch self {
-            case .connecting: return "正在连接麦克风"
+            case .connecting: return "正在连接音频"
             case .buffering: return "已收音，正在准备识别"
             case .listening: return "正在听译"
             case .paused: return "听译已暂停"
@@ -23,7 +23,22 @@ struct ListeningActivityAttributes: ActivityAttributes {
             }
         }
     }
-    struct ContentState: Codable, Hashable { let phase: Phase }
+    struct ContentState: Codable, Hashable {
+        let phase: Phase
+        // Optional for compatibility with an in-flight activity after upgrade.
+        var direction: String?
+        var pending: Int?
+        var replaying: Bool?
+        var original: String?
+        var translated: String?
+        var simultaneous: Bool?
+
+        var label: String {
+            guard phase == .listening else { return phase.title }
+            if replaying == true { return "补听中 · 继续收音" }
+            return simultaneous == true ? "同声传译" : "实时听译"
+        }
+    }
     let sessionID: String
 }
 

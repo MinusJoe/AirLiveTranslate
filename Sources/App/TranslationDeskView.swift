@@ -5,6 +5,8 @@ struct TranslationDeskView: View {
     @ObservedObject var workspace: TranslationWorkspace
     @EnvironmentObject private var services: MeetingModelPreferences
     @FocusState private var editing: Bool
+    @State private var compare = false
+    @State private var repair: RepairSelection?
     @Environment(\.airLiveTypeface) private var face
     @AppStorage(CaptionSize.key) private var points = CaptionSize.standard
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
@@ -14,23 +16,52 @@ struct TranslationDeskView: View {
             VStack(alignment: .leading, spacing: 12) {
                 workspace.languageBar(forText: true)
                 inputCard
+                HStack(spacing: 10) {
+                    TranslationToolMenu(workspace: workspace, tool: .text).disabled(workspace.working)
+                    Spacer(minLength: 4)
+                    sceneMenu
+                    if !workspace.preferLocal && !services.travelLocalOnly && !services.catalog.services.isEmpty {
+                        Button {
+                            editing = false
+                            compare = true
+                        } label: {
+                            Label("对比", systemImage: "rectangle.split.2x1")
+                                .fixedSize(horizontal: true, vertical: false).frame(minWidth: 44, minHeight: 44)
+                        }.accessibilityLabel("对比翻译")
+                            .disabled(workspace.working || workspace.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }.font(.footnote.weight(.medium))
+                if !workspace.partial.isEmpty {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(workspace.result.isEmpty ? "模型翻译中" : "正在回译")
+                            .font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
+                        Text(workspace.partial).captionLine()
+                    }.frame(maxWidth: .infinity, alignment: .leading).captionCard()
+                }
                 if !workspace.result.isEmpty { resultCard }
+                if !workspace.responseStatus.isEmpty {
+                    HStack {
+                        Text(workspace.responseStatus).lineLimit(2)
+                        Spacer()
+                        if let seconds = workspace.firstResponseSeconds {
+                            Text("首字 \(seconds, specifier: "%.2f") 秒").monospacedDigit()
+                        }
+                    }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                }
                 GlassEffectContainer(spacing: 4) {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: type.isAccessibilitySize ? 126 : 86), spacing: 9)], spacing: 9) {
+                        importTile("实时相机", "viewfinder.circle", .liveCamera)
                         importTile("拍照", "camera", .camera)
                         importTile("图片", "photo", .photo)
                         importTile("截图框选", "viewfinder", .screenshot)
                         importTile("文档", "doc.text", .document)
                         NavigationLink { MediaTranslationView(workspace: workspace) } label: { tile("音视频", "play.rectangle") }
                         NavigationLink { TranslationLexiconView(workspace: workspace) } label: { tile("术语库", "character.book.closed") }
+                        NavigationLink { PersonalTranslationLibraryView() } label: { tile("翻译记忆", "books.vertical") }
+                        NavigationLink { TravelPackView(workspace: workspace) } label: { tile("旅行包", "suitcase") }
                     }
                     .buttonStyle(.plain)
                 }
-                HStack {
-                    sceneMenu
-                    Spacer()
-                    serviceMenu
-                }.font(.footnote.weight(.medium))
                 if !workspace.notice.isEmpty {
                     Text(workspace.notice).font(.footnote).foregroundStyle(AudioTheme.secondary)
                     NavigationLink("查看语种和模型") { ModelCenterDestination() }.font(.footnote)
@@ -39,6 +70,11 @@ struct TranslationDeskView: View {
         }
         .navigationTitle("翻译").navigationBarTitleDisplayMode(.inline)
         .audioPage().scrollDismissesKeyboard(.interactively)
+        .sheet(isPresented: $compare) { TranslationComparisonView(workspace: workspace) }
+        .sheet(item: $repair) { item in CaptionRepairView(selection: item, workspace: workspace) }
+        .onChange(of: services.catalog.profile(for: .text, localOnly: workspace.preferLocal)) { _, _ in
+            workspace.routeChanged(.text)
+        }
         .onDisappear { workspace.cancelText(); workspace.stopVoice() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -100,13 +136,33 @@ struct TranslationDeskView: View {
 
     private var resultCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text((workspace.detected?.localizedName ?? "原文") + " → " + workspace.target.localizedName)
-                .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+            AdaptiveRow {
+                Text((workspace.detected?.localizedName ?? "原文") + " → " + workspace.target.localizedName)
+                    .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                if workspace.detected != workspace.target {
+                    Button { repair = workspace.textReviewSelection() } label: {
+                        Label("纠错与重译", systemImage: "wand.and.stars").font(.footnote.weight(.medium)).frame(minHeight: 44)
+                    }.disabled(workspace.working)
+                }
+            }
             if workspace.detected == workspace.target {
                 Button("换个方向翻译") { workspace.swap(); workspace.runText() }
                     .font(.footnote.weight(.medium))
             }
             Text(workspace.result).captionLine().textSelection(.enabled)
+            if let match = workspace.personalMatch {
+                if match.isExact {
+                    Label(match.label, systemImage: "books.vertical").font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
+                    if let correction = match.replacement {
+                        Text("已按记忆修订为「" + correction + "」").font(.footnote).textSelection(.enabled)
+                    }
+                } else if !workspace.working {
+                    PersonalMemorySuggestionView(match: match) { entry in
+                        workspace.adoptPersonalMemory(match, entry: entry)
+                    }
+                }
+            }
+            TranslationCheckRow(original: workspace.input, translated: workspace.result, source: workspace.detected, target: workspace.target)
             if !workspace.alternative.isEmpty {
                 Divider()
                 Text("AI 场景表达 · 请核对金额和条件").font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
@@ -180,18 +236,10 @@ struct TranslationDeskView: View {
                     Label(value.title, systemImage: value.symbol).tag(value)
                 }
             }
-        } label: { Label("场景 · " + workspace.preferences.scene.title, systemImage: workspace.preferences.scene.symbol) }
-    }
-
-    private var serviceMenu: some View {
-        Menu {
-            Button("Apple 本机翻译") { workspace.preferLocal = true }
-            Button("沿用听译模型") { workspace.preferLocal = false }
-            NavigationLink("管理提供商") { ModelCenterDestination(showServices: true) }
         } label: {
-            Label(workspace.connection?.model ?? "本机翻译", systemImage: workspace.connection == nil ? "iphone" : "cloud")
-                .lineLimit(1)
-        }.id(services.remote(for: .live)?.model ?? "local")
+            Label(workspace.preferences.scene.title, systemImage: workspace.preferences.scene.symbol)
+                .lineLimit(1).frame(minHeight: 44)
+        }.accessibilityLabel("场景 · " + workspace.preferences.scene.title)
     }
 }
 
@@ -205,6 +253,9 @@ struct TranslationPreferencesView: View {
                     ForEach(TranslationScene.allCases, id: \.self) { Text($0.title).tag($0) }
                 }
                 NavigationLink("术语库") { TranslationLexiconView(workspace: workspace) }
+                NavigationLink("个人翻译记忆") { PersonalTranslationLibraryView() }
+                NavigationLink("汇率与单位换算") { ConversionSettingsView() }
+                NavigationLink("模型服务") { ModelCenterDestination(showServices: true) }
             } header: { Text("听译、对话与文件") } footer: {
                 Text("同语种的相邻句子可提供上下文。场景会影响本机常用中英短语、智能回复和自定义模型的措辞。")
             }
@@ -212,7 +263,7 @@ struct TranslationPreferencesView: View {
                 Toggle("保存翻译历史", isOn: $workspace.saveHistory)
                 Toggle("工具页只用本机翻译", isOn: $workspace.preferLocal)
             } footer: {
-                Text("关闭历史后只保存主动收藏的内容。历史保存在本机，清空时保留收藏。工具页默认沿用听译模型，首次发送前会确认。")
+                Text("关闭历史后只保存主动收藏的内容。工具页可分别指定模型。只用本机时，工具页不向提供商发送文字。")
             }
         }.navigationTitle("翻译偏好").navigationBarTitleDisplayMode(.inline)
     }

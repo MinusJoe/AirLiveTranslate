@@ -37,6 +37,7 @@ final class VisualTranslationJob: ObservableObject {
     @Published private(set) var area = VisualRegion.whole
     @Published private(set) var blocks: [VisualTextBlock] = []
     @Published private(set) var fileName = ""
+    @Published private(set) var isWordDocument = false
     @Published private(set) var step = ""
     @Published private(set) var progress: Double?
     @Published private(set) var completed = 0
@@ -56,7 +57,8 @@ final class VisualTranslationJob: ObservableObject {
     var busy: Bool { !step.isEmpty }
     var complete: Bool { !blocks.isEmpty && completed == blocks.count }
     var hasProgress: Bool { completed > 0 || partial != nil }
-    var previousDirections: [VisualTranslationMemory.Direction] { memory.directions }
+    var previousDirections: [VisualTranslationMemory.Direction] { memory.directions.filter { $0.profile == direction?.profile } }
+    private var tool: TranslationTool { picture == nil ? .document : .image }
 
     func stop() {
         token = UUID()
@@ -109,6 +111,7 @@ final class VisualTranslationJob: ObservableObject {
             try check(id)
             resetRows()
             picture = nil
+            isWordDocument = url.pathExtension.lowercased() == "docx"
             fileName = url.deletingPathExtension().lastPathComponent
             blocks = items
         }
@@ -137,6 +140,7 @@ final class VisualTranslationJob: ObservableObject {
             try check(id)
             resetRows()
             fileName = ""
+            isWordDocument = false
             picture = image
             area = VisualRegion.whole
             step = "识别图片文字"
@@ -166,7 +170,8 @@ final class VisualTranslationJob: ObservableObject {
     }
 
     func synchronize(with workspace: TranslationWorkspace) {
-        let next = VisualTranslationMemory.Direction(source: workspace.source, target: workspace.target)
+        let next = VisualTranslationMemory.Direction(source: workspace.source, target: workspace.target,
+                                                     profile: workspace.profile(for: tool))
         guard let direction, direction != next else { return }
         stop()
         workspace.stopVoice()
@@ -200,7 +205,9 @@ final class VisualTranslationJob: ObservableObject {
         guard !busy, !blocks.isEmpty, !complete else { return }
         let source = workspace.source
         let target = workspace.target
-        direction = VisualTranslationMemory.Direction(source: source, target: target)
+        let selectedTool = tool
+        let settings = workspace.profile(for: selectedTool)
+        direction = VisualTranslationMemory.Direction(source: source, target: target, profile: settings)
         let original = blocks.map(\.original).joined(separator: "\n\n")
         let detected = source ?? workspace.detectLanguage(String(original.prefix(1_200)))
         workspace.resetContext()
@@ -221,7 +228,8 @@ final class VisualTranslationJob: ObservableObject {
                     progress = (Double(completed) + Double(part) / Double(chunks.count)) / Double(blocks.count)
                     let value: String
                     if text.contains(where: \.isLetter) {
-                        value = try await workspace.translate(text, detected: preferred)
+                        guard workspace.profile(for: selectedTool) == settings else { throw CancellationError() }
+                        value = try await workspace.translate(text, detected: preferred, tool: selectedTool)
                         try check(id)
                         guard workspace.source == source, workspace.target == target else { throw CancellationError() }
                         guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {

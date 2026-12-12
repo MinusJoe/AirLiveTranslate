@@ -34,6 +34,11 @@ struct SettingsView: View {
             .surfaceRow()
             Section {
                 NavigationLink("同传与回听") { ListeningReplaySettings(model: model) }
+                if model.liveInput == .microphone && (model.inputActive || model.captureSource == .headset) {
+                    NavigationLink { ListeningDeviceStatus(model: model) } label: {
+                        LabeledContent("收音状态", value: model.inputActive ? model.snapshot.inputModeLabel : "检查设备")
+                    }
+                }
                 NavigationLink("更多设置") {
                     AdvancedListeningSettings(model: model, highlightInformation: $highlightInformation)
                 }
@@ -74,6 +79,19 @@ private struct ListeningReplaySettings: View {
     var body: some View {
         List {
             Section {
+                Picker("同传模式", selection: Binding(get: { model.interpretationSpeed }, set: model.selectInterpretationSpeed)) {
+                    ForEach(InterpretationSpeed.allCases) { speed in Text(speed.title).tag(speed) }
+                }.pickerStyle(.segmented).disabled(!model.canConfigure)
+            } header: { AudioSectionTitle("同传模式") } footer: {
+                switch model.interpretationSpeed {
+                case .fast: Text("优先跟上快语速，更早显示和播报稳定分句。后续可能修订。")
+                case .balanced: Text("兼顾响应和分句完整度，适合日常交流。")
+                case .accurate: Text("等更多上下文再确认分句，适合会议和专业内容。等待时间可能更长。")
+                }
+                if !model.canConfigure { Text("暂停后可切换，仅影响同声传译。") }
+            }.surfaceRow()
+            InterpretationTranslationSettings(model: model, services: model.modelPreferences)
+            Section {
                 Picker("播报策略", selection: $model.playbackStrategy) {
                     ForEach(SimultaneousPlayback.allCases) { strategy in
                         Text(strategy.rawValue).tag(strategy)
@@ -100,7 +118,7 @@ private struct ListeningReplaySettings: View {
                     ForEach(ReplaySpeed.allCases) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented).disabled(model.isReplaying)
             } header: { AudioSectionTitle("回听倍速") } footer: {
-                Text("仅影响耳机回听和补听。字幕的回听菜单可选择原声、译音或两者交替。")
+                Text("仅影响耳机回听和补听。听译中回听会继续收音和翻译，结束后自动接回近期译音。")
             }.surfaceRow()
         }
         .settingsList()
@@ -130,9 +148,19 @@ private struct AdvancedListeningSettings: View {
                     Picker("识别麦克风", selection: Binding(get: { model.captureSource }, set: model.selectMicrophone)) {
                         ForEach(CaptureSource.allCases) { Text($0.name).tag($0) }
                     }.disabled(!model.canSelectMicrophone)
+                    if model.captureSource != .phone {
+                        Toggle("耳机弱声增强", isOn: $model.enhanceHeadset).disabled(!model.canConfigure)
+                        Text(model.captureSource == .headset
+                             ? "需要系统实际开启远场。耳机不可用时停止收音，不会切回手机。"
+                             : "先试耳机远场，再试普通耳机收音。只有自动模式才会退回手机。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }
                 if model.automaticSource {
-                    LabeledContent("识别模型", value: "Whisper Base")
+                    NavigationLink {
+                        LiveRecognitionSettings(model: model)
+                    } label: { LabeledContent("识别模型", value: model.speechPreset.label) }
+                    Toggle("口音增强复核", isOn: $model.accentAssist).disabled(!model.canConfigure)
                 } else if model.availableVariants.isEmpty {
                     LabeledContent("识别地区", value: "暂无可选地区")
                 } else {
@@ -171,8 +199,19 @@ private struct AdvancedListeningSettings: View {
                 }.disabled(!model.canConfigure)
             } header: { AudioSectionTitle("耳机与播报") }.surfaceRow()
             Section {
-                Toggle("高亮关键信息", isOn: $highlightInformation)
+                Toggle("高亮与核对关键信息", isOn: $highlightInformation)
+                NavigationLink("汇率与单位换算") { ConversionSettingsView() }
             } header: { AudioSectionTitle("字幕") }.surfaceRow()
+            Section {
+                Picker("锁屏与灵动岛", selection: Binding(get: { model.lockScreenCaptions }, set: model.selectLockDisplay)) {
+                    ForEach(LockScreenCaptions.allCases) { mode in Text(mode.title).tag(mode) }
+                }
+                if !model.activityNotice.isEmpty {
+                    Text(model.activityNotice).font(.footnote).foregroundStyle(AudioTheme.secondary)
+                }
+            } footer: {
+                Text("默认仅显示状态。打开字幕后，其他人可能看到最近的定稿。系统可能隐藏文字或延迟刷新。控制中心启动时始终保留状态。")
+            }.surfaceRow()
             Section {
                 NavigationLink("设备状态") { ListeningDeviceStatus(model: model) }
                 NavigationLink("控制中心听译") { ListeningControlStatus(model: model) }
@@ -184,8 +223,10 @@ private struct AdvancedListeningSettings: View {
     }
 }
 
-private struct ListeningDeviceStatus: View {
+struct ListeningDeviceStatus: View {
     @ObservedObject var model: TranslationViewModel
+    @Environment(\.scenePhase) private var scene
+    @State private var confirmProbe = false
 
     var body: some View {
         List {
@@ -195,19 +236,27 @@ private struct ListeningDeviceStatus: View {
                     Spacer()
                     AudioRoutePicker().frame(width: 44, height: 44).accessibilityLabel("选择系统音频输出")
                 }
+                if model.liveInput == .microphone {
+                    if let seconds = model.probeSeconds {
+                        Button(seconds == 0 ? "取消连接" : "停止远场测试 · \(seconds) 秒") { model.cancelProbe() }
+                    } else {
+                        Button("测试耳机远场 · 10 秒") { confirmProbe = true }.disabled(!model.canConfigure)
+                    }
+                }
             }.surfaceRow()
             Section {
                 if model.liveInput == .microphone {
                     LabeledContent("麦克风权限", value: model.microphonePermission)
+                    ListeningMicrophoneDetails(model: model)
                 }
                 LabeledContent("输入", value: model.snapshot.inputName)
                 LabeledContent("输出", value: model.snapshot.outputName)
                 LabeledContent(model.automaticSource ? "最近识别语种" : "实际识别地区", value: model.actualLocaleIdentifier)
-                Text(model.inputActive ? "本次启动检测" : "上次检测结果，当前未收音")
+                Text(model.probeSeconds != nil ? "远场测试中" : (model.inputActive ? "当前会话" : "上次检测结果，当前未收音"))
                     .font(.caption).foregroundStyle(.secondary)
                 Text(model.snapshot.detail).font(.caption).foregroundStyle(.secondary)
                 Text(model.message).font(.footnote)
-                if model.inputActive {
+                if model.inputActive || model.probeSeconds != nil {
                     TimelineView(.periodic(from: .now, by: 1)) { tick in
                         let waiting = model.waitingForPlaybackSound(at: tick.date)
                         ProgressView(value: waiting ? 0 : Double(model.inputLevel)) {
@@ -216,12 +265,13 @@ private struct ListeningDeviceStatus: View {
                     }
                 }
                 LabeledContent("等待翻译", value: "\(model.pendingCount) 段")
+                ListeningPipelineDetails(model: model)
                 LabeledContent("等待播报", value: "\(model.pendingSpeechCount) 段")
                 LabeledContent("实时跳过 / 拥塞未播累计", value: "\(model.skippedAudioCount) 段")
-                if model.interpretationMode == .simultaneous && model.automaticSource {
+                if model.interpretationMode == .simultaneous {
                     let metrics = model.latestMetrics
-                    Text("识别预览 \(metrics.automaticPreviews) 次 · 本机预译 \(metrics.localDraftsShown) 次 · 提前提交 \(metrics.earlyClauses) 段")
-                        .font(.caption)
+                    let previews = model.automaticSource ? "识别预览 \(metrics.automaticPreviews) 次 · " : ""
+                    Text("\(previews)本机预译 \(metrics.localDraftsShown) 次 · 提前提交 \(metrics.earlyClauses) 段").font(.caption)
                 }
                 if let first = model.latestMetrics.firstInterpretation {
                     Text("同传首段结束到译文：约 \(first.captionSeconds, specifier: "%.2f") 秒").font(.caption)
@@ -247,6 +297,14 @@ private struct ListeningDeviceStatus: View {
             } header: { AudioSectionTitle("设备与处理状态") }.surfaceRow()
         }
         .settingsList().navigationTitle("设备状态").navigationBarTitleDisplayMode(.inline)
+        .onDisappear { model.cancelProbe() }
+        .onChange(of: scene) { _, phase in if phase == .background { model.cancelProbe() } }
+        .confirmationDialog("测试耳机是否收到周围声音？", isPresented: $confirmProbe, titleVisibility: .visible) {
+            Button("开始 10 秒测试") { model.checkHeadsetSignal() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("戴好双耳，手机放远，让另一台设备在你面前播放英文。仅测耳机远场的输入电平，不保留录音，不使用手机麦克风。")
+        }
         .toolbar(.visible, for: .navigationBar)
     }
 }

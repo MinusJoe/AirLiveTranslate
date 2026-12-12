@@ -21,7 +21,7 @@ enum VisualExportFormat: String, CaseIterable, Identifiable {
 }
 
 /// PDF, archive, bitmap and Vision work runs away from the UI. The reader never
-/// extracts a file tree: DOCX support reads only word/document.xml into memory.
+/// extracts a file tree. Only the standard DOCX body and style parts are read.
 actor VisualTranslationReader {
     private static let maximumFileSize = 64 * 1024 * 1024
     private static let fileTooLarge = PipelineError.message("请选择不超过 64 MB 的文件。")
@@ -114,18 +114,21 @@ actor VisualTranslationReader {
                         guard let page = pdf.page(at: index) else {
                             throw PipelineError.message("无法读取 PDF 第 \(index + 1) 页。")
                         }
-                        let text = (page.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        let content: String
-                        if text.isEmpty {
+                        let content = try VisualPDFText.content(selectable: page.string ?? "") {
                             let raster = try render(page)
-                            content = try lines(in: raster, preferred: preferred).map { $0.0 }.joined(separator: "\n")
-                        } else { content = text }
+                            return try lines(in: raster, preferred: preferred).map { $0.0 }
+                        }
                         try batch.append(content, page: index + 1)
                     }
                     progress(index + 1, pdf.pageCount)
                 }
             case "docx":
-                for paragraph in try VisualWordText.paragraphs(in: wordContent(at: url)) {
+                let archive = try Archive(url: url, accessMode: .read)
+                guard let body = try wordPart("word/document.xml", in: archive) else {
+                    throw PipelineError.message("DOCX 缺少可读正文。")
+                }
+                let styles = try wordPart("word/styles.xml", in: archive)
+                for paragraph in try VisualWordText.paragraphs(in: body, styles: styles) {
                     try Task.checkCancellation()
                     try batch.append(paragraph)
                 }
@@ -170,22 +173,22 @@ actor VisualTranslationReader {
         return image
     }
 
-    private func wordContent(at url: URL) throws -> Data {
-        let archive = try Archive(url: url, accessMode: .read)
-        guard let entry = archive["word/document.xml"], entry.type == .file,
-              entry.uncompressedSize <= UInt64(VisualWordText.byteLimit) else {
-            throw PipelineError.message("DOCX 缺少可读正文，或正文超过 12 MB。")
+    private func wordPart(_ path: String, in archive: Archive) throws -> Data? {
+        try Task.checkCancellation()
+        guard let entry = archive[path] else { return nil }
+        guard entry.type == .file, entry.uncompressedSize <= UInt64(VisualWordText.byteLimit) else {
+            throw PipelineError.message("DOCX 正文或样式无法读取，或单项超过 12 MB。")
         }
         var result = Data()
         let checksum = try archive.extract(entry) { bytes in
             try Task.checkCancellation()
             guard bytes.count <= VisualWordText.byteLimit - result.count else {
-                throw PipelineError.message("DOCX 正文过大。")
+                throw PipelineError.message("DOCX 正文或样式过大。")
             }
             result.append(bytes)
         }
         guard checksum == entry.checksum, UInt64(result.count) == entry.uncompressedSize else {
-            throw PipelineError.message("DOCX 正文校验失败。")
+            throw PipelineError.message("DOCX 正文或样式校验失败。")
         }
         return result
     }

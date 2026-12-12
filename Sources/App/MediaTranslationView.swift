@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 struct MediaTranslationView: View {
     @ObservedObject var workspace: TranslationWorkspace
     @ObservedObject private var listener: TranslationViewModel
+    @EnvironmentObject private var services: MeetingModelPreferences
     @StateObject private var job = MediaTranslationJob()
     @State private var photo: PhotosPickerItem?
     @State private var choosingFile = false
@@ -34,6 +35,12 @@ struct MediaTranslationView: View {
             ScrollViewReader { proxy in
                 List {
                     Section {
+                        TranslationToolMenu(workspace: workspace, tool: .media).disabled(job.busy)
+                        if job.timeline.translatedCount > 0, let previous = job.translatedWith,
+                           services.catalog.profile(for: .media, localOnly: workspace.preferLocal) != previous {
+                            Text("当前字幕来自先前的翻译设置。重新翻译后生效，可复用已有转写。")
+                                .font(.footnote).foregroundStyle(AudioTheme.secondary)
+                        }
                         if let asset = job.asset { fileRow(asset) }
                         if job.asset == nil { pickers }
                     }.surfaceRow()
@@ -168,7 +175,7 @@ struct MediaTranslationView: View {
         guard job.canReuseTranscript(source: workspace.source) else {
             return job.timeline.cues.isEmpty ? "开始翻译" : "重新识别并翻译"
         }
-        if workspace.target == job.translationLanguage, job.timeline.translatedCount < job.timeline.cues.count {
+        if job.canResumeTranslation(in: workspace) {
             return "补译剩余字幕"
         }
         return "重新翻译字幕"
@@ -224,6 +231,7 @@ struct MediaTranslationView: View {
                 .disabled(!listener.canConfigure || job.phase == .importing)
                 .accessibilityHint("从本段开始播放原声")
                 .id(cue.id)
+                ConversionReferenceRow(text: cue.original)
             }
         } header: {
             HStack {

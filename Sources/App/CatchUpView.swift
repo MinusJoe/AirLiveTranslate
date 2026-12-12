@@ -5,22 +5,20 @@ struct CatchUpView: View {
     let highlightInformation: Bool
     let requestReplay: (UUID?) -> Void
     @Environment(\.dismiss) private var dismiss
-    @State private var askPause = false
-    @State private var pendingID: UUID?
 
     var body: some View {
         NavigationStack {
             List {
                 Section {
-                    Text(model.listeningWithoutHeadphones ? "连接耳机后可以补听这些译文。" : "补听会暂停实时收音，结束后可手动恢复。")
+                    Text(model.listeningWithoutHeadphones ? "连接耳机后可以补听这些译文。" : model.inputActive ? "补听时继续收音和翻译。结束后接回近期译音，较早的内容保留在这里。" : "补听只播放已有译文，不会启动收音。")
                         .font(.footnote).foregroundStyle(.secondary)
                     if !model.replayMessage.isEmpty {
                         Text(model.replayMessage).font(.footnote)
                     }
                     if model.isReplaying {
-                        Button("停止重播", role: .destructive) { model.stopReplay() }
+                        Button(model.replayingWhileListening ? "回到实时" : "停止重播") { model.stopReplay() }
                     } else if !model.unheardCaptions.isEmpty {
-                        Button { request(nil) } label: { AudioActionLabel(title: "按顺序补听", symbol: .start) }
+                        Button { requestReplay(nil) } label: { AudioActionLabel(title: "按顺序补听", symbol: .start) }
                             .buttonStyle(.plain)
                             .disabled(model.isBusy || model.listeningWithoutHeadphones)
                     }
@@ -32,7 +30,7 @@ struct CatchUpView: View {
                     ForEach(model.unheardCaptions) { caption in
                         Button {
                             if model.replayingCaptionID == caption.id && model.isReplaying { model.stopReplay() }
-                            else { request(caption.id) }
+                            else { requestReplay(caption.id) }
                         } label: {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack {
@@ -81,17 +79,6 @@ struct CatchUpView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
             }
-            .confirmationDialog("暂停实时听译后补听？", isPresented: $askPause, titleVisibility: .visible) {
-                Button("暂停并补听") { requestReplay(pendingID) }
-                Button("取消", role: .cancel) { pendingID = nil }
-            } message: {
-                Text("补听只播放已有译文，结束后由你手动恢复实时收音。")
-            }
         }
-    }
-
-    private func request(_ id: UUID?) {
-        if model.isRunning { pendingID = id; askPause = true }
-        else { requestReplay(id) }
     }
 }

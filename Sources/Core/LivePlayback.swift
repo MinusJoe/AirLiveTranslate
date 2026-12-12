@@ -25,6 +25,22 @@ struct ListeningReplayRequest: Identifiable, Sendable {
     var following = false
 }
 
+/// Manual playback borrows one existing private route. A request from an
+/// earlier player or a previous engine cannot take over its replacement.
+struct LiveReplayLease: Sendable {
+    let id = UUID()
+    let route: UUID
+    let outputUID: String
+    let side: OutputSide
+    let speed: ReplaySpeed
+
+    func accepts(_ candidate: UUID?, route: UUID, outputUID: String?,
+                 selected: OutputSide, output: OutputCapability) -> Bool {
+        id == candidate && self.route == route && !self.outputUID.isEmpty && self.outputUID == outputUID
+            && selected == side && output.permits(side)
+    }
+}
+
 /// The microphone reader supplies mono PCM on a serial path. An audio generation
 /// gets its own time origin, so route changes can never splice unrelated clips.
 /// Only committed caption ranges are addressable. Nothing is persisted to disk.

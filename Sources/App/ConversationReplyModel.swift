@@ -17,7 +17,7 @@ final class ConversationReplyModel: ObservableObject {
     private var speakingRate: Float = 0.5
     private var onStopped: (@MainActor () -> Void)?
     private var onPlayed: (@MainActor () -> Void)?
-    func speakCorrection(_ text: String, language: AppLanguage, rate: Float, connection: MeetingConnection? = nil,
+    func speakCorrection(_ text: String, language: AppLanguage, rate: Float, profile: TranslationProfile? = nil,
                          onStopped: @escaping @MainActor () -> Void, onPlayed: @escaping @MainActor () -> Void) {
         guard phase == .idle, language != .chinese else { onStopped(); return }
         cancel()
@@ -31,18 +31,20 @@ final class ConversationReplyModel: ObservableObject {
         phase = .translating
         message = "正在翻译更正内容…"
         work = Task {
-            do { try await translateAndPlayCorrection(text, token: token, connection: connection) }
+            do { try await translateAndPlayCorrection(text, token: token, profile: profile) }
             catch { stop(with: error.localizedDescription, token: token) }
         }
     }
 
-    private func translateAndPlayCorrection(_ text: String, token: UUID, connection: MeetingConnection?) async throws {
+    private func translateAndPlayCorrection(_ text: String, token: UUID, profile: TranslationProfile?) async throws {
         try Task.checkCancellation()
         guard generation == token else { throw CancellationError() }
         original = text
         phase = .translating
         message = "正在翻译更正内容…"
-        let session = try TextTranslationRoute(from: .chinese, to: language, connection: connection, use: .dialogue)
+        let session = try TextTranslationRoute(from: .chinese, to: language, connection: profile?.connection, use: .dialogue,
+                                               instructions: profile?.instructions ?? "",
+                                               automaticFallback: profile?.automaticFallback ?? false)
         translator = session
         let response = try await session.translate(text)
         try Task.checkCancellation()

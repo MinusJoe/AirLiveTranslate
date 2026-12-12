@@ -17,7 +17,8 @@ struct CounterText: Equatable {
     init(_ row: DialogueEntry, fallbackPartner: AppLanguage) {
         id = row.id
         translationPending = row.translationPending
-        translationUnavailable = row.translationNotice != nil || row.missingPack != nil
+        // A successful personal-memory translation can also carry a source label.
+        translationUnavailable = row.translated.isEmpty && (row.translationNotice != nil || row.missingPack != nil)
         let other = row.counterPartner ?? fallbackPartner
         partner = other
         original = row.original

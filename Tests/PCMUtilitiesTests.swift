@@ -152,6 +152,21 @@ final class PCMUtilitiesTests: XCTestCase {
         XCTAssertEqual(replay.buffer?.frameLength, 16)
     }
 
+    func testContinuousReplayBoundsAllocatedPacketBytesAtDifferentRates() throws {
+        for rate in [8_000.0, 16_000, 24_000, 44_100, 48_000, 96_000] {
+            for channels: AVAudioChannelCount in [1, 2] {
+                let source = try buffer(channels: channels, frames: 10, rate: rate)
+                let format = source.format
+                let bytes = SpeechPCMProducer.packetBytes(format)
+                let packet = ReplayPCMBuffer(format: format, byteLimit: bytes)
+                try packet.append(source)
+                let pcm = try XCTUnwrap(packet.buffer)
+                XCTAssertLessThanOrEqual(Int(pcm.frameCapacity), SpeechPCMProducer.packetFrames(format))
+                XCTAssertLessThanOrEqual(bytes * SpeechPCMProducer.replayPacketCapacity(format), 32 * 1024 * 1024)
+            }
+        }
+    }
+
     func testLivePCMOverrunIsReportedAsRecoverableSpeechBacklog() async throws {
         let part = try buffer(frames: 16_000)
         let pipe = SpeechPCMProducer.Stream.makeStream(bufferingPolicy: .bufferingOldest(1))

@@ -5,10 +5,11 @@ import UIKit
 import UniformTypeIdentifiers
 
 enum VisualImportMode {
-    case camera, photo, screenshot, document
+    case camera, liveCamera, photo, screenshot, document
     var title: String {
         switch self {
         case .camera: "拍照翻译"
+        case .liveCamera: "实时相机"
         case .photo: "图片翻译"
         case .screenshot: "截图翻译"
         case .document: "文档翻译"
@@ -20,6 +21,7 @@ enum VisualImportMode {
 struct VisualTranslationView: View {
     @ObservedObject var workspace: TranslationWorkspace
     @ObservedObject private var listener: TranslationViewModel
+    @EnvironmentObject private var services: MeetingModelPreferences
     private let mode: VisualImportMode
     private let externalURL: URL?
     @StateObject private var job = VisualTranslationJob()
@@ -47,6 +49,14 @@ struct VisualTranslationView: View {
     }
 
     var body: some View {
+        if mode == .liveCamera {
+            LiveCameraTranslationView(workspace: workspace)
+        } else {
+            importedContent
+        }
+    }
+
+    private var importedContent: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 14) {
@@ -56,6 +66,10 @@ struct VisualTranslationView: View {
                         picturePanel(picture, proxy: proxy).id("visual-source")
                     } else if !job.fileName.isEmpty {
                         Label(job.fileName, systemImage: "doc.text").lineLimit(2).font(.headline)
+                        if job.isWordDocument, !job.complete, workspace.connection(for: .document) != nil {
+                            Text("发送前请核对正文。外部模板或条件表格样式中的隐藏文字可能仍会出现。")
+                                .font(.footnote).foregroundStyle(AudioTheme.secondary)
+                        }
                     } else if !job.busy { importPanel }
                     if !job.notice.isEmpty {
                         Text(job.notice).font(.footnote).foregroundStyle(AudioTheme.secondary)
@@ -126,6 +140,10 @@ struct VisualTranslationView: View {
         }
         .onChange(of: workspace.source) { _, _ in job.synchronize(with: workspace) }
         .onChange(of: workspace.target) { _, _ in job.synchronize(with: workspace) }
+        .onChange(of: services.catalog.profile(for: mode == .document ? .document : .image,
+                                               localOnly: workspace.preferLocal)) { _, _ in
+            job.synchronize(with: workspace)
+        }
         .onChange(of: listener.canConfigure) { _, free in
             if !free {
                 workspace.stopVoice()
@@ -142,7 +160,7 @@ struct VisualTranslationView: View {
 
     @ViewBuilder private var languageMemory: some View {
         if job.hasProgress {
-            Text("切换语言会隐藏当前译文。本页临时保留最近两组，可随时切回。")
+            Text("更换语言、模型或风格后可重新翻译。本页暂存最近两组结果。")
                 .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
         }
         if !job.previousDirections.isEmpty {
@@ -162,6 +180,11 @@ struct VisualTranslationView: View {
     }
 
     @ToolbarContentBuilder private var actions: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            TranslationToolMenu(workspace: workspace, tool: mode == .document ? .document : .image)
+                .frame(maxWidth: 124)
+                .disabled(job.busy || selecting || showingCamera)
+        }
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 if job.completed > 0 {
@@ -298,6 +321,7 @@ struct VisualTranslationView: View {
                 Divider()
                 Text(block.translated).captionLine().textSelection(.enabled)
             }
+            ConversionReferenceRow(text: block.original)
         }.captionCard(emphasized: block.id == selectedID).id(block.id)
     }
 
@@ -337,6 +361,7 @@ struct VisualTranslationView: View {
 
     private func chooseSource() {
         switch mode {
+        case .liveCamera: break
         case .camera: openCamera()
         case .photo, .screenshot: showingPhotos = true
         case .document: showingFile = true

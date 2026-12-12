@@ -140,7 +140,7 @@ struct DialogueReplyStrip: View {
                 Button("取消", role: .cancel) {}
             } message: {
                 if let pending, let approvedProvider {
-                    Text("将「\(pending)」和匹配术语发给 \(approvedProvider.baseURL)，使用 \(approvedProvider.model)。")
+                    Text("将「\(pending)」、匹配术语和翻译风格指令发给 \(approvedProvider.baseURL)，使用 \(approvedProvider.model)。")
                 }
             }
         }

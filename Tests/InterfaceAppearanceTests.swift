@@ -68,7 +68,7 @@ final class InterfaceAppearanceTests: XCTestCase {
         XCTAssertEqual(restored.speakingRate, 0.42, accuracy: 0.001)
         XCTAssertFalse(restored.adaptiveRateEnabled)
         XCTAssertEqual(restored.state, .idle)
-        XCTAssertFalse(restored.awarenessConfirmed)
+        XCTAssertTrue(restored.liveProfile.allowsStart(approved: nil))
     }
 
     func testFaceToFaceStartsInAutomaticAndRemembersExplicitOrLegacyFixedLanguages() throws {

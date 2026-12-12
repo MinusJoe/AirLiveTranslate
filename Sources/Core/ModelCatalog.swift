@@ -11,7 +11,7 @@ enum ModelUse: String, Codable, CaseIterable, Identifiable, Sendable {
     var localLabel: String { self == .summary ? "Apple 智能" : "Apple 本机翻译" }
 }
 
-enum ModelCredentialSlot: Codable, Equatable, Sendable {
+enum ModelCredentialSlot: Codable, Hashable, Sendable {
     case profile(UUID), legacy(ModelUse)
     var service: String {
         switch self {
@@ -28,12 +28,21 @@ struct SavedModelService: Identifiable, Codable, Equatable {
     var config: MeetingConnection
     var models: [String]
     var legacyAliases: [ModelCredentialSlot] = []
+    // Older catalogs contain only the provider's last list and active choices.
+    // New manually entered IDs also survive later switches to another model.
+    var manualModels: [String]?
 
     var title: String { name.isEmpty ? ((try? config.endpoint().host) ?? config.baseURL) : name }
-    var options: [String] { Set(models + [config.model]).filter { !$0.isEmpty }.sorted() }
+    var options: [String] { Set(models + (manualModels ?? []) + [config.model]).filter { !$0.isEmpty }.sorted() }
+
+    mutating func rememberIfUnlisted(_ id: String) {
+        guard !options.contains(id) else { return }
+        manualModels = (manualModels ?? []) + [id]
+        models.append(id)
+    }
 }
 
-struct ModelChoice: Codable, Equatable {
+struct ModelChoice: Codable, Hashable, Sendable {
     let serviceID: UUID
     let model: String?  // nil follows the service's default model
 }
@@ -51,8 +60,13 @@ struct ModelCatalog: Codable, Equatable {
     var services: [SavedModelService] = []
     var choices: [ModelUse: ModelChoice] = [:]
     var retiredKeys: [ModelKeyLocation] = []
+    var toolRoutes: [TranslationTool: TranslationModelRoute]?
+    var wording: [TranslationTool: TranslationWording]?
+    var useAutomaticFallback: Bool?
+    var travelLocalOnly: Bool?
 
     var assignment: ModelAssignment {
+        guard toolRoutes?.isEmpty != false else { return .separate }
         let first = choices[.summary]
         guard ModelUse.allCases.allSatisfy({ choices[$0] == first }) else { return .separate }
         return first.map(ModelAssignment.shared) ?? .local
@@ -61,6 +75,22 @@ struct ModelCatalog: Codable, Equatable {
     func label(for choice: ModelChoice) -> String {
         guard let service = services.first(where: { $0.id == choice.serviceID }) else { return "提供商已移除" }
         return service.title + " · " + (choice.model ?? service.config.model)
+    }
+
+    /// Merge only the same provider's manual and pinned choices, never the
+    /// whole previous discovery response. Providers may omit private models.
+    func refreshedModels(for id: UUID, listed: [String]) -> [String] {
+        let known = services.first { $0.id == id }?.manualModels ?? []
+        var retained = Set(listed + known)
+        for choice in choices.values where choice.serviceID == id {
+            if let model = choice.model { retained.insert(model) }
+        }
+        for route in (toolRoutes ?? [:]).values {
+            if case .provider(let choice) = route, choice.serviceID == id, let model = choice.model {
+                retained.insert(model)
+            }
+        }
+        return retained.filter { !$0.isEmpty }.sorted()
     }
 
     mutating func select(_ choice: ModelChoice?, for uses: [ModelUse]) throws {
@@ -72,14 +102,16 @@ struct ModelCatalog: Codable, Equatable {
             if let model = choice.model {
                 let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !id.isEmpty else { throw PipelineError.message("模型 ID 不能为空。") }
-                if !services[index].models.contains(id) { services[index].models.append(id) }
+                services[index].rememberIfUnlisted(id)
                 selected = ModelChoice(serviceID: choice.serviceID, model: id)
             }
         }
         for use in uses { choices[use] = selected }
+        if Set(uses) == Set(ModelUse.allCases) { toolRoutes = nil }
     }
 
     func connection(for use: ModelUse) -> MeetingConnection? {
+        guard travelLocalOnly != true else { return nil }
         guard let choice = choices[use], var config = services.first(where: { $0.id == choice.serviceID })?.config else { return nil }
         if let model = choice.model { config.model = model }
         return config
@@ -87,7 +119,7 @@ struct ModelCatalog: Codable, Equatable {
 
     mutating func remove(_ id: UUID) {
         services.removeAll { $0.id == id }
-        choices = choices.filter { $0.value.serviceID != id }
+        disconnect(id)
     }
 
     mutating func retireKeys(of service: SavedModelService) throws {

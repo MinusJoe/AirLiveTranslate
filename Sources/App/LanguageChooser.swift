@@ -123,7 +123,7 @@ struct LiveDirectionSettings: View {
             let variants = await SpeechRecognizer.deviceVariants()
             let fixed = Set(variants.map(\.language))
             inputs = AppLanguage.allCases.filter { fixed.contains($0) }
-            if model.modelPreferences.remote(for: .live) != nil { targets = AppLanguage.allCases }
+            if model.liveConnection != nil { targets = AppLanguage.allCases }
             else { targets = await ModelLibrary.translationLanguages() }
         }
     }

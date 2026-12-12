@@ -17,11 +17,48 @@ final class BufferedMicrophoneAudio: @unchecked Sendable {
     private var inputEnded = false
     private var failure: PipelineError?
     private var savedSpeech: LivePlaybackRecorder?
+    private var enhanceHeadset = false
+    private var appliedGain: Float = 1
+
+    var headsetGain: Float {
+        lock.lock()
+        defer { lock.unlock() }
+        return appliedGain
+    }
+
+    /// Call after the route is known and before assigning the sole reader.
+    func enableHeadsetEnhancement() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !closed, !inputEnded else { return }
+        enhanceHeadset = true
+    }
+
+    private func reportGain(_ gain: Float) {
+        lock.lock()
+        appliedGain = gain
+        lock.unlock()
+    }
 
     var capturedSeconds: Double {
         lock.lock()
         defer { lock.unlock() }
         return Double(acceptedFrames) / format.sampleRate
+    }
+
+    var queuedSeconds: Double {
+        lock.lock()
+        defer { lock.unlock() }
+        return Double(frames) / format.sampleRate
+    }
+
+    /// A failed tap can precede the main-actor failure callback. Check the
+    /// producer before replacing a previous conversation or starting recognition.
+    func validateOpening(allowFinishedInput: Bool) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        if let failure { throw failure }
+        guard !closed, !inputEnded || allowFinishedInput else { throw CancellationError() }
     }
 
     init(format: AVAudioFormat, seconds: Double = 15, byteLimit: Int = 16 * 1024 * 1024, blockLimit: Int = 4096) {
@@ -102,11 +139,55 @@ final class BufferedMicrophoneAudio: @unchecked Sendable {
         fileprivate let queue: BufferedMicrophoneAudio
         fileprivate var signals: AsyncStream<Void>.Iterator
         fileprivate let savedSpeech: LivePlaybackRecorder?
+        fileprivate var gain: HeadsetGain?
+        fileprivate var filters: [HeadsetHighPass]
 
         mutating func next() async throws -> AVAudioPCMBuffer? {
             guard let buffer = try await read() else { return nil }
             savedSpeech?.consume(buffer)
+            if gain != nil { improveSpeech(in: buffer) }
             return buffer
+        }
+
+        /// Read-owned PCM only. Leave the tap, meter and optional replay audio untouched.
+        private mutating func improveSpeech(in buffer: AVAudioPCMBuffer) {
+            guard let channels = buffer.floatChannelData, let state = gain else { return }
+            let count = Int(buffer.frameLength)
+            let channelCount = Int(buffer.format.channelCount)
+            let stride = buffer.format.isInterleaved ? channelCount : 1
+            guard channelCount > 0, filters.count == channelCount, count > 0 else { return }
+            var next = state
+            let rate = buffer.format.sampleRate
+            for slice in HeadsetGain.ranges(frames: count, sampleRate: rate) {
+                var strongest = HeadsetChannelLevel()
+                var peak: Float = 0
+                for c in 0..<channelCount {
+                    let data = buffer.format.isInterleaved ? channels[0].advanced(by: c) : channels[c]
+                    var filter = filters[c]
+                    var level = HeadsetChannelLevel()
+                    for i in slice {
+                        let sample = filter.process(data[i * stride])
+                        data[i * stride] = sample
+                        level.add(sample)
+                    }
+                    filters[c] = filter
+                    if level.energy > strongest.energy { strongest = level }
+                    peak = max(peak, level.peak)
+                }
+                let seconds = Double(slice.count) / rate
+                let ramp = next.update(rms: strongest.rms, peak: strongest.peak, seconds: seconds,
+                                       inSpeechBand: strongest.inSpeechBand(seconds: seconds), allChannelPeak: peak)
+                guard max(ramp.start, ramp.end) > 1.001 else { continue }
+                let step = (ramp.end - ramp.start) / Float(max(1, slice.count - 1))
+                for c in 0..<channelCount {
+                    let data = buffer.format.isInterleaved ? channels[0].advanced(by: c) : channels[c]
+                    for i in slice {
+                        data[i * stride] *= ramp.start + Float(i - slice.lowerBound) * step
+                    }
+                }
+            }
+            gain = next
+            queue.reportGain(next.factor)
         }
 
         private mutating func read() async throws -> AVAudioPCMBuffer? {
@@ -131,7 +212,10 @@ final class BufferedMicrophoneAudio: @unchecked Sendable {
     func makeReader() -> Reader {
         lock.lock()
         defer { lock.unlock() }
-        return Reader(queue: self, signals: wake.stream.makeAsyncIterator(), savedSpeech: savedSpeech)
+        let filters = enhanceHeadset
+            ? Array(repeating: HeadsetHighPass(sampleRate: format.sampleRate), count: Int(format.channelCount)) : []
+        return Reader(queue: self, signals: wake.stream.makeAsyncIterator(), savedSpeech: savedSpeech,
+                      gain: enhanceHeadset ? HeadsetGain() : nil, filters: filters)
     }
 }
 

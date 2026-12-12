@@ -1,15 +1,17 @@
 import Foundation
 
-struct MeetingLine: Identifiable, Sendable {
+struct MeetingLine: Identifiable, Equatable, Sendable {
     let id: UUID
     let time: Date
-    let original: String
+    var original: String
     var translated = ""
     var participant: String?
     var sourceLanguage: AppLanguage?
     var targetLanguage: AppLanguage?
     var separateReadingTurn = false
     var replacedInReading = false
+    // An outgoing prompt should never answer a question about the other party.
+    var isIncoming = true
 }
 
 enum MeetingFactKind: String, CaseIterable {
@@ -56,11 +58,29 @@ struct MeetingMinutes: Identifiable, Sendable {
     private(set) var lines: [MeetingLine] = []
     private(set) var omitted = 0
     private(set) var attributionRevision = 0
+    private(set) var editNumber: UInt64 = 0
+    private(set) var lastEdit: Int?
+    // Populated only on a local inspection snapshot. The normal export
+    // and model prompts never read the user's questions.
+    private(set) var listeningSnapshot: ListeningSnapshot?
     private var positions: [UUID: Int] = [:]
     private var pending: [UUID: MeetingLine] = [:]
     private let limit: Int
 
     init(limit: Int = 10_000) { self.limit = limit }
+
+    private mutating func touched(_ index: Int) {
+        editNumber &+= 1
+        lastEdit = index
+    }
+
+    func including(_ review: ListeningSnapshot) -> MeetingMinutes {
+        var snapshot = self
+        if review.initial.session == id && (review.initial.hasContent || review.needsScan) {
+            snapshot.listeningSnapshot = review
+        }
+        return snapshot
+    }
 
     mutating func ingest(_ batch: CommitBatch, audioOrigin: Date, source: AppLanguage? = nil, target: AppLanguage? = nil) {
         for id in batch.revisedIDs { pending.removeValue(forKey: id) }
@@ -83,9 +103,33 @@ struct MeetingMinutes: Identifiable, Sendable {
         lines.append(line)
     }
 
-    mutating func setTranslation(_ text: String, for id: UUID) {
-        if let index = positions[id] { lines[index].translated = text }
-        else { pending[id]?.translated = text }
+    mutating func setTranslation(_ text: String, for id: UUID, replacingOriginalWith correction: String? = nil) {
+        if let index = positions[id] {
+            if let correction, !correction.isEmpty, lines[index].original != correction {
+                lines[index].original = correction
+                attributionRevision += 1
+            } else if lines[index].translated == text { return }
+            lines[index].translated = text
+            touched(index)
+        }
+        else {
+            if let correction, !correction.isEmpty { pending[id]?.original = correction }
+            pending[id]?.translated = text
+        }
+    }
+
+    /// Edit the confirmed record in place, preserving speaker and time.
+    /// Any cached summary based on the earlier wording is no longer current.
+    @discardableResult
+    mutating func adopt(_ candidate: CaptionRepairCandidate, for snapshot: RepairLine) -> Bool {
+        guard let index = positions[snapshot.id], !lines[index].replacedInReading,
+              lines[index].original == snapshot.original, lines[index].translated == snapshot.translated,
+              candidate.isChange(from: snapshot) else { return false }
+        lines[index].original = candidate.original
+        lines[index].translated = candidate.translated
+        touched(index)
+        attributionRevision += 1
+        return true
     }
 
     /// A delayed result may outlive the scrolling dialogue window. Keep the
@@ -95,13 +139,16 @@ struct MeetingMinutes: Identifiable, Sendable {
               lines[index].sourceLanguage == job.pair.source, lines[index].targetLanguage == job.pair.target,
               lines[index].translated.isEmpty else { return }
         lines[index].translated = text
+        touched(index)
     }
 
     mutating func recordDialogue(_ row: DialogueEntry, at date: Date = Date()) {
         confirm(MeetingLine(id: row.id, time: date, original: row.original, translated: row.translated, participant: row.readingSpeaker,
-                            sourceLanguage: row.sourceLanguage, targetLanguage: row.translatedLanguage, separateReadingTurn: row.separateReadingTurn))
+                            sourceLanguage: row.sourceLanguage, targetLanguage: row.translatedLanguage, separateReadingTurn: row.separateReadingTurn,
+                            isIncoming: row.speaker == .partner && !row.overlapping))
         if case .correction(_, let oldID) = row.kind, positions[row.id] != nil, let old = positions[oldID] {
             lines[old].replacedInReading = true
+            touched(old)
         }
     }
 
@@ -114,7 +161,9 @@ struct MeetingMinutes: Identifiable, Sendable {
         lines[index].sourceLanguage = row.sourceLanguage
         lines[index].targetLanguage = row.translatedLanguage
         lines[index].separateReadingTurn = row.separateReadingTurn
+        lines[index].isIncoming = row.speaker == .partner && !row.overlapping
         lines[index].translated = row.translated
+        touched(index)
         attributionRevision += 1
     }
 

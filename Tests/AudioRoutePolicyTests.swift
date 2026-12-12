@@ -1,10 +1,152 @@
 import XCTest
+#if os(iOS)
+import AVFAudio
+#endif
 @testable import AirPodsTranslator
 
 final class AudioRoutePolicyTests: XCTestCase {
     private let headphones = RoutePortIdentity(uid: "out-a2dp", name: "My headphones")
     private let mic = RoutePortIdentity(uid: "in-hfp", name: "My headphones")
     private let other = RoutePortIdentity(uid: "other", name: "Other headset")
+
+    func testStrictHeadsetRequiresActualEnabledFarFieldAndEnrollmentDoesNot() {
+        let strict = ListeningFieldPolicy(source: .headset, farField: true)
+        XCTAssertEqual(strict, .required)
+        XCTAssertFalse(strict.accepts(supported: false, enabled: false))
+        XCTAssertFalse(strict.accepts(supported: true, enabled: false))
+        XCTAssertFalse(strict.accepts(supported: false, enabled: true))
+        XCTAssertTrue(strict.accepts(supported: true, enabled: true))
+        let preferred = ListeningFieldPolicy(source: .automatic, farField: true)
+        XCTAssertEqual(preferred, .preferred)
+        XCTAssertTrue(preferred.accepts(supported: true, enabled: false))
+        XCTAssertEqual(ListeningFieldPolicy(source: .phone, farField: true), .off)
+        for source in CaptureSource.allCases {
+            XCTAssertEqual(ListeningFieldPolicy(source: source, farField: false), .off)
+        }
+    }
+
+    func testFarFieldWaitsBrieflyForActivationButDoesNotPenalizePlainHeadsets() {
+        var policy = AutomaticMicNegotiation(requestingFarField: true)
+        XCTAssertEqual(policy.next(candidateUID: mic.uid, activeUID: mic.uid, headphones: true,
+                                   bluetooth: true, supported: true, enabled: false, now: 0), .waitForInventory)
+        XCTAssertEqual(policy.next(candidateUID: mic.uid, activeUID: mic.uid, headphones: true,
+                                   bluetooth: true, supported: true, enabled: true, now: 0.25), .headset)
+        XCTAssertNil(policy.reason(for: .headset, policy: .preferred, supported: true, enabled: true))
+        XCTAssertEqual(policy.next(candidateUID: mic.uid, activeUID: mic.uid, headphones: true,
+                                   bluetooth: true, supported: true, enabled: false, now: 1), .headset)
+        XCTAssertNotNil(policy.reason(for: .headset, policy: .preferred, supported: true, enabled: false))
+        var plain = AutomaticMicNegotiation(requestingFarField: true)
+        XCTAssertEqual(plain.next(candidateUID: mic.uid, activeUID: mic.uid, headphones: true,
+                                  bluetooth: true, supported: false, enabled: false, now: 0), .headset)
+        XCTAssertNotNil(plain.reason(for: .headset, policy: .preferred, supported: false, enabled: false))
+        XCTAssertNil(plain.reason(for: .headset, policy: .off, supported: false, enabled: false))
+    }
+
+    func testAutomaticMicRetriesOrdinaryOnlyOnceAndReturnsToHeadsetWhenReady() {
+        var policy = AutomaticMicNegotiation(requestingFarField: true)
+        func advance(_ uid: String, now: TimeInterval, active: String = "builtin") -> AutomaticMicNegotiation.Step {
+            policy.next(candidateUID: uid, activeUID: active, headphones: true, bluetooth: true,
+                        supported: false, enabled: false, now: now)
+        }
+        XCTAssertEqual(advance("HFP", now: 0), .headset)
+        XCTAssertEqual(advance("LE", now: 1.5), .retryOrdinary)
+        XCTAssertFalse(policy.requestingFarField)
+        XCTAssertEqual(advance("LE", now: 1.6), .headset)
+        XCTAssertEqual(advance("HFP", now: 3.2), .phone)
+        XCTAssertNotNil(policy.reason(for: .phone, policy: .preferred, supported: false, enabled: false))
+        XCTAssertEqual(advance("HFP", now: 4), .phone)
+        XCTAssertEqual(advance("HFP", now: 5, active: "HFP"), .headset)
+        XCTAssertNil(policy.phoneReason)
+        XCTAssertNotNil(policy.reason(for: .headset, policy: .preferred, supported: true, enabled: false))
+        XCTAssertNil(policy.reason(for: .headset, policy: .preferred, supported: true, enabled: true))
+    }
+
+    func testAutomaticMicNoHeadphonesAndEarlyBluetoothDiscovery() {
+        var policy = AutomaticMicNegotiation(requestingFarField: true)
+        XCTAssertEqual(policy.next(candidateUID: nil, activeUID: "builtin", headphones: false,
+                                   bluetooth: false, supported: false, enabled: false, now: 0), .phone)
+        XCTAssertNil(policy.phoneReason)
+        XCTAssertEqual(policy.next(candidateUID: nil, activeUID: "builtin", headphones: false,
+                                   bluetooth: true, supported: false, enabled: false, now: 1), .waitForInventory)
+        XCTAssertEqual(policy.next(candidateUID: nil, activeUID: "builtin", headphones: true,
+                                   bluetooth: true, supported: false, enabled: false, now: 1.5), .retryOrdinary)
+        XCTAssertEqual(policy.next(candidateUID: mic.uid, activeUID: mic.uid, headphones: true,
+                                   bluetooth: true, supported: true, enabled: false, now: 1.6), .headset)
+    }
+
+    func testUnreachableHeadsetDefersRetryWithoutBlockingAnotherDevice() {
+        var retry = HeadsetInputRetry()
+        retry.deferUnreachable(mic.uid, routed: true, now: 4)
+        XCTAssertFalse(retry.shouldRequest(mic.uid, routed: true, now: 4.5))
+        XCTAssertTrue(retry.shouldRequest(mic.uid, routed: true, now: 5.1))
+        XCTAssertFalse(retry.shouldRequest(mic.uid, routed: true, now: 5.2))
+        XCTAssertTrue(retry.shouldRequest(other.uid, routed: true, now: 5.3))
+    }
+
+    func testAHeadsetArrivingDuringFallbackCanBeTriedOnceWithoutRepeatedRenegotiation() {
+        var policy = AutomaticMicNegotiation(requestingFarField: false)
+        func step(_ input: String?, _ time: Double) -> AutomaticMicNegotiation.Step {
+            policy.next(candidateUID: input, activeUID: "phone", headphones: true, bluetooth: true,
+                        supported: false, enabled: false, now: time)
+        }
+        XCTAssertEqual(step(nil, 0), .waitForInventory)
+        XCTAssertEqual(step(nil, 0.5), .phone)
+        XCTAssertEqual(step("late mic", 0.6), .headset)
+        XCTAssertEqual(step("late mic", 2.1), .phone)
+        XCTAssertEqual(step("replacement", 2.2), .phone)
+    }
+
+    func testStrictHeadsetNeverApprovesAnUnrelatedOrAmbiguousOutput() {
+        XCTAssertFalse(mic.matchesHeadphones(nil, microphones: [mic]))
+        XCTAssertFalse(mic.matchesHeadphones(other, microphones: [mic, other]))
+        XCTAssertTrue(mic.matchesHeadphones(headphones, microphones: [mic]))
+        let renamed = RoutePortIdentity(uid: "next", name: mic.name)
+        XCTAssertTrue(renamed.matchesHeadphones(headphones, microphones: [mic]))
+        XCTAssertFalse(mic.matchesHeadphones(headphones, microphones: [mic, renamed]))
+        XCTAssertTrue(mic.matchesHeadphones(mic, microphones: [mic, renamed]))
+    }
+
+    func testOldInputFailureDoesNotCarryThirtySecondsOfBackoffToTheSelectedHeadset() {
+        var retry = HeadsetInputRetry()
+        for time in [0.0, 1, 3, 7, 15, 31] {
+            XCTAssertTrue(retry.shouldRequest("old", routed: false, now: time))
+        }
+        retry.deferUnreachable("new", routed: true, now: 32)
+        XCTAssertFalse(retry.shouldRequest("new", routed: true, now: 32.5))
+        for time in [33.0, 35, 39, 43, 47] {
+            XCTAssertTrue(retry.shouldRequest("new", routed: true, now: time))
+        }
+    }
+
+    func testInputMeterReportsAnEntireIntervalIncludingEarlierSpeechAndResets() throws {
+        var meter = InputMeterWindow()
+        XCTAssertNil(meter.append(squareSum: 8, frameCount: 800, channelCount: 2, sampleRate: 16_000))
+        let level = try XCTUnwrap(meter.append(squareSum: 0, frameCount: 800, channelCount: 2, sampleRate: 16_000))
+        // Only one of two channels had a 0.1 sample in the first half.
+        XCTAssertEqual(level, 0.56632, accuracy: 0.0001)
+        XCTAssertEqual(meter.append(squareSum: 0, frameCount: 1600, channelCount: 2, sampleRate: 16_000), 0)
+        XCTAssertNil(meter.append(squareSum: .nan, frameCount: 1600, channelCount: 1, sampleRate: 16_000))
+    }
+
+    #if os(iOS)
+    func testTapMeterReadsSecondChannelAndSupportsInterleavedPCM() throws {
+        for interleaved in [false, true] {
+            let meter = InputLevelMeter()
+            let format = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 16_000,
+                                                    channels: 2, interleaved: interleaved))
+            let pcm = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1600))
+            pcm.frameLength = 1600
+            let data = try XCTUnwrap(pcm.floatChannelData)
+            for frame in 0..<1600 {
+                data[0][frame * pcm.stride] = 0
+                if interleaved { data[0][frame * 2 + 1] = 0.1 }
+                else { data[1][frame] = 0.1 }
+            }
+            let result = try XCTUnwrap(meter.measure(pcm))
+            XCTAssertEqual(result, 0.61650, accuracy: 0.0001)
+        }
+    }
+    #endif
 
     func testAutomaticInputFollowsTheRoutedHeadsetAndFallsBackToThePhone() {
         XCTAssertEqual(preferredListeningMic(headsets: [other, mic], output: headphones, active: other), mic)

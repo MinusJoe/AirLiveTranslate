@@ -32,35 +32,52 @@ actor MultilingualSpeech {
     }
 
     func listen(to fifo: BufferedMicrophoneAudio, fast: Bool, simultaneous: Bool,
+                speed: InterpretationSpeed = .balanced, farField: Bool = false, accentAssist: Bool = false,
+                canSplit: @escaping SpeechPreviewWorker.CanSplit = { false },
+                onWindow: @escaping SpeechPreviewWorker.OnWindow = { _ in },
                 receive: @escaping SpeechPreviewWorker.Receive) async throws {
         guard let format = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1) else {
             throw PipelineError.message("无法建立多语种识别音频格式。")
         }
         let converter = PCMConverter(to: format)
         var reader = fifo.makeReader()
-        var windower = UtteranceWindower(fast: fast)
-        let previews: SpeechPreviewWorker?
-        if simultaneous, case .whisper(let engine) = backend {
-            previews = SpeechPreviewWorker(decode: { clip, hint in
-                try await engine.recognize(clip.samples, alignWords: true, previewLanguage: hint)
-            }, receive: receive)
-        } else { previews = nil }
-        func deliver(_ clip: TimedSpeechClip) async throws {
-            await previews?.endWindow()
-            let result = try await recognize(clip.samples)
-            try Task.checkCancellation()
-            guard result != nil || simultaneous else { return }
-            let update = RecognitionUpdate(text: result?.text ?? "", isFinal: true, start: clip.start, end: clip.end,
-                                           capturedSeconds: fifo.capturedSeconds)
-            await receive(update, result?.source)
+        let timing: InterpretationSpeed = simultaneous ? speed : .balanced
+        var windower = UtteranceWindower(fast: fast, farField: farField, simultaneous: simultaneous, speed: timing)
+        let worker: SpeechPreviewWorker?
+        if case .whisper(let engine) = backend {
+            worker = SpeechPreviewWorker(speed: timing, decodeLive: { clip, hint, context, final in
+                let options = WhisperSpeech.LiveOptions(continuation: simultaneous ? context : nil,
+                                                       accentAssist: accentAssist,
+                                                       captureLag: { max(0, fifo.capturedSeconds - clip.end) },
+                                                       speed: timing, canSplit: canSplit)
+                return try await engine.recognize(clip.samples, alignWords: !final, previewLanguage: hint, live: options)
+            }, captured: { fifo.capturedSeconds }, canSplit: canSplit, onWindow: onWindow, receive: { update, language in
+                // A silent final must retract an earlier speculative caption.
+                if simultaneous || !update.text.isEmpty { receive(update, language) }
+            })
+        } else { worker = nil }
+        func deliver(_ clips: [TimedSpeechClip], partial: TimedSpeechClip?) async throws {
+            if let worker {
+                try await worker.ingest(clips, partial: partial, windowLimit: windower.maximumSeconds)
+                return
+            }
+            for clip in clips {
+                try Task.checkCancellation()
+                await onWindow(true)
+                let result = try await recognize(clip.samples)
+                try Task.checkCancellation()
+                if result == nil { await onWindow(false) }
+                guard result != nil || simultaneous else { continue }
+                let update = RecognitionUpdate(text: result?.text ?? "", isFinal: true, start: clip.start, end: clip.end,
+                                               capturedSeconds: fifo.capturedSeconds)
+                await receive(update, result?.source)
+            }
         }
         func ingest(_ pcm: AVAudioPCMBuffer) async throws {
             guard let channel = pcm.floatChannelData?[0] else { throw PipelineError.message("无法读取识别音频。") }
             let samples = Array(UnsafeBufferPointer(start: channel, count: Int(pcm.frameLength)))
-            for clip in windower.appendTimed(samples) { try await deliver(clip) }
-            if let previews, let preview = windower.partialClip {
-                await previews.submit(preview, capturedThrough: fifo.capturedSeconds, windowLimit: windower.maximumSeconds)
-            }
+            let clips = windower.appendTimed(samples)
+            try await deliver(clips, partial: simultaneous ? windower.partialClip : nil)
         }
         do {
             while let pcm = try await reader.next() {
@@ -68,11 +85,11 @@ actor MultilingualSpeech {
                 if let converted = try converter.convert(pcm) { try await ingest(converted) }
             }
             for pcm in try converter.finish() { try await ingest(pcm) }
-            if let last = windower.finishTimed() { try await deliver(last) }
+            if let last = windower.finishTimed() { try await deliver([last], partial: nil) }
+            try await worker?.finish()
         } catch {
-            await previews?.endWindow()
+            await worker?.cancel()
             throw error
         }
-        await previews?.endWindow()
     }
 }

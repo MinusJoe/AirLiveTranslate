@@ -51,6 +51,7 @@ struct VisualTranslationMemory: Sendable {
     struct Direction: Hashable, Sendable {
         let source: AppLanguage?
         let target: AppLanguage
+        var profile: TranslationProfile? = nil
         var title: String { (source?.localizedName ?? "自动") + " → " + target.localizedName }
     }
     typealias Partial = (id: Int, pieces: [String])
@@ -147,8 +148,32 @@ struct VisualTextBatch: Sendable {
     }
 }
 
-/// Reads just WordprocessingML's visible paragraph text. No relationship,
-/// embedded image, template, hyperlink target or external XML entity is loaded.
+/// A page number, header or watermark is not evidence that the scanned
+/// body is selectable. Preserve the PDF's exact text, prices and punctuation
+/// when supplementing a sparse page with locally recognized image lines.
+enum VisualPDFText {
+    static func content(selectable: String, recognize: () throws -> [String]) rethrows -> String {
+        let text = selectable.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.count <= 160 || (text.count <= 600 && text.filter(\.isLetter).count <= 40) else { return text }
+        let lines = try recognize().map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        guard !text.isEmpty else { return lines.joined(separator: "\n") }
+        guard !lines.isEmpty else { return text }
+        func key(_ line: String) -> String { line.filter { !$0.isWhitespace } }
+        guard key(text) != key(lines.joined()) else { return text }
+        var included = text.components(separatedBy: .newlines).map(key)
+        var output = [text]
+        for line in lines {
+            let normalized = key(line)
+            if let duplicate = included.firstIndex(of: normalized) { included.remove(at: duplicate) }
+            else { output.append(line) }
+        }
+        return output.joined(separator: "\n")
+    }
+}
+
+/// Extract the main document's text using its standard, package-local styles.
+/// This is not a layout engine. It does not fetch linked templates or follow
+/// external relationships. Conditional table layouts are not evaluated.
 final class VisualWordText: NSObject, XMLParserDelegate {
     private static let namespaces = Set(["http://schemas.openxmlformats.org/wordprocessingml/2006/main",
                                          "http://purl.oclc.org/ooxml/wordprocessingml/main"])
@@ -157,47 +182,172 @@ final class VisualWordText: NSObject, XMLParserDelegate {
     private var paragraphs: [String] = []
     private var reading = false
     private var excluded = 0
-    private var depth = 0
+    private var elements: [String] = []
     private var exhausted = false
     private var inBody = false
 
-    static func paragraphs(in data: Data) throws -> [String] {
-        guard data.count <= byteLimit else { throw PipelineError.message("Word 正文过大，请拆分后导入。") }
+    private struct Visibility {
+        var vanish: Bool?
+        var webHidden: Bool?
+        var hidden: Bool { vanish == true || webHidden == true }
+
+        mutating func inherit(_ base: Visibility?) {
+            if vanish == nil { vanish = base?.vanish }
+            if webHidden == nil { webHidden = base?.webHidden }
+        }
+
+        mutating func set(_ property: String, _ value: String?) {
+            // A bare <w:vanish/> is enabled. Only explicit off values make
+            // text visible again, including overrides of a hidden style.
+            let enabled = !["0", "false", "off"].contains(value?.lowercased() ?? "")
+            if property == "vanish" { vanish = enabled }
+            else if property == "webHidden" { webHidden = enabled }
+        }
+    }
+
+    private struct Style {
+        var base: String?
+        var visibility = Visibility()
+    }
+    private var styleMode = false
+    private var styleID: String?
+    private var rules: [String: Style] = [:]
+    private var resolved: [String: Visibility] = [:]
+    private var defaults: [String: String] = [:]
+    private var documentDefaults = Visibility()
+    private var tables: [String?] = []
+    private var paragraphStyles: [String?] = []
+    private var runs: [Style] = []
+
+    static func paragraphs(in data: Data, styles: Data? = nil) throws -> [String] {
+        let reader = VisualWordText()
+        if let styles {
+            reader.styleMode = true
+            try reader.parse(styles)
+            try reader.resolveStyles()
+            reader.styleMode = false
+        }
+        try reader.parse(data)
+        return reader.paragraphs
+    }
+
+    private func parse(_ data: Data) throws {
+        try Task.checkCancellation()
+        guard data.count <= Self.byteLimit else { throw PipelineError.message("Word 正文或样式过大，请拆分后导入。") }
         let xml = try VisualTextBatch.readPlainText(data)
         guard !xml.contains("<!DOCTYPE"), !xml.contains("<!ENTITY") else {
             throw PipelineError.message("文档包含不支持的 XML 声明。")
         }
         // Parse the original data to preserve its encoding declaration.
         let parser = XMLParser(data: data)
-        let reader = VisualWordText()
         parser.shouldProcessNamespaces = true
         parser.shouldResolveExternalEntities = false
         parser.externalEntityResolvingPolicy = .never
-        parser.delegate = reader
+        parser.delegate = self
         let valid = parser.parse()
         try Task.checkCancellation()
-        guard valid, parser.parserError == nil, reader.depth == 0, !reader.exhausted else {
-            throw PipelineError.message("Word 正文损坏或结构过于复杂。")
+        guard valid, parser.parserError == nil, elements.isEmpty, !exhausted else {
+            throw PipelineError.message("Word 正文或样式损坏，或结构过于复杂。")
         }
-        return reader.paragraphs
+    }
+
+    private func resolveStyles() throws {
+        for id in rules.keys {
+            try Task.checkCancellation()
+            var visited = Set<String>()
+            var cursor: String? = id
+            var visibility = Visibility()
+            while let current = cursor, let rule = rules[current] {
+                guard visited.insert(current).inserted, visited.count <= 128 else {
+                    throw PipelineError.message("Word 样式继承异常，请先转为 PDF。")
+                }
+                visibility.inherit(rule.visibility)
+                cursor = rule.base
+            }
+            resolved[id] = visibility
+        }
+        rules.removeAll()
+    }
+
+    private func runHidden(_ run: Style) -> Bool {
+        var visibility = run.visibility
+        visibility.inherit((run.base ?? defaults["character"]).flatMap { resolved[$0] })
+        visibility.inherit(((paragraphStyles.last ?? nil) ?? defaults["paragraph"]).flatMap { resolved[$0] })
+        if !tables.isEmpty {
+            visibility.inherit(((tables.last ?? nil) ?? defaults["table"]).flatMap { resolved[$0] })
+        }
+        visibility.inherit(documentDefaults)
+        return visibility.hidden
+    }
+
+    private static func attribute(_ key: String, in attributes: [String: String]) -> String? {
+        // XMLParser can supply qualified attribute names even with namespace
+        // processing enabled. Do not assume the package uses the prefix "w".
+        attributes[key] ?? attributes.first(where: { $0.key.hasSuffix(":" + key) })?.value
+    }
+
+    private func collectStyle(_ name: String, parent: String?, grandparent: String?,
+                              attributes: [String: String], parser: XMLParser) {
+        let value = Self.attribute("val", in: attributes)
+        if name == "style", parent == "styles" {
+            guard let id = Self.attribute("styleId", in: attributes), !id.isEmpty,
+                  rules[id] == nil, rules.count < 4_096 else {
+                exhausted = true
+                parser.abortParsing()
+                return
+            }
+            styleID = id
+            rules[id] = Style()
+            if let type = Self.attribute("type", in: attributes),
+               let flag = Self.attribute("default", in: attributes), ["1", "true", "on"].contains(flag.lowercased()) {
+                defaults[type] = id
+            }
+        } else if name == "basedOn", parent == "style", let styleID {
+            rules[styleID]?.base = value
+        } else if parent == "rPr", name == "vanish" || name == "webHidden" {
+            if grandparent == "style", let styleID { rules[styleID]?.visibility.set(name, value) }
+            if grandparent == "rPrDefault" { documentDefaults.set(name, value) }
+        }
     }
 
     func parser(_ parser: XMLParser, didStartElement name: String, namespaceURI: String?,
                 qualifiedName: String?, attributes: [String: String] = [:]) {
-        depth += 1
-        guard !Task.isCancelled, depth <= 128, paragraphs.count <= 4_000 else {
+        let parent = elements.last
+        let grandparent = elements.dropLast().last
+        let word = Self.namespaces.contains(namespaceURI ?? "")
+        elements.append(word ? name : "")
+        guard !Task.isCancelled, elements.count <= 128, paragraphs.count <= 4_000,
+              !styleMode || elements.count != 1 || (word && name == "styles") else {
             exhausted = true
             parser.abortParsing()
             return
         }
-        guard Self.namespaces.contains(namespaceURI ?? "") else { return }
+        guard word else { return }
+        if styleMode {
+            collectStyle(name, parent: parent, grandparent: grandparent, attributes: attributes, parser: parser)
+            return
+        }
         if name == "body" { inBody = true }
         if name == "del" || name == "moveFrom" { excluded += 1 }
         guard inBody, excluded == 0 else { return }
         switch name {
-        case "t": reading = true
-        case "tab": paragraph += "\t"
-        case "br", "cr": paragraph += "\n"
+        case "tbl": tables.append(nil)
+        case "p": paragraphStyles.append(nil)
+        case "r": runs.append(Style())
+        case "tblStyle" where parent == "tblPr" && grandparent == "tbl" && !tables.isEmpty:
+            tables[tables.count - 1] = Self.attribute("val", in: attributes)
+        case "pStyle" where parent == "pPr" && grandparent == "p" && !paragraphStyles.isEmpty:
+            paragraphStyles[paragraphStyles.count - 1] = Self.attribute("val", in: attributes)
+        case "rStyle" where parent == "rPr" && grandparent == "r" && !runs.isEmpty:
+            runs[runs.count - 1].base = Self.attribute("val", in: attributes)
+        case "vanish", "webHidden":
+            if parent == "rPr", grandparent == "r", !runs.isEmpty {
+                runs[runs.count - 1].visibility.set(name, Self.attribute("val", in: attributes))
+            }
+        case "t", "tab", "br", "cr":
+            guard parent == "r", !runs.isEmpty, !runs.contains(where: runHidden) else { return }
+            if name == "t" { reading = true }
+            else { paragraph += name == "tab" ? "\t" : "\n" }
         default: break
         }
     }
@@ -211,12 +361,20 @@ final class VisualWordText: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName: String?) {
-        depth -= 1
+        _ = elements.popLast()
         guard Self.namespaces.contains(namespaceURI ?? "") else { return }
-        if name == "del" || name == "moveFrom" { excluded -= 1 }
+        if styleMode {
+            if name == "style" { styleID = nil }
+            return
+        }
+        if name == "del" || name == "moveFrom" { excluded -= 1; return }
+        guard excluded == 0 else { return }
         if name == "body" { inBody = false }
         if name == "t" { reading = false }
-        if name == "p" && inBody && excluded == 0 {
+        if name == "r" { _ = runs.popLast() }
+        if name == "tbl" { _ = tables.popLast() }
+        if name == "p" && inBody {
+            _ = paragraphStyles.popLast()
             let line = paragraph.trimmingCharacters(in: .whitespacesAndNewlines)
             if !line.isEmpty { paragraphs.append(line) }
             paragraph = ""

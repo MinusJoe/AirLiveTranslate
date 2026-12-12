@@ -147,7 +147,7 @@ enum CaptureSource: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .automatic: return "自动（耳机优先）"
         case .phone: return "iPhone 麦克风"
-        case .headset: return "耳机远场收音"
+        case .headset: return "仅耳机远场收音"
         }
     }
 }
@@ -274,13 +274,24 @@ enum CaptionStatus: String, Sendable {
 
 struct Caption: Identifiable, Sendable {
     let id: UUID
-    let original: String
+    var original: String
+    var repairRevision = 0
+    var originatingTool: TranslationTool = .live
+    var personalMatch: PersonalTranslationMatch?
     let sourceLanguage: AppLanguage?
     let speechTime: Date?
     var detectedLanguage: AppLanguage?
     var missingPack: LiveLanguagePair?
     let targetLanguage: AppLanguage
     var translated: String = ""
+    // Preview text is never a replay, export, favourite or meeting-minutes source.
+    var partialTranslation: String = ""
+    var partialIsLocal = false
+    var visiblePartial: String? {
+        guard status == .translating, translated.isEmpty, !partialTranslation.isEmpty else { return nil }
+        return partialTranslation
+    }
+    var partialLabel: String { partialIsLocal ? "本机预译 · 等待校正" : "模型翻译中" }
     var status: CaptionStatus = .waiting
     var processingSeconds: Double?
     var isProvisional = false
@@ -294,6 +305,8 @@ struct Caption: Identifiable, Sendable {
 
     mutating func finishUnconfirmed() {
         guard isProvisional else { return }
+        partialTranslation = ""
+        partialIsLocal = false
         isProvisional = false
         status = .unconfirmed
         note = "这段收音已结束，识别结果未定稿。"

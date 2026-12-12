@@ -13,6 +13,7 @@ struct ModelCenterView: View {
     @ObservedObject var group: DialogueCoordinator
     @ObservedObject var library: ModelLibrary
     @EnvironmentObject private var preferences: MeetingModelPreferences
+    @AppStorage("desk.preferLocal") private var deskLocalOnly = false
     @Environment(\.scenePhase) private var scene
     @State private var minutes: MeetingMinutes?
     @State private var summary: MeetingSummaryResult?
@@ -49,10 +50,10 @@ struct ModelCenterView: View {
                         if query.isEmpty { localSections }
                         else {
                             if revision == 0 { ProgressView("检查可用语种") }
-                            ResourceMatches(library: library, query: query, revision: revision,
+                            ResourceMatches(library: library, search: search, revision: revision,
                                             target: target, sources: supported, variants: variants, includeAutomatic: true)
                         }
-                    }.languageSearchField($search, prompt: Text("搜索语种或地区"))
+                    }.languageSearchField($search, prompt: Text("搜索语种、地区或 Whisper 模型"))
                 }
             }
             .listStyle(.insetGrouped).scrollContentBackground(.hidden).listSectionSpacing(12)
@@ -64,12 +65,12 @@ struct ModelCenterView: View {
             MeetingMinutesView(minutes: snapshot, listening: live.isRunning || live.isBusy || live.dialogueOwnsAudio,
                                savedSummary: $summary, linksToModelCenter: false)
         }
-        .confirmationDialog("将这个模型用于全部三个用途？", isPresented: $confirmModel, titleVisibility: .visible) {
+        .confirmationDialog("统一使用这个模型？", isPresented: $confirmModel, titleVisibility: .visible) {
             Button("应用到全部用途") { if let choice = pendingChoice { applyToAll(choice) } }
             Button("取消", role: .cancel) {}
         } message: {
             if let choice = pendingChoice, let service = preferences.catalog.services.first(where: { $0.id == choice.serviceID }) {
-                Text("会议总结、实时听译和面对面对话的文字将使用 \(service.config.baseURL) 的 \(choice.model ?? service.config.model)。")
+                Text("这会重置各入口的单独选择。会议总结和翻译将使用 \(service.config.baseURL) 的 \(choice.model ?? service.config.model)。仅限本机的开关仍然有效。")
             }
         }
         .task(id: scene) { if scene == .active { await refresh() } }
@@ -106,7 +107,9 @@ struct ModelCenterView: View {
         } header: { AudioSectionTitle("离线翻译") }.surfaceRow()
 
         Section {
-            ModelAssetRow(library: library, kind: .worldSpeech, name: "Whisper Base", revision: revision)
+            ForEach(WhisperPreset.allCases) { preset in
+                ModelAssetRow(library: library, kind: .whisper(preset), name: preset.label, revision: revision)
+            }
             ModelAssetRow(library: library, kind: .multilingual, name: "SenseVoice Small", revision: revision)
             ModelAssetRow(library: library, kind: .speakers, name: "说话人识别", revision: revision)
             NavigationLink("按语种识别") {
@@ -157,22 +160,31 @@ struct ModelCenterView: View {
         }.surfaceRow()
         if !live.readableMinutes.lines.isEmpty || !group.minutes.lines.isEmpty {
             Section {
-                if !live.readableMinutes.lines.isEmpty { Button("实时听译纪要") { minutes = live.readableMinutes } }
-                if !group.minutes.lines.isEmpty { Button("面对面对话纪要") { minutes = group.minutes } }
+                if !live.readableMinutes.lines.isEmpty { Button("实时听译纪要") { minutes = live.minutesForReview } }
+                if !group.minutes.lines.isEmpty { Button("面对面对话纪要") { minutes = group.minutesForReview } }
             } header: { AudioSectionTitle("当前记录") }.surfaceRow()
         }
     }
 
     private var selectionLabel: String {
+        if preferences.travelLocalOnly { return "旅行包 · 仅限本机" }
         switch preferences.catalog.assignment {
         case .local: return "本机模型"
-        case .shared(let choice): return preferences.catalog.label(for: choice)
+        case .shared(let choice):
+            let restricted = live.translationMode == .local || deskLocalOnly
+            return (restricted ? "部分仅限本机 · " : "") + preferences.catalog.label(for: choice)
         case .separate: return "已按用途分别选择"
         }
     }
 
     private var modelAssignments: some View {
         Section {
+            if preferences.travelLocalOnly {
+                Button("关闭旅行离线模式") {
+                    do { try preferences.setTravelLocalOnly(false) }
+                    catch { modelError = error.localizedDescription }
+                }.disabled(!live.canChangeSharedModel)
+            }
             Menu {
                 Button("全部使用本机模型") { applyToAll(nil) }
                 ForEach(preferences.catalog.services) { service in
@@ -188,21 +200,37 @@ struct ModelCenterView: View {
                     Text("统一使用模型")
                     Text(verbatim: selectionLabel).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
                 }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-            }.disabled(!live.canChangeSharedModel || preferences.catalog.services.isEmpty)
+            }.disabled(preferences.travelLocalOnly || !live.canChangeSharedModel || preferences.catalog.services.isEmpty)
             DisclosureGroup("按用途分别选择") {
-                ForEach(ModelUse.allCases) { use in
-                    NavigationLink { ModelUseSelection(use: use) } label: {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(use.title)
-                            Text(verbatim: preferences.catalog.choices[use].map { preferences.catalog.label(for: $0) } ?? use.localLabel)
-                                .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-                        }
-                    }
+                ForEach(TranslationTool.allCases) { tool in
+                    TranslationRouteMenu(services: preferences, tool: tool,
+                                         enabled: tool.isDesk || live.canChangeSharedModel, showTitle: true,
+                                         localOnly: tool == .simultaneous ? live.translationMode == .local : (tool.isDesk && deskLocalOnly))
                 }
+                NavigationLink { ModelUseSelection(use: .summary) } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(ModelUse.summary.title)
+                        Text(verbatim: preferences.travelLocalOnly ? "旅行期间仅 Apple 智能" :
+                             (preferences.catalog.choices[.summary].map { preferences.catalog.label(for: $0) } ?? ModelUse.summary.localLabel))
+                            .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                    }
+                }.disabled(preferences.travelLocalOnly)
+            }
+            if !preferences.catalog.services.isEmpty {
+                Toggle("模型超时自动切回本机", isOn: Binding(
+                    get: { preferences.automaticFallback },
+                    set: { value in
+                        do { try preferences.setAutomaticFallback(value); modelError = "" }
+                        catch { modelError = error.localizedDescription }
+                    }
+                )).disabled(!live.canChangeSharedModel)
             }
             if !modelError.isEmpty { Text(modelError).font(.footnote) }
         } header: { AudioSectionTitle("使用的模型") } footer: {
             if !live.canChangeSharedModel { Text("暂停听译后可更换模型。") }
+            else if !preferences.catalog.services.isEmpty && preferences.automaticFallback {
+                Text("需要已安装的翻译包。网络恢复后会用后续新句重试模型。")
+            }
         }.surfaceRow()
     }
 
@@ -230,7 +258,7 @@ private struct LocalResourceList: View {
 
     var body: some View {
         List {
-            ResourceMatches(library: library, query: LanguageSearch(search), revision: revision,
+            ResourceMatches(library: library, search: search, revision: revision,
                             target: target, sources: sources, variants: variants)
         }
         .audioList().navigationTitle("语言资源").navigationBarTitleDisplayMode(.inline)
@@ -242,7 +270,7 @@ private struct LocalResourceList: View {
 
 private struct ResourceMatches: View {
     @ObservedObject var library: ModelLibrary
-    let query: LanguageSearch
+    let search: String
     let revision: Int
     let target: AppLanguage?
     let sources: [AppLanguage]
@@ -250,9 +278,11 @@ private struct ResourceMatches: View {
     var includeAutomatic = false
 
     var body: some View {
+        let query = LanguageSearch(search)
         let languages = query.languages(in: sources.filter { $0 != target })
         let regions = query.regions(in: variants)
         let automatic = includeAutomatic && !query.isEmpty ? query.languages(in: AppLanguage.allCases) : []
+        let presets = includeAutomatic ? ModelResource.matchingWhisperPresets(search, matchesLanguage: !automatic.isEmpty) : []
         if let target, !languages.isEmpty {
             Section {
                 ForEach(languages) { source in
@@ -267,13 +297,19 @@ private struct ResourceMatches: View {
                 }
             } header: { AudioSectionTitle("Apple 语音识别") }.surfaceRow()
         }
-        if let first = automatic.first {
-            let label = automatic.count == 1 ? first.localizedName : "\(first.localizedName)等 \(automatic.count) 种"
+        if !presets.isEmpty {
             Section {
-                ModelAssetRow(library: library, kind: .worldSpeech, name: "Whisper Base", revision: revision)
-            } header: { AudioSectionTitle("自动识别 · " + label) }.surfaceRow()
+                ForEach(presets) { preset in
+                    ModelAssetRow(library: library, kind: .whisper(preset), name: preset.label, revision: revision)
+                }
+            } header: {
+                if let first = automatic.first {
+                    let label = automatic.count == 1 ? first.localizedName : "\(first.localizedName)等 \(automatic.count) 种"
+                    AudioSectionTitle("自动识别 · " + label)
+                } else { AudioSectionTitle("自动识别") }
+            }.surfaceRow()
         }
-        if !query.isEmpty && languages.isEmpty && regions.isEmpty && automatic.isEmpty && !(includeAutomatic && revision == 0) {
+        if !query.isEmpty && languages.isEmpty && regions.isEmpty && presets.isEmpty && !(includeAutomatic && revision == 0) {
             NoLanguageMatches()
         }
     }

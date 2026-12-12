@@ -9,6 +9,15 @@ private enum AirLiveSection: Hashable {
     case listen, translate, records, models
 }
 
+/// Bind the start confirmation to the destination the person actually saw.
+/// The connection contains a Keychain reference, never a copied credential.
+private struct ListeningStart: Equatable {
+    let input: LiveAudioInput
+    let mode: InterpretationMode
+    let languageKey: String
+    let profile: TranslationProfile
+}
+
 struct ContentView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @StateObject private var model = TranslationViewModel.shared
@@ -21,12 +30,13 @@ struct ContentView: View {
     @AppStorage("captions.showOriginal") private var showOriginal = true
     @AppStorage("captions.highlightInformation") private var highlightInformation = true
     @State private var showCatchUp = false
+    @State private var showNotebook = false
+    @State private var repair: RepairSelection?
     @State private var meetingSheet: MeetingMinutes?
     @State private var savedSummary: MeetingSummaryResult?
     @State private var askEnd = false
-    @State private var askReplay = false
-    @State private var pendingReplayID: UUID?
-    @State private var askAwareness = false
+    @State private var askRemoteStart = false
+    @State private var pendingStart: ListeningStart?
     @State private var askSkip = false
     @State private var showConversation = false
     @State private var pendingMode: InterpretationMode?
@@ -54,9 +64,15 @@ struct ContentView: View {
             .navigationDestination(isPresented: $showSettings) {
                 SettingsView(model: model, showOriginal: $showOriginal, highlightInformation: $highlightInformation)
             }
-            .sheet(isPresented: $showCatchUp, onDismiss: { model.stopReplay() }) {
+            .sheet(isPresented: $showCatchUp) {
                 CatchUpView(model: model, highlightInformation: highlightInformation,
-                            requestReplay: { performReplay($0) })
+                            requestReplay: { requestReplay($0) })
+            }
+            .sheet(isPresented: $showNotebook) {
+                ListeningNotebookView(notebook: model.notebook, scene: workspace.preferences.scene)
+            }
+            .sheet(item: $repair) { item in
+                CaptionRepairView(selection: item, workspace: workspace)
             }
             .sheet(item: $meetingSheet) { meeting in
                 MeetingMinutesView(minutes: meeting, listening: model.isRunning || model.isBusy || model.dialogueOwnsAudio, savedSummary: $savedSummary)
@@ -91,24 +107,15 @@ struct ContentView: View {
             } message: {
                 Text("纪要收录已定稿内容。需要留存时，请在纪要页导出。")
             }
-            .confirmationDialog("暂停" + model.interpretationMode.title + "并重播这句？", isPresented: $askReplay, titleVisibility: .visible) {
-                Button("暂停并重播") { performReplay(pendingReplayID) }
-                Button("取消", role: .cancel) { pendingReplayID = nil }
-            } message: {
-                Text("重播只播放已有译文，收音会暂停。结束后由你手动继续听译。")
-            }
-            .confirmationDialog(model.liveInput == .appPlayback ? "使用自定义服务翻译播放内容？" : "开始前，请让周围参与者知晓正在进行语音翻译。", isPresented: $askAwareness, titleVisibility: .visible) {
-                Button(model.liveInput == .appPlayback ? "继续" : "已告知，开始听译") {
-                    if model.liveInput == .microphone { model.awarenessConfirmed = true }
+            .confirmationDialog("使用自定义服务翻译？", isPresented: $askRemoteStart, titleVisibility: .visible,
+                                presenting: pendingStart?.profile.connection) { remote in
+                Button("允许本次并开始") {
+                    guard pendingStart == currentStart, pendingStart?.profile.connection == remote else { pendingStart = nil; return }
                     begin()
                 }
-                Button("取消", role: .cancel) {}
-            } message: {
-                if let remote = model.modelPreferences.remote(for: .live) {
-                    Text("录音与声纹留在本机。识别出的待译文字、启用的最近两句上下文和匹配术语会发到 \(remote.baseURL)，使用 \(remote.model)。")
-                } else {
-                    Text("语音识别和翻译在本机进行。已定稿的文字可以导出为会议纪要。")
-                }
+                Button("取消", role: .cancel) { pendingStart = nil }
+            } message: { remote in
+                Text("录音与声纹留在本机。识别出的待译文字、已启用的上下文、匹配术语和翻译风格指令会发到 \(remote.baseURL)，使用 \(remote.model)。")
             }
             .confirmationDialog("跳到当前讲话？", isPresented: $askSkip, titleVisibility: .visible) {
                 Button("跳到当前") { model.skipToLive() }
@@ -134,7 +141,6 @@ struct ContentView: View {
         }
         .tint(AudioTheme.accent)
         .environmentObject(workspace)
-        .livePlaybackConfirmation(model)
         .onChange(of: section) { _, _ in
             workspace.stopVoice()
             workspace.cancelText()
@@ -144,7 +150,7 @@ struct ContentView: View {
         }
         .alert(item: $workspace.disclosure) { prompt in
             Alert(title: Text("使用自定义服务翻译？"),
-                  message: Text("本次任务的文字、匹配的术语和已开启的上下文将发送到 \(prompt.connection.baseURL)，使用 \(prompt.connection.model)。图片、文件和录音留在本机。"),
+                  message: Text(prompt.detail),
                   primaryButton: .default(Text("允许本次")) { workspace.resolve(true, id: prompt.id) },
                   secondaryButton: .cancel { workspace.resolve(false, id: prompt.id) })
         }
@@ -158,7 +164,7 @@ struct ContentView: View {
         }
         .task { await model.refreshVariants() }
         .task(id: canOfferUpdate) {
-            guard canOfferUpdate else { return }
+            guard canOfferUpdate, !model.modelPreferences.travelLocalOnly else { return }
             await updates.check(manual: false)
             guard !Task.isCancelled, canOfferUpdate, updates.takeAutomaticOffer() else { return }
             showUpdate = true
@@ -177,7 +183,8 @@ struct ContentView: View {
     private var canOfferUpdate: Bool {
         scenePhase == .active && model.canConfigure && (model.state == .idle || model.state == .paused)
             && section == .listen && !showSettings && !showCatchUp && !showConversation && !showUpdate
-            && meetingSheet == nil && pendingMode == nil && !askEnd && !askReplay && !askAwareness && !askSkip && !startAfterPreparation
+            && meetingSheet == nil && repair == nil && pendingMode == nil && !showNotebook
+            && !askEnd && !askRemoteStart && !askSkip && !startAfterPreparation
     }
 
     private var brandBar: some View {
@@ -187,14 +194,15 @@ struct ContentView: View {
             Spacer(minLength: 4)
             if typeSize >= .xxLarge {
                 Menu {
-                    Button { meetingSheet = model.readableMinutes } label: { Label("会议纪要", systemImage: AirLiveSymbol.minutes.rawValue) }
+                    Button { showNotebook = true } label: { Label("带着问题听", systemImage: "questionmark.bubble") }
+                    Button { meetingSheet = model.minutesForReview } label: { Label("会议纪要", systemImage: AirLiveSymbol.minutes.rawValue) }
                     Button { showSettings = true } label: { Label("设置", systemImage: AirLiveSymbol.settings.rawValue) }
                 } label: { headerIcon(.more) }.accessibilityLabel("更多工具")
             } else {
                 GlassEffectContainer(spacing: 4) {
                     HStack(spacing: 7) {
-                        Button { meetingSheet = model.readableMinutes } label: { headerIcon(.minutes) }
-                            .accessibilityLabel("会议纪要")
+                        ListeningNotesMenu(notebook: model.notebook, showQuestions: { showNotebook = true },
+                                           showMinutes: { meetingSheet = model.minutesForReview }) { headerIcon(.minutes) }
                         Button { showSettings = true } label: { headerIcon(.settings) }.accessibilityLabel("打开设置")
                     }
                 }
@@ -230,6 +238,10 @@ struct ContentView: View {
                         if model.inputActive { Text(model.microphoneLabel) }
                         Picker("识别麦克风", selection: Binding(get: { model.captureSource }, set: model.selectMicrophone)) {
                             ForEach(CaptureSource.allCases) { Text($0.name).tag($0) }
+                        }
+                        if model.inputActive {
+                            Text("当前输入 · " + model.snapshot.inputModeLabel)
+                            if let reason = model.snapshot.fallbackReason { Text(reason) }
                         }
                     } label: {
                         microphoneRouteIcons
@@ -291,7 +303,7 @@ struct ContentView: View {
                     ModelPreparationStatus(library: model.modelLibrary, resources: model.preparationResources)
                 } else if model.resourcesReady && !model.switchingLiveRoute && (model.state == .starting || model.state == .buffering) {
                     if model.automaticSource {
-                        ModelPreparationStatus(library: model.modelLibrary, resources: [.worldSpeech])
+                        ModelPreparationStatus(library: model.modelLibrary, resources: [.whisper(model.speechPreset)])
                     } else {
                         Label("本次听译模型已就绪", systemImage: AirLiveSymbol.ready.rawValue)
                             .font(.caption).foregroundStyle(AudioTheme.secondary)
@@ -316,7 +328,7 @@ struct ContentView: View {
                     if typeSize.isAccessibilitySize {
                         modeAndRoute
                         if model.isBusy || model.state == .failed { statusNotice }
-                        dockDetails
+                        if !model.replayingWhileListening { dockDetails }
                     }
                     if model.captions.isEmpty && model.draft.isEmpty { emptyState }
                     else { captionEntries }
@@ -333,6 +345,9 @@ struct ContentView: View {
             .onChange(of: model.captions.last?.translated) { _, _ in
                 if followsTranscript { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
             }
+            .onChange(of: model.captions.last?.visiblePartial) { _, _ in
+                if followsTranscript { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
+            }
             .onChange(of: model.draftTranslation) { _, text in
                 if followsTranscript && !text.isEmpty { proxy.scrollTo("transcript-bottom", anchor: .bottom) }
             }
@@ -345,17 +360,29 @@ struct ContentView: View {
             if readingLayout == .cards {
                 Text(model.listeningWithoutHeadphones ? "连接耳机可补听" : "轻点译文重播")
             } else if model.hasEarlierReading {
-                Button("完整记录") { meetingSheet = model.readableMinutes }
+                Button("完整记录") { meetingSheet = model.minutesForReview }
             }
         }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
         if readingLayout == .article {
             ForEach(model.readingParagraphs) { paragraph in
-                TranscriptParagraphView(paragraph: paragraph, onInspect: { followsTranscript = false }, accessory: missingPackControl) { caption in
+                TranscriptParagraphView(paragraph: paragraph, onInspect: { followsTranscript = false }, accessory: { caption in
+                    missingPackControl(caption)
+                    SpokenRevisionHint(notebook: model.notebook, lineID: caption.id)
+                    TranslationCheckRow(caption: caption, model: model, warningsOnly: true)
+                }) { caption in
                     captionView(caption, latest: caption.id == model.captions.last?.id, discloseOriginal: true)
                 }
                 .contextMenu {
                     if let caption = paragraph.rows.first(where: { model.hasOriginal($0) }) ?? paragraph.rows.first(where: { model.canReplay($0) }) {
                         LivePlaybackMenu(model: model, caption: caption)
+                    }
+                    let editable = paragraph.rows.filter { $0.repairLine != nil }
+                    if !editable.isEmpty {
+                        Menu("纠错与重译", systemImage: "wand.and.stars") {
+                            ForEach(editable) { row in
+                                Button(String(row.original.prefix(32))) { repair = model.reviewSelection(row.id) }
+                            }
+                        }
                     }
                     ForEach(paragraph.rows.filter { !$0.translated.isEmpty && !$0.isProvisional }) { row in
                         favoriteButton(row)
@@ -410,7 +437,7 @@ struct ContentView: View {
 
     private func captionView(_ caption: Caption, latest: Bool, discloseOriginal: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            if latest || caption.status != .complete || model.hasOriginal(caption) {
+            if latest || discloseOriginal || caption.status != .complete || model.hasOriginal(caption) {
                 HStack(spacing: 6) {
                     AdaptiveRow {
                         if let detected = caption.detectedLanguage {
@@ -418,11 +445,12 @@ struct ContentView: View {
                         }
                         HStack(spacing: 4) {
                             if latest { Image(airLive: .speaking).foregroundStyle(AudioTheme.accent) }
-                            Text(caption.status.rawValue).foregroundStyle(latest ? AudioTheme.accent : AudioTheme.secondary)
+                            Text(caption.visiblePartial == nil ? caption.status.rawValue : caption.partialLabel)
+                                .foregroundStyle(latest ? AudioTheme.accent : AudioTheme.secondary)
                         }
                     }.font(AudioTheme.meta)
                     Spacer(minLength: 0)
-                    LiveReplayButton(model: model, caption: caption)
+                    LiveReplayButton(model: model, caption: caption) { repair = model.reviewSelection(caption.id) }
                 }
             } else if let detected = caption.detectedLanguage {
                 Text(detected.name).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
@@ -437,7 +465,7 @@ struct ContentView: View {
                 .disabled(model.isBusy)
                 .accessibilityLabel(model.replayingCaptionID == caption.id && model.isReplaying
                                     ? "停止重播" : "重播译文：\(caption.translated)")
-                .accessibilityHint(model.isRunning ? "会先询问是否暂停" + model.interpretationMode.title : "使用这条译文原有的语言播放")
+                .accessibilityHint(model.isRunning ? "只用耳机回听，收音与字幕继续" : "使用这条译文原有的语言播放")
             } else {
                 translatedText(caption).textSelection(.enabled)
             }
@@ -454,14 +482,34 @@ struct ContentView: View {
             if caption.isProvisional {
                 Text("提前译出 · 可能修订").font(.caption).foregroundStyle(AudioTheme.accent)
             }
+            if let match = caption.personalMatch {
+                if match.isExact {
+                    if match.replacement != nil {
+                        DisclosureGroup(match.label) {
+                            Text("识别原文 · " + match.query).font(.footnote).textSelection(.enabled)
+                        }.font(.caption).foregroundStyle(AudioTheme.secondary)
+                    } else {
+                        Text(match.label).font(.caption).foregroundStyle(AudioTheme.secondary)
+                    }
+                } else if !caption.isProvisional, caption.repairLine != nil {
+                    PersonalMemorySuggestionView(match: match) { entry in
+                        model.adoptMemory(match, entry: entry, for: caption.id)
+                    }
+                }
+            }
             if caption.missingPack != nil {
                 missingPackControl(caption)
             } else if let note = caption.note, !note.isEmpty {
                 Text(note).font(.caption).foregroundStyle(AudioTheme.accent)
             }
+            SpokenRevisionHint(notebook: model.notebook, lineID: caption.id)
+            TranslationCheckRow(caption: caption, model: model)
         }
         .contextMenu {
             LivePlaybackMenu(model: model, caption: caption)
+            if caption.repairLine != nil {
+                Button("纠错与重译", systemImage: "wand.and.stars") { repair = model.reviewSelection(caption.id) }
+            }
             if !caption.translated.isEmpty && !caption.isProvisional && caption.status != .superseded { favoriteButton(caption) }
         }
     }
@@ -483,7 +531,7 @@ struct ContentView: View {
     }
 
     private func translatedText(_ caption: Caption) -> some View {
-        HighlightedCaptionText(text: caption.displaysOriginalAsPrimary ? caption.original : (caption.translated.isEmpty ? "正在组织译文…" : caption.translated),
+        HighlightedCaptionText(text: caption.visiblePartial ?? (caption.displaysOriginalAsPrimary ? caption.original : (caption.translated.isEmpty ? "正在组织译文…" : caption.translated)),
                                enabled: highlightInformation && !caption.translated.isEmpty)
             .equatable()
             .captionLine()
@@ -491,6 +539,11 @@ struct ContentView: View {
     }
 
     @ViewBuilder private var dockDetails: some View {
+        if model.inputActive, model.liveInput == .microphone, let notice = model.inputHint ?? model.snapshot.fallbackReason {
+            Button { showSettings = true } label: {
+                Label(notice, systemImage: "exclamationmark.triangle").font(.caption).multilineTextAlignment(.leading)
+            }.accessibilityHint("查看听译设置")
+        }
         if model.pendingSpeechCount > 2 || !model.unheardCaptions.isEmpty {
             AdaptiveRow {
                 Text(model.unheardCaptions.isEmpty ? "译音正在追赶" : "待补听 \(model.unheardCaptions.count) 段")
@@ -506,7 +559,9 @@ struct ContentView: View {
         HStack(spacing: 7) {
             Circle().fill(model.inputActive || model.isReplaying ? AudioTheme.accent : AudioTheme.secondary)
                 .frame(width: 7, height: 7)
-            if model.isRunning && model.liveInput == .appPlayback {
+            if model.isRunning, let notice = model.providerNotice {
+                Text(notice + " · 仍在收音").font(.caption).foregroundStyle(AudioTheme.accent)
+            } else if model.isRunning && model.liveInput == .appPlayback {
                 TimelineView(.periodic(from: .now, by: 1)) { tick in
                     Text(model.waitingForPlaybackSound(at: tick.date) ? "等待可捕获的播放声音" : "正在听译 App 音频")
                 }
@@ -516,6 +571,7 @@ struct ContentView: View {
             if model.listeningWithoutHeadphones {
                 AudioRoutePicker().frame(width: 44, height: 44).accessibilityLabel("选择耳机输出")
             }
+            ListeningProgressButton(notebook: model.notebook) { showNotebook = true }
         }
         .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
         if !model.isRunning && !model.replayMessage.isEmpty {
@@ -526,21 +582,30 @@ struct ContentView: View {
 
     private var controls: some View {
         VStack(spacing: 8) {
-            if !typeSize.isAccessibilitySize { dockDetails }
+            if let notice = model.replayNotice, model.isRunning {
+                Text(notice).font(.footnote).foregroundStyle(AudioTheme.secondary)
+            }
+            if model.replayingWhileListening {
+                AdaptiveRow {
+                    Label("听译中 · " + model.replayMessage, systemImage: "headphones")
+                        .font(.footnote).foregroundStyle(AudioTheme.accent)
+                    Button("回到实时") { model.stopReplay() }
+                        .font(.footnote.weight(.semibold)).frame(minHeight: 44)
+                        .accessibilityHint("停止回听，继续播放近期译音")
+                }
+            } else if !typeSize.isAccessibilitySize { dockDetails }
             HStack(spacing: 12) {
                 Button {
                     if model.dialogueOwnsAudio {
                         showConversation = true
-                    } else if model.isReplaying {
-                        model.stopReplay()
                     } else if model.isRunning || model.isBusy {
                         startAfterPreparation = false
                         model.stop()
-                    } else if (model.liveInput == .microphone && !model.awarenessConfirmed) || model.modelPreferences.remote(for: .live) != nil {
-                        askAwareness = true
-                    } else { begin() }
+                    } else if model.isReplaying {
+                        model.stopReplay()
+                    } else { requestStart() }
                 } label: {
-                    AudioActionLabel(title: primaryTitle, symbol: model.dialogueOwnsAudio ? .conversation : model.isReplaying ? .stop : model.isRunning || model.isBusy ? .pause : .start,
+                    AudioActionLabel(title: primaryTitle, symbol: model.dialogueOwnsAudio ? .conversation : model.isRunning || model.isBusy ? .pause : model.isReplaying ? .stop : .start,
                              level: model.inputLevel, listening: model.inputActive)
                 }
                 .buttonStyle(.plain)
@@ -566,7 +631,7 @@ struct ContentView: View {
 
     private var primaryTitle: String {
         if model.dialogueOwnsAudio { return "返回面对面对话" }
-        if model.isReplaying { return "停止重播" }
+        if model.isReplaying && !model.isRunning { return "停止重播" }
         let action = model.interpretationMode == .simultaneous ? "同传" : "听译"
         if model.switchingLiveRoute { return "暂停" + action }
         if model.state == .buffering { return "暂停收音" }
@@ -575,37 +640,44 @@ struct ContentView: View {
         return (model.state == .paused ? "继续" : "开始") + action
     }
 
+    private var currentStart: ListeningStart {
+        ListeningStart(input: model.liveInput, mode: model.interpretationMode,
+                       languageKey: model.languageKey, profile: model.liveProfile)
+    }
+
+    private func requestStart() {
+        let request = currentStart
+        pendingStart = request
+        if request.profile.allowsStart(approved: nil) { begin() }
+        else { askRemoteStart = true }
+    }
+
     private func begin() {
+        guard let request = pendingStart, request == currentStart else { return }
         model.stopReplay()
         guard model.source != model.target else { showSettings = true; return }
-        if model.resourcesReady { model.start() }
+        if model.resourcesReady { pendingStart = nil; model.start(approved: request.profile) }
         else {
             startAfterPreparation = true
             model.requestPreparation()
         }
     }
 
-    private func requestReplay(_ id: UUID) {
+    private func requestReplay(_ id: UUID?) {
         guard !model.isBusy else { return }
-        if model.isReplaying && model.replayingCaptionID == id {
-            model.stopReplay()
-        } else if model.isRunning {
-            pendingReplayID = id
-            askReplay = true
-        } else { performReplay(id) }
-    }
-
-    private func performReplay(_ id: UUID?) {
         startAfterPreparation = false
-        if let id { model.replayCaption(id) }
+        if let id, model.isReplaying && model.replayingCaptionID == id { model.stopReplay() }
+        else if let id { model.replayCaption(id) }
         else { model.replayUnheard() }
-        pendingReplayID = nil
     }
 
     private func continueAfterPreparationIfReady() {
-        guard startAfterPreparation, model.resourcesReady, model.state == .idle else { return }
+        guard startAfterPreparation, model.state == .idle else { return }
         startAfterPreparation = false
-        model.start()
+        guard let request = pendingStart, request == currentStart else { requestStart(); return }
+        guard model.resourcesReady else { pendingStart = nil; return }
+        pendingStart = nil
+        model.start(approved: request.profile)
     }
 }
 
@@ -620,7 +692,10 @@ private struct GroupTranslationPreparation: View {
 private struct LibraryTranslationPreparation: View {
     @ObservedObject var library: ModelLibrary
     var body: some View {
+        let requestID = library.manualRequestID
         Color.clear.allowsHitTesting(false)
-            .translationTask(library.translationRequest) { session in await library.installRequestedPair(session) }
+            .translationTask(library.translationRequest) { session in
+                if let requestID { await library.installRequestedPair(session, requestID: requestID) }
+            }
     }
 }
