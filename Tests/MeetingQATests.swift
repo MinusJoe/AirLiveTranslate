@@ -17,7 +17,7 @@ final class MeetingQATests: XCTestCase {
         minutes.setTranslation("私人译文", for: minutes.lines[1].id)
         var index = ListeningIndex()
         try index.save("私人关注问题")
-        _ = index.synchronize(minutes, keepUnstarted: true)
+        _ = index.synchronize(minutes, retainingQuestions: true)
         let frozen = minutes.including(ListeningSnapshot(index: index, pending: IndexSet()))
         let snapshot = MeetingQASnapshot(minutes: frozen)
         let hits = try snapshot.search("预算是多少？")
