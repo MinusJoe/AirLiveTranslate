@@ -9,6 +9,29 @@ final class AudioRoutePolicyTests: XCTestCase {
     private let mic = RoutePortIdentity(uid: "in-hfp", name: "My headphones")
     private let other = RoutePortIdentity(uid: "other", name: "Other headset")
 
+    func testPronunciationNeverFallsThroughToSpeakerWhenHeadphonesDetach() throws {
+        let active = try XCTUnwrap(PronunciationRoute(requestedHeadphones: true, outputID: "buds",
+                                                     headphones: true, phoneSpeaker: false))
+        XCTAssertTrue(active.accepts(outputID: "buds", headphones: true, phoneSpeaker: false))
+        XCTAssertFalse(active.accepts(outputID: "phone", headphones: false, phoneSpeaker: true))
+        XCTAssertFalse(active.accepts(outputID: "other", headphones: true, phoneSpeaker: false))
+        XCTAssertFalse(active.accepts(outputID: "buds", headphones: false, phoneSpeaker: true))
+        XCTAssertNil(PronunciationRoute(requestedHeadphones: true, outputID: "phone",
+                                        headphones: false, phoneSpeaker: true))
+    }
+
+    func testPronunciationUsesHeadphonesSelectedDuringActivationOrBuiltInSpeaker() throws {
+        let phone = try XCTUnwrap(PronunciationRoute(requestedHeadphones: false, outputID: "phone",
+                                                    headphones: false, phoneSpeaker: true))
+        XCTAssertTrue(phone.accepts(outputID: "phone", headphones: false, phoneSpeaker: true))
+        XCTAssertFalse(phone.accepts(outputID: "buds", headphones: true, phoneSpeaker: false))
+        let newHeadphones = try XCTUnwrap(PronunciationRoute(requestedHeadphones: false, outputID: "buds",
+                                                           headphones: true, phoneSpeaker: false))
+        XCTAssertTrue(newHeadphones.headphones)
+        XCTAssertNil(PronunciationRoute(requestedHeadphones: false, outputID: "TV",
+                                        headphones: false, phoneSpeaker: false))
+    }
+
     func testStrictHeadsetRequiresActualEnabledFarFieldAndEnrollmentDoesNot() {
         let strict = ListeningFieldPolicy(source: .headset, farField: true)
         XCTAssertEqual(strict, .required)

@@ -1,7 +1,7 @@
 import SwiftUI
 
 @MainActor
-private final class ComparisonRunner: ObservableObject {
+final class ComparisonRunner: ObservableObject {
     struct Input {
         let text: String
         let from: AppLanguage
@@ -47,7 +47,9 @@ private final class ComparisonRunner: ObservableObject {
         clear()
         input = Input(text: text, from: from, to: to)
         let token = generation
-        let instructions = workspace.profile(for: .text).instructions
+        let profile = workspace.profile(for: .text)
+        let instructions = profile.instructions
+        let preferences = workspace.preferences
         rows = selection.targets.map { Row(target: $0) }
         for (index, row) in rows.enumerated() {
             do {
@@ -61,14 +63,24 @@ private final class ComparisonRunner: ObservableObject {
                           selection.validate(catalog: services.catalog, localOnly: workspace.preferLocal),
                           workspace.input.trimmingCharacters(in: .whitespacesAndNewlines) == text,
                           workspace.target == to, (workspace.source ?? workspace.detectLanguage(text)) == from,
-                          instructions == workspace.profile(for: .text).instructions else { return }
+                          preferences == workspace.preferences, profile == workspace.profile(for: .text) else {
+                        if self?.generation == token { self?.clear() }
+                        return
+                    }
                     do {
                         let translation = try await pool.translate(text, from: from, to: to, onPartial: { [weak self] part in
-                            guard let self, !Task.isCancelled, self.generation == token else { return }
+                            guard let self, !Task.isCancelled, self.generation == token, profile == workspace.profile(for: .text) else { return }
                             self.rows[index].value = .draft(part)
                             self.rows[index].seconds = pool.firstResponseSeconds
                         })
                         guard let self, !Task.isCancelled, self.generation == token else { return }
+                        guard selection.validate(catalog: services.catalog, localOnly: workspace.preferLocal),
+                              workspace.input.trimmingCharacters(in: .whitespacesAndNewlines) == text,
+                              workspace.target == to, (workspace.source ?? workspace.detectLanguage(text)) == from,
+                              preferences == workspace.preferences, profile == workspace.profile(for: .text) else {
+                            self.clear()
+                            return
+                        }
                         self.rows[index].value = translation.isEmpty ? .failure("没有返回译文") : .complete(translation)
                         self.rows[index].seconds = pool.firstResponseSeconds
                         self.rows[index].status = pool.streamStatus
@@ -117,7 +129,7 @@ struct TranslationComparisonView: View {
             .audioList()
             .navigationTitle("对比翻译").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("关闭") { runner.clear(); dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { AudioCloseButton { runner.clear(); dismiss() } }
             }
         }
         .onAppear {

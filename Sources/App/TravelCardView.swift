@@ -86,7 +86,7 @@ struct TravelCardView: View {
                 } catch { notice = "删除失败，请稍后重试。" }
             }
         }
-        .sheet(isPresented: $showCard) {
+        .audioSheet(isPresented: $showCard) {
             NavigationStack {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {

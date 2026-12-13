@@ -27,7 +27,7 @@ struct MediaTranslationView: View {
     var body: some View {
         VStack(spacing: 0) {
             if job.player == nil {
-                workspace.languageBar.disabled(job.busy).padding(.horizontal, 18)
+                workspace.languageBar.disabled(job.busy).padding(.horizontal, AudioTheme.pageInset)
             }
             if let player = job.player, let asset = job.asset, listener.canConfigure {
                 MediaPreview(player: player, asset: asset, activeID: $activeID, job: job, listener: listener)
@@ -93,7 +93,7 @@ struct MediaTranslationView: View {
                             }
                         }
                         Section("更换文件") { pickers }
-                    } label: { Image(systemName: "ellipsis.circle") }
+                    } label: { Image(airLive: .more) }
                     .disabled(job.busy)
                     .accessibilityLabel("导出字幕、保存或更换文件")
                 }
@@ -151,7 +151,7 @@ struct MediaTranslationView: View {
             Spacer()
             if job.player == nil {
                 Button { job.preview(listener: listener) } label: {
-                    Image(systemName: "play.circle.fill").font(.title2).frame(width: 44, height: 44)
+                    Image(airLive: .start).font(.title2).frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
                 }.buttonStyle(.borderless).disabled(!listener.canConfigure || job.phase == .importing)
                     .accessibilityLabel("预览原声")
             }
@@ -306,7 +306,7 @@ private struct MediaPreview: View {
                             }
                         }
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .clipShape(AudioTheme.cardShape)
             }
             TimelineView(.periodic(from: .now, by: 0.2)) { _ in
                 let raw = player.currentTime().seconds
@@ -318,7 +318,7 @@ private struct MediaPreview: View {
                     Button {
                         if playing { player.pause() } else { job.preview(listener: listener) }
                     } label: {
-                        Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: 40, height: 44)
+                        Image(systemName: playing ? "pause.fill" : "play.fill").frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
                     }.accessibilityLabel(playing ? "暂停原声" : "播放原声")
                     Slider(value: Binding(get: { time }, set: { seeking = $0 }), in: 0...asset.duration, onEditingChanged: { editing in
                         if !editing, let target = seeking {
@@ -328,7 +328,7 @@ private struct MediaPreview: View {
                     }).accessibilityLabel("原声进度")
                     Text(MediaSubtitleTimeline.clock(Int64(time * 1_000))).monospacedDigit().font(.caption)
                     Button { job.releasePlayer() } label: {
-                        Image(systemName: "xmark").frame(width: 40, height: 44)
+                        Image(airLive: .close).frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
                     }.accessibilityLabel("收起播放")
                 }
                 .onChange(of: current, initial: true) { _, id in
@@ -336,7 +336,7 @@ private struct MediaPreview: View {
                     activeID = id
                 }
             }
-        }.padding(.horizontal, 16).background(AudioTheme.canvas)
+        }.padding(.horizontal, AudioTheme.pageInset).background(AudioTheme.canvas)
     }
 }
 

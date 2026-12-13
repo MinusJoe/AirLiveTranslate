@@ -51,6 +51,19 @@ enum AudioTheme {
     static let meta = Font.caption.weight(.medium)
     static let headline = Font.title3.weight(.semibold)
     static let actionHeight: CGFloat = 50
+    static let touchTarget: CGFloat = 44
+    static let toolDiameter: CGFloat = 36
+    static let icon = Font.subheadline.weight(.medium)
+    static let pageInset: CGFloat = 18
+    static let cardInset: CGFloat = 14
+    static let rowInset: CGFloat = 12
+    static let sectionGap: CGFloat = 12
+    static let itemGap: CGFloat = 8
+    static let statusGap: CGFloat = 14
+    static let dockClearance: CGFloat = 16
+    static let cardRadius: CGFloat = 18
+    static let sheetRadius: CGFloat = 28
+    static var cardShape: RoundedRectangle { RoundedRectangle(cornerRadius: cardRadius, style: .continuous) }
 }
 
 private struct TranscriptToolTypography: ViewModifier {
@@ -161,6 +174,43 @@ private struct AudioPageBackdrop: View {
     }
 }
 
+/// Static line art for the idle page. No timers or audio work in the drawing pass.
+struct ListeningWave: View {
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        Canvas { context, size in
+            let simple = opaque || contrast == .increased
+            let count = simple ? 2 : 32
+            let gradient = Gradient(colors: [AudioTheme.glassDepth, AudioTheme.accent, .cyan, AudioTheme.accent, AudioTheme.glassDepth])
+            for band in 0..<2 {
+                for index in 0..<count {
+                    let step = Double(index) / Double(count - 1)
+                    let phase = band == 0 ? 0.25 + 2.28 * step : -0.63 + 1.55 * step
+                    let amplitude = band == 0 ? 0.38 - 0.11 * step : -0.24 - 0.10 * step
+                    var path = Path()
+                    for x in 0...120 {
+                        let position = Double(x) / 120
+                        let envelope = sin(.pi * position)
+                        let offset = sin(position * .pi * 3.8 + phase) * amplitude
+                        let point = CGPoint(x: size.width * CGFloat(position),
+                                            y: size.height * CGFloat(0.5 + offset * envelope * envelope))
+                        if x == 0 { path.move(to: point) } else { path.addLine(to: point) }
+                    }
+                    context.opacity = simple ? 1 : 0.18
+                    context.stroke(path, with: .linearGradient(gradient, startPoint: .zero,
+                                                              endPoint: CGPoint(x: size.width, y: 0)),
+                                   lineWidth: simple ? 2 : 1.25)
+                }
+            }
+        }
+        .aspectRatio(2.7, contentMode: .fit)
+        .frame(maxWidth: 270)
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
 struct DialogueMark: View {
     var body: some View {
         Image("BrandMark").resizable().scaledToFit()
@@ -186,32 +236,31 @@ struct AudioSectionTitle: View {
     let text: String
     init(_ text: String) { self.text = text }
     var body: some View {
-        Text(text).font(.subheadline.weight(.bold)).foregroundStyle(AudioTheme.secondary)
+        Text(text).font(.footnote.weight(.semibold)).foregroundStyle(AudioTheme.secondary)
             .textCase(nil).accessibilityAddTraits(.isHeader)
     }
 }
 
+struct AudioCloseButton: View {
+    let action: () -> Void
+    var body: some View {
+        Button(action: action) {
+            Label("关闭", systemImage: AirLiveSymbol.close.rawValue)
+                .labelStyle(.iconOnly).font(AudioTheme.icon)
+        }
+    }
+}
+
 struct AudioActionLabel: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let title: String
     let symbol: AirLiveSymbol
-    var level: Float?
-    var listening = false
     var body: some View {
         HStack(spacing: 10) {
-            Image(airLive: symbol).font(.subheadline.weight(.semibold)).accessibilityHidden(true)
+            Image(airLive: symbol).font(AudioTheme.icon).accessibilityHidden(true)
             Text(title).font(.subheadline.weight(.semibold)).multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
-            if let level, listening, !typeSize.isAccessibilitySize {
-                let strength = level.isFinite ? Double(min(1, max(0, level))) : 0
-                Image(airLive: .inputSignal)
-                    .font(.subheadline.weight(.medium))
-                    .opacity(reduceMotion ? 0.85 : 0.55 + 0.45 * strength)
-                    .accessibilityHidden(true)
-            }
         }
-        .padding(.horizontal, 14).padding(.vertical, 10)
+        .padding(.horizontal, AudioTheme.cardInset).padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: AudioTheme.actionHeight)
         .foregroundStyle(Color.white)
         .glassSurface(in: Capsule(), role: .primary)
@@ -264,9 +313,9 @@ extension View {
     }
 
     func captionCard(emphasized: Bool = false) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 17, style: .continuous)
+        let shape = AudioTheme.cardShape
         return self.frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 14).padding(.vertical, 12)
+            .padding(.horizontal, AudioTheme.cardInset).padding(.vertical, AudioTheme.rowInset)
             .background(AudioTheme.card, in: shape)
             .overlay {
                 shape.strokeBorder(emphasized ? AudioTheme.accent.opacity(0.48) : AudioTheme.separator, lineWidth: 1)
@@ -282,8 +331,42 @@ extension View {
         self.foregroundStyle(AudioTheme.text).tint(AudioTheme.accent)
             .background { AudioPageBackdrop() }
     }
-    func audioList() -> some View {
-        self.listStyle(.insetGrouped).scrollContentBackground(.hidden).audioPage()
+    func audioListStyle() -> some View {
+        self.listStyle(.insetGrouped).scrollContentBackground(.hidden)
+            .listSectionSpacing(AudioTheme.sectionGap)
+            .contentMargins(.horizontal, AudioTheme.pageInset, for: .scrollContent)
+            .environment(\.defaultMinListRowHeight, AudioTheme.touchTarget)
+    }
+
+    func audioList() -> some View { audioListStyle().audioPage() }
+
+    func audioDock() -> some View {
+        padding(.horizontal, AudioTheme.pageInset)
+            .padding(.top, AudioTheme.itemGap)
+            .padding(.bottom, AudioTheme.dockClearance)
+    }
+
+    func audioToolIcon() -> some View {
+        font(AudioTheme.icon).symbolRenderingMode(.monochrome)
+            .frame(width: AudioTheme.toolDiameter, height: AudioTheme.toolDiameter)
+            .glassSurface(in: Circle(), role: .tool)
+            .frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
+            .contentShape(Rectangle())
+    }
+
+    func audioSheetStyle() -> some View {
+        tint(AudioTheme.accent).presentationDragIndicator(.visible)
+            .presentationCornerRadius(AudioTheme.sheetRadius)
+    }
+
+    func audioSheet<Panel: View>(isPresented: Binding<Bool>,
+                                 @ViewBuilder content: @escaping () -> Panel) -> some View {
+        sheet(isPresented: isPresented) { content().audioSheetStyle() }
+    }
+
+    func audioSheet<Item: Identifiable, Panel: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
+                                                      @ViewBuilder content: @escaping (Item) -> Panel) -> some View {
+        sheet(item: item, onDismiss: onDismiss) { value in content(value).audioSheetStyle() }
     }
     func surfaceRow() -> some View {
         self.listRowBackground(AudioTheme.card)

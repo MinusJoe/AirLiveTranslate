@@ -57,7 +57,7 @@ struct SoftwareUpdateView: View {
             Text(reason).font(.footnote)
             Button("重试下载") { updates.download() }.disabled(updates.checking)
         case .ready(let file):
-            Label("IPA 已校验", systemImage: "checkmark.circle.fill").foregroundStyle(AudioTheme.accent)
+            Label("IPA 已校验", systemImage: AirLiveSymbol.ready.rawValue).foregroundStyle(AudioTheme.accent)
             IPASignerButton(file: file, canExport: { updates.canExport(file) }) {
                 sharing = ExportedIPA(url: file)
             }.frame(minHeight: 44)

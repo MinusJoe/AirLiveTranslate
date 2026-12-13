@@ -25,9 +25,9 @@ struct LiveCameraTranslationView: View {
                     workspace.languageBar.disabled(camera.busy)
                     viewfinder.frame(maxWidth: .infinity)
                         .frame(height: min(390, max(200, geometry.size.height * 0.46)))
-                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .clipShape(AudioTheme.cardShape)
                     if !listener.canConfigure {
-                        Label("请先暂停听译或播放，再使用相机。", systemImage: "waveform")
+                        Label("请先暂停听译或播放，再使用相机。", systemImage: AirLiveSymbol.listen.rawValue)
                             .font(.footnote).foregroundStyle(AudioTheme.secondary)
                     } else if !camera.notice.isEmpty {
                         Text(camera.notice).font(.footnote).foregroundStyle(AudioTheme.secondary)
@@ -42,7 +42,7 @@ struct LiveCameraTranslationView: View {
                     }
                     reading
                 }
-                .padding(.horizontal, 18).padding(.vertical, 12)
+                .padding(.horizontal, AudioTheme.pageInset).padding(.vertical, 12)
             }
         }
         .audioPage()
@@ -53,19 +53,17 @@ struct LiveCameraTranslationView: View {
                     .frame(maxWidth: 138).disabled(camera.busy)
             }
         }
-        .safeAreaInset(edge: .bottom) {
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             Button {
                 if camera.busy { camera.stop(keepTranslation: true) }
                 else if listener.canConfigure && scene == .active {
                     workspace.stopVoice()
-                    camera.requestCamera()
+                    camera.requestCamera(profile: workspace.profile(for: .liveCamera))
                 }
             } label: {
-                Label(camera.action, systemImage: camera.running ? "pause.fill" : camera.busy ? "xmark" : "viewfinder")
-                    .font(.subheadline.weight(.semibold)).frame(maxWidth: .infinity, minHeight: 36)
+                AudioActionLabel(title: camera.action, symbol: camera.running ? .pause : camera.busy ? .close : .viewfinder)
             }
-            .buttonStyle(.glassProminent).controlSize(.large).tint(AudioTheme.button)
-            .foregroundStyle(.white).padding(.horizontal, 18).padding(.vertical, 6)
+            .buttonStyle(.plain).audioDock()
             .disabled(!camera.busy && (!listener.canConfigure || scene != .active))
         }
         // The system permission sheet may briefly make the scene inactive.
@@ -98,9 +96,12 @@ struct LiveCameraTranslationView: View {
                 }
                 Text(camera.paused ? "相机已暂停" : "将文字对准画面中央")
                     .font(.subheadline.weight(.semibold))
-                Text(workspace.connection(for: .liveCamera) == nil
-                     ? "本机识别与翻译" : "确认后持续发送高亮文字，画面留在本机")
-                    .font(.footnote).foregroundStyle(AudioTheme.secondary)
+                if let remote = workspace.connection(for: .liveCamera) {
+                    Text("开始后，高亮文字将发送到 \((try? remote.endpoint().host) ?? remote.model)，画面留在本机。")
+                        .font(.footnote).foregroundStyle(AudioTheme.secondary)
+                } else {
+                    Text("本机识别与翻译").font(.footnote).foregroundStyle(AudioTheme.secondary)
+                }
             }
             .multilineTextAlignment(.center).padding(16).frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(AudioTheme.card)
@@ -178,9 +179,10 @@ private final class LiveCameraTranslator: NSObject, ObservableObject, DataScanne
     var paused: Bool { phase == .paused }
     var action: String { running ? "暂停翻译" : busy ? "取消" : paused ? "继续翻译" : "开始翻译" }
 
-    func requestCamera() {
+    func requestCamera(profile: TranslationProfile) {
         guard !busy else { return }
         stop()
+        self.profile = profile
         guard DataScannerViewController.isSupported else {
             notice = "此设备不支持实时识别，请使用拍照或图片翻译。"
             return
@@ -207,20 +209,21 @@ private final class LiveCameraTranslator: NSObject, ObservableObject, DataScanne
             return
         }
         let id = generation
-        profile = workspace.profile(for: .liveCamera)
+        guard let requested = profile, requested == workspace.profile(for: .liveCamera) else {
+            stop(message: "翻译服务已改变，请重新开始。")
+            return
+        }
         phase = .authorizing
         setup = Task { [weak self] in
             do {
-                let pool = try await workspace.authorizeSession(for: .liveCamera)
-                guard let self, id == generation, !Task.isCancelled else { pool.cancel(); return }
-                guard workspace.listener.canConfigure, workspace.profile(for: .liveCamera) == profile,
+                guard let self, id == generation, !Task.isCancelled else { return }
+                guard workspace.listener.canConfigure, workspace.profile(for: .liveCamera) == requested,
                       DataScannerViewController.isAvailable else {
-                    pool.cancel()
                     stop(message: "相机或翻译设置已变化，请重新开始。")
                     return
                 }
                 setup = nil
-                self.pool = pool
+                self.pool = try workspace.cameraPool(matching: requested)
                 let controller = DataScannerViewController(
                     recognizedDataTypes: [Self.textType(for: workspace.source)], qualityLevel: .balanced,
                     recognizesMultipleItems: false, isHighFrameRateTrackingEnabled: false,

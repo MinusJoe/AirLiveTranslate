@@ -85,15 +85,15 @@ struct ConversationView: View {
         }
         .onAppear { coordinator.open() }
         .task { localPartnerLanguages = await ModelLibrary.translationLanguages() }
-        .sheet(item: $notes) { snapshot in
+        .audioSheet(item: $notes) { snapshot in
             MeetingMinutesView(minutes: snapshot, listening: listener.dialogueOwnsAudio || coordinator.realtimeBusy, savedSummary: $summary)
         }
-        .sheet(item: $openNotebook) { notebook in
+        .audioSheet(item: $openNotebook) { notebook in
             ListeningNotebookView(notebook: notebook, scene: workspace.preferences.scene)
         }
-        .sheet(item: $repair) { item in CaptionRepairView(selection: item, workspace: workspace) }
+        .audioSheet(item: $repair) { item in CaptionRepairView(selection: item, workspace: workspace) }
         .interactiveDismissDisabled(coordinator.editor != nil)
-        .confirmationDialog(pendingStart?.replacing != nil ? "替换上次对话记录？" : "使用自定义服务翻译？",
+        .confirmationDialog("替换上次对话记录？",
                             isPresented: Binding(get: { pendingStart != nil }, set: { if !$0 { pendingStart = nil } }),
                             titleVisibility: .visible, presenting: pendingStart) { request in
             if request.replacing != nil, !coordinator.notebook.report.items.isEmpty {
@@ -101,8 +101,7 @@ struct ConversationView: View {
                     coordinator.start(approved: request.profile, replacing: request.replacing, keepQuestions: true)
                 }
             }
-            Button(request.replacing != nil ? "替换并开始新对话" : "允许本次并开始",
-                   role: request.replacing != nil ? .destructive : nil) {
+            Button("替换并开始新对话", role: .destructive) {
                 coordinator.start(approved: request.profile, replacing: request.replacing)
             }
             Button("取消", role: .cancel) {}
@@ -195,7 +194,7 @@ struct ConversationView: View {
                 }.pickerStyle(.inline)
             }
         } label: {
-            Label(label, systemImage: "headphones")
+            Label(label, systemImage: AirLiveSymbol.headphoneOutput.rawValue)
                 .font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
                 .frame(minHeight: 44).contentShape(Rectangle())
         }
@@ -220,7 +219,7 @@ struct ConversationView: View {
         let latestPartner = coordinator.entries.last(where: { $0.speaker == .partner })?.id
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: AudioTheme.sectionGap) {
                     if typeSize.isAccessibilitySize { conversationOptions }
                     if coordinator.entries.isEmpty {
                         VStack(spacing: 12) {
@@ -262,7 +261,7 @@ struct ConversationView: View {
                     }
                     conversationStatus
                     Color.clear.frame(height: 1).id("group-bottom")
-                }.padding(.horizontal, 20).padding(.vertical, 10)
+                }.padding(.horizontal, AudioTheme.pageInset).padding(.vertical, 10)
             }
             .trackTranscriptScroll(following: $followsGroup, hasContent: !coordinator.entries.isEmpty, proxy: proxy, bottom: "group-bottom")
             .onChange(of: coordinator.entries.last?.id) { _, id in
@@ -304,7 +303,7 @@ struct ConversationView: View {
                 if entry.supersededBy != nil { Text("已更正") }
                 if entry.repairLine != nil {
                     Button { repair = coordinator.reviewSelection(entry.id) } label: {
-                        Image(systemName: "wand.and.stars").frame(width: 44, height: 44)
+                        Image(systemName: "wand.and.stars").frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
                     }.accessibilityLabel("纠错与重译")
                         .disabled(!coordinator.canAct || coordinator.pendingSpeakers[entry.id] != nil)
                 }
@@ -366,7 +365,7 @@ struct ConversationView: View {
         }
         return Button { coordinator.play(entry) } label: {
             Label(label, systemImage: destination.symbol.rawValue).labelStyle(.iconOnly)
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+                .frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget).contentShape(Rectangle())
         }
         .buttonStyle(.plain).foregroundStyle(AudioTheme.accent)
         .accessibilityLabel(label)
@@ -451,7 +450,7 @@ struct ConversationView: View {
     }
 
     private var controls: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: AudioTheme.sectionGap) {
             if coordinator.realtimeBusy {
                 Button { listener.stop(reason: listener.interpretationMode.title + "已手动停止。") } label: {
                     AudioActionLabel(title: "停止" + listener.interpretationMode.title, symbol: .stop)
@@ -467,7 +466,7 @@ struct ConversationView: View {
                                   showsQuestions: coordinator.phase == .capturing || !coordinator.entries.isEmpty,
                                   questionsEnabled: coordinator.canAct, toggle: toggleCapture, ask: ask)
             }
-        }.padding(.horizontal, 20).padding(.vertical, 8)
+        }.audioDock()
     }
 
     private func ask(_ question: DialogueQuestion) {
@@ -485,7 +484,7 @@ struct ConversationView: View {
         guard coordinator.phase == .idle else { coordinator.end(); return }
         let request = coordinator.startRequest
         if request.needsConfirmation { pendingStart = request }
-        else { coordinator.start() }
+        else { coordinator.start(approved: request.profile) }
     }
 }
 
@@ -529,7 +528,7 @@ struct DialogueActionBar: View {
             ForEach(DialogueQuestion.allCases) { question in
                 Button { ask(question) } label: {
                     VStack(spacing: 2) {
-                        Image(airLive: question.symbol).font(.subheadline.weight(.medium))
+                        Image(airLive: question.symbol).font(AudioTheme.icon)
                         Text(question.shortLabel).font(.caption2)
                     }
                     .frame(minWidth: 44, minHeight: 44)

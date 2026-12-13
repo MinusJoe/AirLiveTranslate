@@ -234,7 +234,7 @@ struct ListeningDeviceStatus: View {
                 HStack {
                     Button("检查音频设备") { model.checkAudio() }.disabled(!model.canConfigure)
                     Spacer()
-                    AudioRoutePicker().frame(width: 44, height: 44).accessibilityLabel("选择系统音频输出")
+                    AudioRoutePicker().frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget).accessibilityLabel("选择系统音频输出")
                 }
                 if model.liveInput == .microphone {
                     if let seconds = model.probeSeconds {
@@ -311,7 +311,7 @@ struct ListeningDeviceStatus: View {
 
 private extension View {
     func settingsList() -> some View {
-        audioList().font(.subheadline).listSectionSpacing(12)
+        audioList().font(.subheadline)
             .environment(\.defaultMinListRowHeight, 44)
     }
 }

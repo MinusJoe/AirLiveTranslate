@@ -23,7 +23,7 @@ struct ConversionSettingsView: View {
                     }
                 }
                 Toggle(isOn: toggle(\.unitsEnabled)) { Label("温度、距离、重量与面积", systemImage: "ruler") }
-                Toggle(isOn: toggle(\.timesEnabled)) { Label("转换至本机时间", systemImage: "clock") }
+                Toggle(isOn: toggle(\.timesEnabled)) { Label("转换至本机时间", systemImage: AirLiveSymbol.records.rawValue) }
             } footer: {
                 Text("按原文换算，仅供参考。单独的 $、¥ 和 CST 可能有多种含义，会跳过换算。")
             }.surfaceRow()
@@ -68,7 +68,7 @@ struct ConversionSettingsView: View {
                                 }
                                 Spacer()
                                 Button(role: .destructive) { store.removeManual(from: code) } label: {
-                                    Image(systemName: "trash").frame(width: 44, height: 44)
+                                    Image(systemName: "trash").frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
                                 }.buttonStyle(.borderless).accessibilityLabel("删除 \(code) 手动汇率")
                             }
                         }
@@ -80,7 +80,7 @@ struct ConversionSettingsView: View {
         }
         .audioList().font(.subheadline)
         .navigationTitle("参考换算").navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $editingManual) { ManualRateEditor(store: store) }
+        .audioSheet(isPresented: $editingManual) { ManualRateEditor(store: store) }
         .onDisappear { refreshTask?.cancel() }
     }
 }
@@ -117,7 +117,7 @@ private struct ManualRateEditor: View {
                     else { Text("请输入 1 \(source) 可换得的 \(store.targetCode) 数量，不加千位分隔符。") }
                 }
             }
-            .navigationTitle("手动汇率").navigationBarTitleDisplayMode(.inline)
+            .audioList().navigationTitle("手动汇率").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
@@ -199,7 +199,7 @@ struct ConversionReferenceRow: View {
             let values = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
             if !Task.isCancelled && !values.isEmpty { output = (key, values) }
         }
-        .sheet(isPresented: $showSettings) {
+        .audioSheet(isPresented: $showSettings) {
             NavigationStack {
                 ConversionSettingsView().toolbar {
                     ToolbarItem(placement: .confirmationAction) { Button("完成") { showSettings = false } }

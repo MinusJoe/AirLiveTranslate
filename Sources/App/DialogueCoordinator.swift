@@ -8,7 +8,7 @@ final class DialogueCoordinator: ObservableObject {
     struct StartRequest: Equatable {
         let profile: TranslationProfile
         let replacing: UUID?
-        var needsConfirmation: Bool { replacing != nil || !profile.allowsStart(approved: nil) }
+        var needsConfirmation: Bool { replacing != nil }
     }
     var startRequest: StartRequest {
         StartRequest(profile: textProfile, replacing: entries.isEmpty && minutes.lines.isEmpty ? nil : minutes.id)

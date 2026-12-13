@@ -147,7 +147,7 @@ struct CaptionRepairView: View {
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("纠错与重译").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("关闭") { cancel(); dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { AudioCloseButton { cancel(); dismiss() } }
             }
         }
         .confirmationDialog("发送这次请求给在线模型？",

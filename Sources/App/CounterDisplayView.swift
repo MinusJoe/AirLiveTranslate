@@ -46,7 +46,7 @@ struct CounterDisplayView: View {
             }.font(.subheadline.weight(.medium))
             HStack {
                 Button { if let index, index > 0 { pinnedID = rows[index - 1].id } } label: {
-                    Image(airLive: .previous).frame(width: 44, height: 44)
+                    Image(airLive: .previous).frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
                 }.disabled((index ?? 0) == 0).accessibilityLabel("上一句")
                 Spacer()
                 Button {
@@ -58,7 +58,7 @@ struct CounterDisplayView: View {
                 Spacer()
                 if let row, let route = row.playback(in: coordinator.playbackDevice) {
                     Button { coordinator.play(row) } label: {
-                        Image(airLive: route.symbol).frame(width: 44, height: 44)
+                        Image(airLive: route.symbol).frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
                     }
                     .disabled(!coordinator.canAct || coordinator.pendingSpeakers[row.id] != nil)
                     .accessibilityLabel(playLabel(route))
@@ -66,11 +66,11 @@ struct CounterDisplayView: View {
                 Button {
                     if let index, index + 1 < rows.count { pinnedID = rows[index + 1].id }
                 } label: {
-                    Image(airLive: .next).frame(width: 44, height: 44)
+                    Image(airLive: .next).frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
                 }.disabled((index ?? 0) + 1 >= rows.count).accessibilityLabel("下一句")
             }.font(.footnote)
             if coordinator.phase == .capturing, coordinator.device == .headphones, let guest = coordinator.focusedGuest {
-                Label("仅自动播报" + VoiceParty.guest(guest).label, systemImage: "headphones")
+                Label("仅自动播报" + VoiceParty.guest(guest).label, systemImage: AirLiveSymbol.headphoneOutput.rawValue)
                     .font(.caption).foregroundStyle(AudioTheme.accent)
             }
             if !coordinator.message.isEmpty {
@@ -98,8 +98,8 @@ struct CounterDisplayView: View {
                     ScrollView { controls }
                 }
                 .frame(maxHeight: bounds.size.height * 0.44)
-                .glassSurface(in: RoundedRectangle(cornerRadius: 20, style: .continuous), role: .panel)
-                .padding(.horizontal, 12)
+                .glassSurface(in: AudioTheme.cardShape, role: .panel)
+                .padding(.horizontal, AudioTheme.pageInset)
                 .layoutPriority(1)
                 panel(language: .chinese, value: key?.chinese ?? extra?.chinese, key: key,
                       draft: coordinator.preview?.counterText(for: row, language: .chinese),

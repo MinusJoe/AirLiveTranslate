@@ -25,6 +25,11 @@ struct ModelCenterView: View {
     @State private var revision = 0
     @State private var pendingChoice: ModelChoice?
     @State private var confirmModel = false
+    @State private var confirmedDestination: MeetingConnection?
+    @State private var confirmReset = false
+    @State private var showAssignments = false
+    @State private var browse: SavedModelService?
+    @State private var searchedChoice: ModelChoice?
     @State private var modelError = ""
 
     init(live: TranslationViewModel, group: DialogueCoordinator, library: ModelLibrary, showServices: Bool = false) {
@@ -40,7 +45,7 @@ struct ModelCenterView: View {
             GlassChoiceBar("模型中心", selection: $servicesTab, choices: [
                 GlassChoice(id: false, title: "本机资源", symbol: .languages),
                 GlassChoice(id: true, title: "模型服务", symbol: .models)
-            ]).padding(.horizontal, 20).padding(.vertical, 5)
+            ]).padding(.horizontal, AudioTheme.pageInset).padding(.vertical, 5)
             Group {
                 if servicesTab {
                     List { serviceSections }
@@ -56,22 +61,51 @@ struct ModelCenterView: View {
                     }.languageSearchField($search, prompt: Text("搜索语种、地区或 Whisper 模型"))
                 }
             }
-            .listStyle(.insetGrouped).scrollContentBackground(.hidden).listSectionSpacing(12)
+            .audioListStyle()
             .refreshable { await refresh() }
         }
         .audioPage().navigationTitle("模型中心").navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .sheet(item: $minutes) { snapshot in
+        .audioSheet(item: $minutes) { snapshot in
             MeetingMinutesView(minutes: snapshot, listening: live.isRunning || live.isBusy || live.dialogueOwnsAudio,
                                savedSummary: $summary, linksToModelCenter: false)
         }
-        .confirmationDialog("统一使用这个模型？", isPresented: $confirmModel, titleVisibility: .visible) {
-            Button("应用到全部用途") { if let choice = pendingChoice { applyToAll(choice) } }
+        .audioSheet(item: $browse, onDismiss: finishSearch) { provider in
+            TranslationModelSearch(provider: provider) { value in
+                guard catalog.services.first(where: { $0.id == provider.id })?.config == provider.config else {
+                    modelError = "提供商已变更，请重新选择。"
+                    return
+                }
+                searchedChoice = ModelChoice(serviceID: provider.id, model: value)
+            }
+        }
+        .confirmationDialog("更改默认模型？", isPresented: $confirmModel, titleVisibility: .visible) {
+            Button("确认切换") {
+                guard mayChange else { return }
+                guard pendingChoice.flatMap({ catalog.resolve($0) }) == confirmedDestination else {
+                    modelError = "服务已变更，请重新选择。"
+                    return
+                }
+                update { try preferences.changeDefault(pendingChoice) }
+            }
             Button("取消", role: .cancel) {}
         } message: {
-            if let choice = pendingChoice, let service = preferences.catalog.services.first(where: { $0.id == choice.serviceID }) {
-                Text("这会重置各入口的单独选择。会议总结和翻译将使用 \(service.config.baseURL) 的 \(choice.model ?? service.config.model)。仅限本机的开关仍然有效。")
+            if let choice = pendingChoice, let service = catalog.resolve(choice) {
+                Text("跟随默认的翻译与总结将使用 \(service.baseURL) 的 \(service.model)。保留单独选择和仅限本机设置。")
+            } else {
+                Text("跟随默认的用途将使用本机模型。已单独选择的在线服务会保留。")
             }
+        }
+        .confirmationDialog("清除所有单独选择？", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("全部恢复跟随默认", role: .destructive) {
+                guard mayChange else { return }
+                update { try preferences.selectForAll(selectedDefault) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            if let choice = selectedDefault, let service = catalog.resolve(choice) {
+                Text("包括原来单独指定本机的用途，都会跟随 \(service.baseURL) 的 \(service.model)。仅限本机开关仍然生效。")
+            } else { Text("所有翻译和会议总结将切换到本机。") }
         }
         .task(id: scene) { if scene == .active { await refresh() } }
         .onChange(of: servicesTab) { _, services in if services { search = "" } }
@@ -108,12 +142,17 @@ struct ModelCenterView: View {
 
         Section {
             ForEach(WhisperPreset.allCases) { preset in
-                ModelAssetRow(library: library, kind: .whisper(preset), name: preset.label, revision: revision)
+                ModelAssetRow(library: library, kind: .whisper(preset), name: preset.label,
+                              purpose: preset.recognitionHint, revision: revision)
             }
-            ModelAssetRow(library: library, kind: .multilingual, name: "SenseVoice Small", revision: revision)
-            ModelAssetRow(library: library, kind: .speakers, name: "说话人识别", revision: revision)
-            NavigationLink("按语种识别") {
+            ModelAssetRow(library: library, kind: .multilingual, name: "SenseVoice Small",
+                          purpose: "面对面对话，识别指定的中、英、日、韩语。", revision: revision)
+            ModelAssetRow(library: library, kind: .speakers, name: "说话人识别",
+                          purpose: "区分多人发言，也用于登记和匹配声纹。", revision: revision)
+            NavigationLink {
                 LocalResourceList(library: library, variants: variants)
+            } label: {
+                ModelAssetLabel(name: "按语种识别", purpose: "固定语种听译，按地区选择 Apple 语音包。")
             }
         } header: { AudioSectionTitle("本机识别") }.surfaceRow()
         Section { NavigationLink("系统模型与声音") { SystemModelStatus() } }.surfaceRow()
@@ -128,36 +167,56 @@ struct ModelCenterView: View {
         return result
     }
 
+    private var catalog: ModelCatalog { preferences.catalog }
+    private var selectedDefault: ModelChoice? { catalog.sharedDefaults.choice }
+    private var defaultProvider: SavedModelService? {
+        catalog.services.first { $0.id == selectedDefault?.serviceID }
+    }
+    private var mayChange: Bool { live.canChangeSharedModel && !preferences.travelLocalOnly }
+    private var currentSimultaneous: String {
+        if preferences.travelLocalOnly { return "本机 · 旅行离线" }
+        if live.translationMode == .local { return "本机极速" }
+        guard let connection = preferences.translationConnection(.simultaneous) else { return "Apple 本机翻译" }
+        return live.translationMode == .hybrid ? "混合 · " + connection.model : connection.model
+    }
+
     @ViewBuilder private var serviceSections: some View {
-        modelAssignments
-        Section {
-            ForEach(preferences.catalog.services) { service in
-                NavigationLink { ModelServiceEditor(service: service) } label: {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(service.title)
-                        Text(verbatim: service.config.model).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-                    }
-                }
-            }
-            if preferences.catalog.services.isEmpty {
+        if catalog.services.isEmpty {
+            Section {
                 NavigationLink { ModelServiceEditor(service: nil) } label: {
                     Label("添加提供商", systemImage: AirLiveSymbol.addService.rawValue)
                 }
+            } footer: {
+                Text("配置一次即可用于翻译和会议总结。未添加时使用本机模型。")
+            }.surfaceRow()
+        } else {
+            defaultSection
+            providerSection
+            assignments
+        }
+
+        Section {
+            if !catalog.services.isEmpty {
+                Toggle(isOn: Binding(get: { preferences.automaticFallback }, set: { enable in
+                    update { try preferences.setAutomaticFallback(enable) }
+                })) {
+                    Label("超时切回本机", systemImage: AirLiveSymbol.fallback.rawValue)
+                }.disabled(!mayChange)
             }
-            if !preferences.catalog.retiredKeys.isEmpty {
-                Button("重试清理旧凭据") { preferences.retryKeyRemoval() }
-            }
-        } header: {
-            HStack {
-                AudioSectionTitle("提供商")
-                Spacer()
-                if !preferences.catalog.services.isEmpty {
-                    NavigationLink { ModelServiceEditor(service: nil) } label: {
-                        Image(airLive: .addService).frame(width: 44, height: 44)
-                    }.accessibilityLabel("添加提供商")
-                }
-            }
+            Toggle(isOn: Binding(get: { preferences.travelLocalOnly }, set: { enable in
+                guard live.canChangeSharedModel else { return }
+                update { try preferences.setTravelLocalOnly(enable) }
+            })) {
+                Label("旅行离线模式", systemImage: "airplane")
+            }.disabled(!live.canChangeSharedModel)
+            if !catalog.retiredKeys.isEmpty { Button("重试清理旧凭据") { preferences.retryKeyRemoval() } }
+        } header: { AudioSectionTitle("连接") } footer: {
+            if preferences.travelLocalOnly { Text("仅使用本机资源，关闭后恢复原有模型。") }
+            else if !live.canChangeSharedModel { Text("暂停听译后可切换默认模型。") }
+            else if preferences.automaticFallback && !catalog.services.isEmpty { Text("自动切换需要已安装对应的翻译包。") }
         }.surfaceRow()
+
+        if !modelError.isEmpty { Text(modelError).font(.footnote).foregroundStyle(.red).surfaceRow() }
         if !live.readableMinutes.lines.isEmpty || !group.minutes.lines.isEmpty {
             Section {
                 if !live.readableMinutes.lines.isEmpty { Button("实时听译纪要") { minutes = live.minutesForReview } }
@@ -166,85 +225,153 @@ struct ModelCenterView: View {
         }
     }
 
-    private var selectionLabel: String {
-        if preferences.travelLocalOnly { return "旅行包 · 仅限本机" }
-        switch preferences.catalog.assignment {
-        case .local: return "本机模型"
-        case .shared(let choice):
-            let restricted = live.translationMode == .local || deskLocalOnly
-            return (restricted ? "部分仅限本机 · " : "") + preferences.catalog.label(for: choice)
-        case .separate: return "已按用途分别选择"
-        }
+    private var defaultSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: AudioTheme.sectionGap) {
+                HStack(spacing: AudioTheme.itemGap) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        AudioSectionTitle("默认模型")
+                        Text(verbatim: selectedDefault?.model ?? defaultProvider?.config.model ?? "本机模型")
+                            .font(AudioTheme.headline).lineLimit(2).truncationMode(.middle)
+                        Text(verbatim: defaultProvider?.title ?? "Apple 翻译 · Apple 智能")
+                            .font(.footnote).foregroundStyle(AudioTheme.secondary)
+                    }
+                    Spacer(minLength: 2)
+                    defaultMenu
+                }
+                Divider()
+                Menu {
+                    Picker("同传翻译", selection: Binding(get: { live.translationMode }, set: live.selectTranslationMode)) {
+                        ForEach(LiveTranslationMode.allCases) { mode in Text(mode.label).tag(mode) }
+                    }.disabled(!live.canConfigure || preferences.translationConnection(.simultaneous) == nil)
+                    Section("同传模型") {
+                        Button("沿用实时听译") { setSimultaneous(.inherited) }
+                        Button("固定使用本机") { setSimultaneous(.local) }
+                        ForEach(catalog.services) { provider in
+                            Button(provider.title + " · " + provider.config.model) {
+                                setSimultaneous(.provider(ModelChoice(serviceID: provider.id, model: nil)))
+                            }
+                        }
+                        Button("选择其他模型或风格…") { showAssignments = true }
+                    }
+                } label: {
+                    LabeledContent("当前同传") {
+                        HStack {
+                            Text(verbatim: currentSimultaneous).lineLimit(2).truncationMode(.middle)
+                            Image(airLive: .speakerChoice).font(.caption)
+                        }.foregroundStyle(AudioTheme.accent)
+                    }.font(.subheadline).frame(minHeight: AudioTheme.touchTarget).contentShape(Rectangle())
+                }.disabled(!mayChange)
+                if live.interpretationMode == .simultaneous, live.isRunning, let notice = live.providerNotice {
+                    Text(notice).font(.footnote).foregroundStyle(AudioTheme.secondary)
+                } else if !preferences.travelLocalOnly, live.translationMode == .local,
+                          let saved = preferences.translationConnection(.simultaneous) {
+                    Text("已选 \(saved.model)，点「当前同传」可切换到模型流式。")
+                        .font(.footnote).foregroundStyle(AudioTheme.secondary)
+                }
+            }
+            .padding(.vertical, 4).buttonStyle(.borderless)
+        }.surfaceRow()
     }
 
-    private var modelAssignments: some View {
-        Section {
-            if preferences.travelLocalOnly {
-                Button("关闭旅行离线模式") {
-                    do { try preferences.setTravelLocalOnly(false) }
-                    catch { modelError = error.localizedDescription }
-                }.disabled(!live.canChangeSharedModel)
+    private var defaultMenu: some View {
+        Menu {
+            Button("本机模型") { propose(nil) }
+            ForEach(catalog.services) { provider in
+                Section(provider.title) {
+                    Button("默认 · " + provider.config.model) {
+                        propose(ModelChoice(serviceID: provider.id, model: nil))
+                    }
+                    Button("选择其他模型…") { browse = provider }
+                }
             }
-            Menu {
-                Button("全部使用本机模型") { applyToAll(nil) }
-                ForEach(preferences.catalog.services) { service in
-                    Menu(service.title) {
-                        Button("跟随默认 · " + service.config.model) { propose(service, model: nil) }
-                        ForEach(service.options.filter { $0 != service.config.model }, id: \.self) { id in
-                            Button(id) { propose(service, model: id) }
+        } label: {
+            Text("切换").font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+                .padding(.horizontal, AudioTheme.cardInset).frame(minHeight: AudioTheme.toolDiameter)
+                .glassSurface(in: Capsule(), role: .primary)
+                .frame(minHeight: AudioTheme.touchTarget).fixedSize(horizontal: true, vertical: false)
+        }.disabled(!mayChange).accessibilityLabel("切换默认模型")
+    }
+
+    private var providerSection: some View {
+        Section {
+            ForEach(catalog.services) { service in
+                NavigationLink { ModelServiceEditor(service: service) } label: {
+                    HStack(spacing: AudioTheme.sectionGap) {
+                        Image(airLive: .cloud).font(AudioTheme.icon).foregroundStyle(AudioTheme.accent)
+                            .frame(width: AudioTheme.toolDiameter, height: AudioTheme.toolDiameter)
+                            .background(AudioTheme.blueWash, in: Circle()).accessibilityHidden(true)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(verbatim: service.title).font(.subheadline.weight(.medium))
+                            Text(verbatim: service.config.model).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                                .lineLimit(2).truncationMode(.middle)
+                        }
+                        Spacer(minLength: 0)
+                        if preferences.verifiedServices.contains(service.id) {
+                            Label("已试译", systemImage: AirLiveSymbol.ready.rawValue)
+                                .font(.caption).foregroundStyle(AudioTheme.accent)
                         }
                     }
                 }
-            } label: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("统一使用模型")
-                    Text(verbatim: selectionLabel).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-                }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
-            }.disabled(preferences.travelLocalOnly || !live.canChangeSharedModel || preferences.catalog.services.isEmpty)
-            DisclosureGroup("按用途分别选择") {
+            }
+        } header: {
+            HStack {
+                AudioSectionTitle("提供商")
+                Spacer()
+                NavigationLink { ModelServiceEditor(service: nil) } label: {
+                    Label("添加", systemImage: AirLiveSymbol.addService.rawValue)
+                        .font(.footnote.weight(.semibold)).frame(minHeight: AudioTheme.touchTarget)
+                }.accessibilityLabel("添加提供商")
+            }
+        }.surfaceRow()
+    }
+
+    private var assignments: some View {
+        Section {
+            DisclosureGroup(isExpanded: $showAssignments) {
                 ForEach(TranslationTool.allCases) { tool in
                     TranslationRouteMenu(services: preferences, tool: tool,
                                          enabled: tool.isDesk || live.canChangeSharedModel, showTitle: true,
                                          localOnly: tool == .simultaneous ? live.translationMode == .local : (tool.isDesk && deskLocalOnly))
                 }
                 NavigationLink { ModelUseSelection(use: .summary) } label: {
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(ModelUse.summary.title)
-                        Text(verbatim: preferences.travelLocalOnly ? "旅行期间仅 Apple 智能" :
-                             (preferences.catalog.choices[.summary].map { preferences.catalog.label(for: $0) } ?? ModelUse.summary.localLabel))
-                            .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-                    }
+                    let saved = catalog.choices[.summary].map { catalog.label(for: $0) } ?? ModelUse.summary.localLabel
+                    let label = (catalog.followsDefault(.summary) ? "默认 · " : "") + saved
+                    LabeledContent("会议总结", value: preferences.travelLocalOnly ? "仅 Apple 智能" : label)
                 }.disabled(preferences.travelLocalOnly)
+                if catalog.overrideCount > 0 {
+                    Button("全部恢复跟随默认") { confirmReset = true }.disabled(!mayChange)
+                }
+            } label: {
+                LabeledContent("按用途单独设置", value: catalog.overrideCount == 0 ? "全部跟随" : "\(catalog.overrideCount) 项例外")
             }
-            if !preferences.catalog.services.isEmpty {
-                Toggle("模型超时自动切回本机", isOn: Binding(
-                    get: { preferences.automaticFallback },
-                    set: { value in
-                        do { try preferences.setAutomaticFallback(value); modelError = "" }
-                        catch { modelError = error.localizedDescription }
-                    }
-                )).disabled(!live.canChangeSharedModel)
-            }
-            if !modelError.isEmpty { Text(modelError).font(.footnote) }
-        } header: { AudioSectionTitle("使用的模型") } footer: {
-            if !live.canChangeSharedModel { Text("暂停听译后可更换模型。") }
-            else if !preferences.catalog.services.isEmpty && preferences.automaticFallback {
-                Text("需要已安装的翻译包。网络恢复后会用后续新句重试模型。")
-            }
+        } header: { AudioSectionTitle("使用范围") } footer: {
+            if deskLocalOnly { Text("翻译工具当前仅限本机，可在翻译偏好中调整。") }
+            else if !showAssignments { Text("切换默认模型会保留单独设置的用途。") }
         }.surfaceRow()
     }
 
-    private func propose(_ service: SavedModelService, model: String?) {
-        pendingChoice = ModelChoice(serviceID: service.id, model: model)
-        confirmModel = true
+    private func setSimultaneous(_ route: TranslationModelRoute) {
+        guard mayChange else { return }
+        update { try preferences.configure(.simultaneous, route: route) }
     }
 
-    private func applyToAll(_ choice: ModelChoice?) {
-        guard live.canChangeSharedModel else { return }
-        do { try preferences.selectForAll(choice); modelError = "" }
+    private func update(_ action: () throws -> Void) {
+        do { try action(); modelError = "" }
         catch { modelError = error.localizedDescription }
     }
 
+    private func finishSearch() {
+        defer { searchedChoice = nil }
+        if let searchedChoice { propose(searchedChoice) }
+    }
+
+    private func propose(_ choice: ModelChoice?) {
+        guard mayChange, choice != selectedDefault else { return }
+        pendingChoice = choice
+        confirmedDestination = choice.flatMap { catalog.resolve($0) }
+        confirmModel = true
+    }
 }
 
 private struct LocalResourceList: View {
@@ -300,7 +427,8 @@ private struct ResourceMatches: View {
         if !presets.isEmpty {
             Section {
                 ForEach(presets) { preset in
-                    ModelAssetRow(library: library, kind: .whisper(preset), name: preset.label, revision: revision)
+                    ModelAssetRow(library: library, kind: .whisper(preset), name: preset.label,
+                                  purpose: preset.recognitionHint, revision: revision)
                 }
             } header: {
                 if let first = automatic.first {

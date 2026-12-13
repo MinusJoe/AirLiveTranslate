@@ -1,4 +1,3 @@
-import AVFAudio
 import FoundationModels
 import NaturalLanguage
 import SwiftUI
@@ -10,15 +9,8 @@ final class TranslationWorkspace: ObservableObject {
         let id: UUID
         let tool: TranslationTool
         let connection: MeetingConnection
-        var reversingMemory = false
         var detail: String {
-            if reversingMemory {
-                return "回译会把这条已保存的个人译文及匹配术语、场景和风格指令发送到 \(connection.baseURL)，使用 \(connection.model)。不会发送整份记忆库。"
-            }
-            let scope = tool == .liveCamera
-                ? "本次实时相机会持续发送画面中稳定识别的高亮文字。"
-                : "本次\(tool.title)会发送待译文字及已启用的上下文。"
-            return scope + "匹配的术语、场景和翻译风格指令会一起发送到 \(connection.baseURL)，使用 \(connection.model)。图片、视频、文件和录音留在本机。"
+            "只将这条记忆的译文及匹配术语、场景和风格指令发到 \(connection.baseURL)，使用 \(connection.model)。"
         }
     }
 
@@ -49,7 +41,6 @@ final class TranslationWorkspace: ObservableObject {
         didSet { defaults.set(saveHistory, forKey: "desk.saveHistory") }
     }
     @Published private(set) var journal = TranslationJournal()
-    private let speech = AVSpeechSynthesizer()
     private var run: Task<Void, Never>?
     private var runID = UUID()
     private var generation = UUID()
@@ -58,7 +49,6 @@ final class TranslationWorkspace: ObservableObject {
     private var poolProfile: TranslationProfile?
     private var poolTool: TranslationTool?
     private var approval: CheckedContinuation<Void, Error>?
-    private var approved: (tool: TranslationTool, profile: TranslationProfile)?
     private var pendingID: UUID?
     private var storageReady = true
     private let location: URL
@@ -75,7 +65,6 @@ final class TranslationWorkspace: ObservableObject {
         target = listener.target
         location = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("AirLive/TranslationJournal.json")
-        speech.usesApplicationAudioSession = false
         if FileManager.default.fileExists(atPath: location.path) {
             do { journal = try JSONDecoder().decode(TranslationJournal.self, from: Data(contentsOf: location)) }
             catch { storageReady = false; notice = "暂时无法读取本机记录，已保留原文件。" }
@@ -94,7 +83,7 @@ final class TranslationWorkspace: ObservableObject {
 
     func routeChanged(_ tool: TranslationTool) {
         if tool == .text { invalidateText() }
-        if poolTool == tool || disclosure?.tool == tool || approved?.tool == tool { resetContext() }
+        if poolTool == tool || disclosure?.tool == tool { resetContext() }
     }
 
     func resetContext() {
@@ -103,7 +92,6 @@ final class TranslationWorkspace: ObservableObject {
         pool = nil
         poolProfile = nil
         poolTool = nil
-        approved = nil
         resolve(false)
     }
 
@@ -116,9 +104,10 @@ final class TranslationWorkspace: ObservableObject {
         if allow { waiter?.resume() } else { waiter?.resume(throwing: CancellationError()) }
     }
 
-    private func authorize(_ profile: TranslationProfile, tool: TranslationTool, reversingMemory: Bool = false) async throws {
+    // Normal requests use the explicitly selected service. An exact personal
+    // memory is local data, so sending its saved translation remains separate.
+    private func authorizeMemoryReverse(_ profile: TranslationProfile) async throws {
         guard let remote = profile.connection else { return }
-        if !reversingMemory, tool != .liveCamera, approved?.tool == tool, approved?.profile == profile { return }
         guard approval == nil else { throw PipelineError.message("请先处理上一次翻译确认。") }
         let id = UUID()
         try await withTaskCancellationHandler {
@@ -126,7 +115,7 @@ final class TranslationWorkspace: ObservableObject {
             try await withCheckedThrowingContinuation { (waiter: CheckedContinuation<Void, Error>) in
                 approval = waiter
                 pendingID = id
-                disclosure = Disclosure(id: id, tool: tool, connection: remote, reversingMemory: reversingMemory)
+                disclosure = Disclosure(id: id, tool: .text, connection: remote)
             }
         } onCancel: {
             Task { @MainActor [weak self] in
@@ -134,18 +123,14 @@ final class TranslationWorkspace: ObservableObject {
             }
         }
         try Task.checkCancellation()
-        guard self.profile(for: tool) == profile else { throw CancellationError() }
-        if tool != .liveCamera && !reversingMemory { approved = (tool, profile) }
+        guard self.profile(for: .text) == profile else { throw CancellationError() }
     }
 
-    /// A continuous camera run has its own lifetime and a fresh disclosure.
+    /// A camera run is bound to the route shown when the user tapped Start.
     /// Its OCR snippets never become context for the next tool.
-    func authorizeSession(for tool: TranslationTool) async throws -> TextTranslationPool {
-        let start = generation
-        let settings = profile(for: tool)
-        try await authorize(settings, tool: tool)
+    func cameraPool(matching settings: TranslationProfile) throws -> TextTranslationPool {
         try Task.checkCancellation()
-        guard start == generation, profile(for: tool) == settings else { throw CancellationError() }
+        guard profile(for: .liveCamera) == settings else { throw CancellationError() }
         return try TextTranslationPool(connection: settings.connection, use: .live, contextual: false,
                                        instructions: settings.instructions, automaticFallback: settings.automaticFallback,
                                        healthStore: health)
@@ -173,7 +158,7 @@ final class TranslationWorkspace: ObservableObject {
         try Task.checkCancellation()
         guard text.count <= 4000 else { throw PipelineError.message("单段文字最多 4000 字，长文请用文档翻译。") }
         if from == to { return text }
-        // Check before requesting consent or reading a remote credential.
+        // Check local memory before reading a remote credential.
         // A typed sentence always keeps its original wording in the editor.
         let saved = tool == .text && !reverse
             ? personalLibrary?.match(text, source: from, target: to, preferences: preferences) : nil
@@ -187,7 +172,7 @@ final class TranslationWorkspace: ObservableObject {
             resetContext()
             throw CancellationError()
         }
-        try await authorize(settings, tool: tool, reversingMemory: reverse && personalMatch?.isExact == true)
+        if reverse && personalMatch?.isExact == true { try await authorizeMemoryReverse(settings) }
         try Task.checkCancellation()
         guard generation == token, settings == profile(for: tool) else { throw CancellationError() }
         let route: TextTranslationPool
@@ -259,12 +244,13 @@ final class TranslationWorkspace: ObservableObject {
         detected = from
         notice = ""
         let id = runID
+        let settings = profile(for: .text)
         working = true
         run = Task { [weak self] in
             guard let self else { return }
             defer { if runID == id { working = false; run = nil; partial = "" } }
             do {
-                let settings = profile(for: .text)
+                guard runID == id, !Task.isCancelled, settings == profile(for: .text) else { return }
                 let showDraft: TranslationPartialHandler = { [weak self] value in
                     guard let self, self.runID == id, settings == self.profile(for: .text), !Task.isCancelled else { return }
                     self.partial = value
@@ -282,6 +268,27 @@ final class TranslationWorkspace: ObservableObject {
             } catch is CancellationError { }
             catch { if runID == id { notice = error.localizedDescription; responseStatus = "" } }
         }
+    }
+
+    /// Reuse the single-engine path for exact local memories and identical
+    /// languages. Neither should be sent to a second engine implicitly.
+    func prepareDualText() -> (text: String, from: AppLanguage, to: AppLanguage)? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !working, !text.isEmpty else { return nil }
+        guard text.count <= 4000 else {
+            notice = "单段文字最多 4000 字，长文请用文档翻译。"
+            return nil
+        }
+        guard let from = source ?? detected ?? detectLanguage(text), from != target,
+              personalLibrary?.match(text, source: from, target: target, preferences: preferences)?.isExact != true else {
+            runText()
+            return nil
+        }
+        cancelText()
+        invalidateText()
+        notice = ""
+        detected = from
+        return (text, from, target)
     }
 
     func useComparison(_ text: String, original: String, from: AppLanguage, to: AppLanguage, label: String) {
@@ -392,22 +399,16 @@ final class TranslationWorkspace: ObservableObject {
         if !translation.isEmpty { input = translation }
     }
 
-    func stopVoice() { speech.stopSpeaking(at: .immediate) }
+    func stopVoice() { listener.stopPronunciation() }
+
     func speak(_ text: String, language: AppLanguage?) {
-        stopVoice()
-        guard !listener.isBusy, !listener.isRunning, !listener.isReplaying, !listener.dialogueOwnsAudio else {
-            notice = "当前正在听译或播放，请先暂停再朗读。"
+        guard let language else {
+            stopVoice()
+            notice = "请先选择朗读语种。"
             return
         }
-        guard let language, let voice = AVSpeechSynthesisVoice(language: language.speechLocale) else {
-            notice = "请确认语种及设备已安装对应的朗读声音。"
-            return
-        }
-        for part in ReplayPolicy.chunks(for: text) {
-            let utterance = AVSpeechUtterance(string: part)
-            utterance.voice = voice
-            utterance.rate = Float(listener.speakingRate)
-            speech.speak(utterance)
+        listener.pronounce(text, language: language) { [weak self] message in
+            self?.notice = message
         }
     }
 

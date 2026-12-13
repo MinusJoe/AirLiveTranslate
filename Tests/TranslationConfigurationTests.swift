@@ -128,6 +128,29 @@ final class TranslationConfigurationTests: XCTestCase {
         XCTAssertEqual(ComparedText.complete("Ready").exportable, "Ready")
     }
 
+    func testDualTextTargetsOnlyAppleAndTheSelectedTextModel() throws {
+        var (catalog, first, second) = makeCatalog()
+        XCTAssertNil(TranslationComparison.textPair(in: catalog, localOnly: false))
+        try catalog.changeDefault(second)
+        try catalog.assign(.provider(ModelChoice(serviceID: first.serviceID, model: "large")), to: .text)
+        let dual = try XCTUnwrap(TranslationComparison.textPair(in: catalog, localOnly: false))
+        XCTAssertEqual(dual.targets.count, 2)
+        XCTAssertEqual(dual.targets.first, .local)
+        XCTAssertEqual(dual.targets.last?.connection?.model, "large")
+        XCTAssertEqual(dual.targets.last?.connection?.credentialSlot, .profile(first.serviceID))
+        XCTAssertTrue(dual.validate(catalog: catalog, localOnly: false))
+        XCTAssertNil(TranslationComparison.textPair(in: catalog, localOnly: true))
+        catalog.travelLocalOnly = true
+        XCTAssertNil(TranslationComparison.textPair(in: catalog, localOnly: false))
+        XCTAssertFalse(dual.validate(catalog: catalog, localOnly: false))
+        catalog.travelLocalOnly = nil
+        try catalog.assign(.local, to: .text)
+        XCTAssertNil(TranslationComparison.textPair(in: catalog, localOnly: false))
+        try catalog.assign(.inherited, to: .text)
+        XCTAssertEqual(TranslationComparison.textPair(in: catalog, localOnly: false)?.targets.last?.connection?.credentialSlot,
+                       .profile(second.serviceID))
+    }
+
     func testDocumentCachesDoNotMixModelsForTheSameLanguage() throws {
         var (catalog, first, second) = makeCatalog()
         try catalog.assign(.provider(first), to: .document)
@@ -166,6 +189,28 @@ final class TranslationConfigurationTests: XCTestCase {
         desk.preferLocal = false
         XCTAssertEqual(desk.connection?.model, "fast")
         XCTAssertNil(restored.liveConnection)
+    }
+
+    @MainActor
+    func testDualTextClearsOldOutputAndCannotAdoptAfterAnEdit() throws {
+        let suite = "dual-text-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(false, forKey: "desk.saveHistory")
+        let workspace = TranslationWorkspace(listener: TranslationViewModel(defaults: defaults), defaults: defaults)
+        workspace.source = .english
+        workspace.target = .chinese
+        workspace.input = "Example"
+        workspace.useComparison("旧结果", original: "Example", from: .english, to: .chinese, label: "fixture")
+        let request = try XCTUnwrap(workspace.prepareDualText())
+        XCTAssertTrue(workspace.result.isEmpty)
+        XCTAssertNil(workspace.disclosure)
+        workspace.input = "New input"
+        workspace.useComparison("过期结果", original: request.text, from: request.from, to: request.to, label: "fixture")
+        XCTAssertTrue(workspace.result.isEmpty)
+        workspace.input = String(repeating: "a", count: 4001)
+        XCTAssertNil(workspace.prepareDualText())
+        XCTAssertFalse(workspace.notice.isEmpty)
     }
 
     @MainActor

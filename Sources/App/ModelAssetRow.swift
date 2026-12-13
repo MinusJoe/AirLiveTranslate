@@ -1,10 +1,38 @@
 import SwiftUI
 
+extension WhisperPreset {
+    var recognitionHint: String {
+        switch self {
+        case .base: "日常听译首选，自动识别多种语言。"
+        case .small: "多语种听译，口音较重时可试用。"
+        case .turbo: "多语种识别实验版，可能更慢、更耗电。"
+        }
+    }
+}
+
+struct ModelAssetLabel: View {
+    let name: String
+    let purpose: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(name)
+            if let purpose {
+                Text(purpose).font(.caption).foregroundStyle(AudioTheme.secondary)
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .accessibilityElement(children: .combine)
+    }
+}
+
 /// The action is at the trailing edge even with long localized names or large type.
 struct ModelAssetRow: View {
     @ObservedObject var library: ModelLibrary
     let kind: ModelResource
     let name: String
+    var purpose: String? = nil
     var revision = 0
 
     private struct Probe: Hashable { let kind: ModelResource; let revision: Int }
@@ -12,7 +40,7 @@ struct ModelAssetRow: View {
     var body: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(name).fixedSize(horizontal: false, vertical: true)
+                ModelAssetLabel(name: name, purpose: purpose)
                 if case .failed(let reason) = state {
                     Text(reason).font(.caption).foregroundStyle(AudioTheme.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -24,7 +52,8 @@ struct ModelAssetRow: View {
             }
             Spacer(minLength: 4)
             ModelAssetControl(library: library, kind: kind)
-        }.frame(minHeight: 44)
+                .fixedSize(horizontal: true, vertical: false)
+        }.frame(minHeight: AudioTheme.touchTarget)
             .task(id: Probe(kind: kind, revision: revision)) { await library.refresh([kind]) }
     }
 }

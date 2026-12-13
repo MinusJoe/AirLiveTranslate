@@ -205,7 +205,7 @@ struct ListeningControlStatus: View {
                 if checkStarted != nil {
                     Text("分别点两个磁贴，再运行后台和前台快捷指令。回到这里查看哪些操作已送达。")
                         .font(.footnote).foregroundStyle(AudioTheme.secondary)
-                    ShareLink(item: checkReport) { Label("分享检查结果", systemImage: "square.and.arrow.up") }
+                    ShareLink(item: checkReport) { Label("分享检查结果", systemImage: AirLiveSymbol.exportFile.rawValue) }
                 }
             } header: { AudioSectionTitle("主 App 收到的操作") }.surfaceRow()
             Section {

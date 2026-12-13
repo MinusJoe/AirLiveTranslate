@@ -150,6 +150,32 @@ final class ModelCenterTests: XCTestCase {
         XCTAssertEqual(restored.catalog.services.count, 2)
     }
 
+    @MainActor
+    func testSaveOnlyDefaultAndTravelRestrictionPreserveExistingOverrides() throws {
+        let name = "model-editor-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let store = MeetingModelPreferences(defaults: defaults)
+        let a = SavedModelService(id: UUID(), name: "A", config: MeetingConnection(baseURL: "https://a.invalid", model: "a"), models: [])
+        let b = SavedModelService(id: UUID(), name: "B", config: MeetingConnection(baseURL: "https://b.invalid", model: "b"), models: [])
+        try store.saveService(a, key: "", makeDefault: true, tested: true)
+        XCTAssertTrue(store.verifiedServices.contains(a.id))
+        try store.configure(.simultaneous, route: .local)
+        try store.saveService(b, key: "")
+        XCTAssertEqual(store.translationConnection(.live)?.model, "a")
+        try store.setTravelLocalOnly(true)
+        XCTAssertThrowsError(try store.saveService(b, key: "", makeDefault: true))
+        XCTAssertThrowsError(try store.changeDefault(nil))
+        XCTAssertNil(store.translationConnection(.live))
+        try store.setTravelLocalOnly(false)
+        try store.saveService(b, key: "", makeDefault: true)
+        let restored = MeetingModelPreferences(defaults: defaults)
+        XCTAssertTrue(restored.verifiedServices.isEmpty)
+        XCTAssertEqual(restored.translationConnection(.live)?.model, "b")
+        XCTAssertEqual(restored.remote(for: .summary)?.model, "b")
+        XCTAssertNil(restored.translationConnection(.simultaneous))
+    }
+
     func testLegacyKeysRetainTheirNamespaceAndNewProfilesHaveSeparateCredentials() {
         XCTAssertEqual(ModelCredentialSlot.legacy(.summary).service, "AirLiveTranslate.MeetingAI")
         XCTAssertNotEqual(ModelCredentialSlot.profile(UUID()).service, ModelCredentialSlot.profile(UUID()).service)

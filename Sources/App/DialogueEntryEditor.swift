@@ -61,10 +61,10 @@ struct DialogueEntryEditor: View {
                     .autocorrectionDisabled()
                     .focused($focused)
                     .disabled(busy)
-                    .padding(16).frame(minHeight: 100, alignment: .topLeading)
-                    .background(AudioTheme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .padding(AudioTheme.cardInset).frame(minHeight: 100, alignment: .topLeading)
+                    .background(AudioTheme.surface, in: AudioTheme.cardShape)
                     .overlay {
-                        RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        AudioTheme.cardShape
                             .strokeBorder(focused ? AudioTheme.accent : AudioTheme.separator, lineWidth: focused ? 1.5 : 1)
                             .allowsHitTesting(false)
                     }
@@ -101,7 +101,7 @@ struct DialogueEntryEditor: View {
                 .disabled(busy || !editor.accepts(text))
                 Button(action: cancel) {
                     if partner && !hasReaderLabels {
-                        Label("取消", systemImage: "xmark").labelStyle(.iconOnly)
+                        Label("取消", systemImage: AirLiveSymbol.close.rawValue).labelStyle(.iconOnly)
                             .frame(maxWidth: .infinity, minHeight: 44)
                     } else {
                         Text(partner ? readerText("Cancel", "キャンセル", "취소") : "取消")

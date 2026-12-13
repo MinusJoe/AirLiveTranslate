@@ -122,7 +122,7 @@ struct ListeningNotebookView: View {
                     .onChange(of: question) { _, _ in message = "" }
                 Button { save(question) } label: {
                     Image(systemName: editID == nil ? "plus.circle.fill" : "checkmark.circle.fill")
-                        .font(.title2).frame(width: 44, height: 44)
+                        .font(.title2).frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
                 }.buttonStyle(.borderless).disabled(!canAsk)
                     .accessibilityLabel(editID == nil ? "添加问题" : "保存修改")
             }
@@ -203,7 +203,7 @@ private struct ListeningAnswers: View {
                                     }
                                     Button("移除问题", systemImage: "trash", role: .destructive) { notebook.remove(item.id) }
                                 } label: {
-                                    Image(systemName: "ellipsis").frame(width: 44, height: 44)
+                                    Image(airLive: .sentenceDetails).frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
                                 }.buttonStyle(.borderless).accessibilityLabel("管理问题")
                             }
                         }

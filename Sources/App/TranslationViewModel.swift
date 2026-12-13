@@ -213,12 +213,32 @@ final class TranslationViewModel: ObservableObject {
 
     func reserveDialogueAudio() -> Bool {
         guard !isRunning, !isBusy, !isReplaying else { return false }
+        stopPronunciation()
         dialogueOwnsAudio = true
         return true
     }
 
     func releaseDialogueAudio() { dialogueOwnsAudio = false }
-    @Published private(set) var state: SessionState = .idle
+    @Published private(set) var state: SessionState = .idle {
+        didSet {
+            if isBusy || isRunning { stopPronunciation() }
+            let wasCapturing = oldValue == .buffering || oldValue == .listening
+            guard wasCapturing != inputActive else { return }
+            if inputActive {
+                intervalStart = audioOriginUptime > 0 ? audioOriginUptime : ProcessInfo.processInfo.systemUptime
+            } else {
+                previousDuration = listeningDuration
+                intervalStart = nil
+            }
+        }
+    }
+    // Only the status label ticks. Pauses and model setup do not advance the clock.
+    private var previousDuration: TimeInterval = 0
+    private var intervalStart: TimeInterval?
+    var listeningDuration: TimeInterval {
+        guard let intervalStart else { return previousDuration }
+        return previousDuration + max(0, ProcessInfo.processInfo.systemUptime - intervalStart)
+    }
     @Published private(set) var message = "开始听译时会检查语言资源和音频设备。"
     @Published private(set) var snapshot = AudioSnapshot()
     @Published private(set) var captions: [Caption] = [] {
@@ -277,6 +297,55 @@ final class TranslationViewModel: ObservableObject {
     private var replayNoticeTask: Task<Void, Never>?
 
     private let audio = AudioController()
+    private var pronunciationTask: Task<Void, Never>?
+    @Published private(set) var pronunciationID: UUID?
+
+    func stopPronunciation() {
+        guard pronunciationID != nil else { return }
+        pronunciationID = nil
+        pronunciationTask?.cancel()
+        pronunciationTask = nil
+        audio.stop()
+    }
+
+    func pronounce(_ text: String, language: AppLanguage, onFailure: @escaping @MainActor (String) -> Void) {
+        stopPronunciation()
+        guard canConfigure else {
+            onFailure("当前正在听译或播放，请先暂停再朗读。")
+            return
+        }
+        let parts = ReplayPolicy.chunks(for: text)
+        guard !parts.isEmpty else { return }
+        let id = UUID()
+        let privateOutput = AudioController.headphonesSelected
+        pronunciationID = id
+        pronunciationTask = Task { [weak self] in
+            guard let self, pronunciationID == id, !Task.isCancelled else { return }
+            defer {
+                if pronunciationID == id {
+                    pronunciationID = nil
+                    pronunciationTask = nil
+                    audio.stop()
+                }
+            }
+            do {
+                guard canConfigure else { return }
+                try await audio.configurePronunciation(requestedHeadphones: privateOutput) { [weak self] reason in
+                    guard let self, self.pronunciationID == id else { return }
+                    self.stopPronunciation()
+                    onFailure(reason)
+                }
+                for part in parts {
+                    try Task.checkCancellation()
+                    guard pronunciationID == id, canConfigure else { return }
+                    try await audio.speak(part, language: language, rate: Float(speakingRate))
+                }
+            } catch {
+                if pronunciationID == id && !Task.isCancelled { onFailure(error.localizedDescription) }
+            }
+        }
+    }
+
     private var activeLiveConnection: MeetingConnection?
     private var captureGeneration = UUID()
     private let speech = SpeechRecognizer()
@@ -1175,6 +1244,7 @@ final class TranslationViewModel: ObservableObject {
     }
 
     func stop(reason: String = "已暂停。尚未播完的片段不会自动重播。", failed: Bool = false, end: Bool = false) {
+        stopPronunciation()
         providerNotice = nil
         probeSeconds = nil
         originals.close(generation: captureGeneration)
@@ -1252,6 +1322,7 @@ final class TranslationViewModel: ObservableObject {
     func end(keepMinutes: Bool = false) {
         stop(reason: "会话已结束，当前会话字幕已清空。", end: true)
         multilingual = nil
+        previousDuration = 0
         finishedMinutes = keepMinutes ? notebook.snapshot(minutes) : nil
         minutes = MeetingMinutes()
         captions.removeAll()
@@ -1264,6 +1335,7 @@ final class TranslationViewModel: ObservableObject {
         originals.clear()
         originalReplayEnabled = false
         finishedMinutes = nil
+        previousDuration = 0
         minutes = MeetingMinutes()
         captions.removeAll()
         draft = ""
@@ -1420,6 +1492,7 @@ final class TranslationViewModel: ObservableObject {
             holdLiveSpeech(interrupted: interrupted)
         }
         for id in replayPlanIDs { update(id) { $0.replayStatus = .queued } }
+        stopPronunciation()
         isReplaying = true
         replayMessage = "准备回听 \(plan.items.count) 条"
         if plan.omittedCount > 0 { replayMessage += " · 另有 \(plan.omittedCount) 条留待下一批" }

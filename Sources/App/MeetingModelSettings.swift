@@ -67,7 +67,7 @@ final class MeetingModelPreferences: ObservableObject {
             throw PipelineError.message("提供商已变更，请重新选择。")
         }
         let value = id.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !value.isEmpty, value.count <= 256, !value.contains(where: \.isNewline) else {
+        guard MeetingConnection.validModelID(value) else {
             throw PipelineError.message("请输入有效的模型 ID。")
         }
         var next = catalog
@@ -92,13 +92,17 @@ final class MeetingModelPreferences: ObservableObject {
     var provider: SummaryProvider { provider(for: .summary) }
     var connection: MeetingConnection { remote(for: .summary) ?? MeetingConnection() }
 
-    func saveService(_ draft: SavedModelService, key: String, useForAll: Bool = false) throws {
+    func saveService(_ draft: SavedModelService, key: String, useForAll: Bool = false,
+                     makeDefault: Bool = false, tested: Bool = false) throws {
+        if makeDefault && travelLocalOnly { throw PipelineError.message("旅行离线模式下只能保存提供商。") }
         let endpoint = try draft.config.endpoint()
         var service = draft
         service.name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         service.config.baseURL = endpoint.absoluteString
         service.config.model = draft.config.model.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !service.config.model.isEmpty else { throw PipelineError.message("请选择或填写默认模型 ID。") }
+        guard MeetingConnection.validModelID(service.config.model) else {
+            throw PipelineError.message("请填写有效的模型 ID，最多 256 个字符。")
+        }
         let index = catalog.services.firstIndex { $0.id == draft.id }
         let old = index.map { catalog.services[$0] }
         let sameEndpoint = (try old?.config.endpoint()) == endpoint
@@ -115,6 +119,10 @@ final class MeetingModelPreferences: ObservableObject {
             }
             service.manualModels = nil
         }
+        if !service.models.contains(service.config.model),
+           !(service.manualModels ?? []).contains(service.config.model) {
+            service.manualModels = (service.manualModels ?? []) + [service.config.model]
+        }
         service.models = service.options
         var next = catalog
         if let index { next.services[index] = service } else { next.services.append(service) }
@@ -123,7 +131,12 @@ final class MeetingModelPreferences: ObservableObject {
             next.disconnect(service.id)
             try next.retireKeys(of: old)
         }
-        if useForAll {
+        if makeDefault {
+            guard old == nil || sameEndpoint else {
+                throw PipelineError.message("服务地址已更改。请先保存，再选择默认模型。")
+            }
+            try next.changeDefault(ModelChoice(serviceID: service.id, model: nil))
+        } else if useForAll {
             try next.select(ModelChoice(serviceID: service.id, model: nil), for: ModelUse.allCases)
         }
         let encoded = try JSONEncoder().encode(next)
@@ -131,7 +144,25 @@ final class MeetingModelPreferences: ObservableObject {
         // Do not remove the old address's credential until the new config is durable.
         defaults.set(encoded, forKey: Self.storage)
         catalog = next
+        if tested { verifiedServices.insert(service.id) }
+        else if old?.config != service.config || !key.isEmpty { verifiedServices.remove(service.id) }
         retryKeyRemoval()
+    }
+
+    // Verification is only a result from this run, not a lasting health claim.
+    @Published private(set) var verifiedServices: Set<UUID> = []
+
+    func changeDefault(_ choice: ModelChoice?) throws {
+        guard !travelLocalOnly else { throw PipelineError.message("请先关闭旅行离线模式。") }
+        var next = catalog
+        try next.changeDefault(choice)
+        try store(next)
+    }
+
+    func followDefault(_ use: ModelUse) throws {
+        var next = catalog
+        next.followDefault(use)
+        try store(next)
     }
 
     func select(_ choice: ModelChoice?, for use: ModelUse) throws {
@@ -157,12 +188,14 @@ final class MeetingModelPreferences: ObservableObject {
         let encoded = try JSONEncoder().encode(next)
         defaults.set(encoded, forKey: Self.storage)
         catalog = next
+        verifiedServices.remove(service.id)
         retryKeyRemoval()
     }
 
     func uses(_ id: UUID) -> [ModelUse] { ModelUse.allCases.filter { catalog.choices[$0]?.serviceID == id } }
 
     func removeKeys(of service: SavedModelService) throws {
+        verifiedServices.remove(service.id)
         let endpoint = try service.config.endpoint()
         for slot in service.legacyAliases { try MeetingKeychain.remove(endpoint, slot: slot) }
         if let slot = service.config.credentialSlot { try MeetingKeychain.remove(endpoint, slot: slot) }

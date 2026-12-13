@@ -9,7 +9,7 @@ private enum AirLiveSection: Hashable {
     case listen, translate, records, models
 }
 
-/// Bind the start confirmation to the destination the person actually saw.
+/// A tap starts only the selected route, even when preparation takes time.
 /// The connection contains a Keychain reference, never a copied credential.
 private struct ListeningStart: Equatable {
     let input: LiveAudioInput
@@ -20,6 +20,7 @@ private struct ListeningStart: Equatable {
 
 struct ContentView: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @StateObject private var model = TranslationViewModel.shared
     @StateObject private var updates = AppUpdates()
     @Environment(\.scenePhase) private var scenePhase
@@ -35,7 +36,6 @@ struct ContentView: View {
     @State private var meetingSheet: MeetingMinutes?
     @State private var savedSummary: MeetingSummaryResult?
     @State private var askEnd = false
-    @State private var askRemoteStart = false
     @State private var pendingStart: ListeningStart?
     @State private var askSkip = false
     @State private var showConversation = false
@@ -47,9 +47,9 @@ struct ContentView: View {
     private var listeningRoot: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                brandBar.padding(.horizontal, 18).padding(.top, 2)
+                brandBar.padding(.horizontal, AudioTheme.pageInset).padding(.top, 2)
                 if !typeSize.isAccessibilitySize {
-                    modeAndRoute.padding(.horizontal, 20)
+                    modeAndRoute.padding(.horizontal, AudioTheme.pageInset)
                     if model.isBusy || model.state == .failed { statusNotice }
                 }
                 if !typeSize.isAccessibilitySize && model.captions.isEmpty && model.draft.isEmpty {
@@ -64,20 +64,20 @@ struct ContentView: View {
             .navigationDestination(isPresented: $showSettings) {
                 SettingsView(model: model, showOriginal: $showOriginal, highlightInformation: $highlightInformation)
             }
-            .sheet(isPresented: $showCatchUp) {
+            .audioSheet(isPresented: $showCatchUp) {
                 CatchUpView(model: model, highlightInformation: highlightInformation,
                             requestReplay: { requestReplay($0) })
             }
-            .sheet(isPresented: $showNotebook) {
+            .audioSheet(isPresented: $showNotebook) {
                 ListeningNotebookView(notebook: model.notebook, scene: workspace.preferences.scene)
             }
-            .sheet(item: $repair) { item in
+            .audioSheet(item: $repair) { item in
                 CaptionRepairView(selection: item, workspace: workspace)
             }
-            .sheet(item: $meetingSheet) { meeting in
+            .audioSheet(item: $meetingSheet) { meeting in
                 MeetingMinutesView(minutes: meeting, listening: model.isRunning || model.isBusy || model.dialogueOwnsAudio, savedSummary: $savedSummary)
             }
-            .sheet(isPresented: $showConversation) {
+            .audioSheet(isPresented: $showConversation) {
                 ConversationView(model: model)
             }
             .confirmationDialog("暂停当前操作并切换模式？", isPresented: Binding(
@@ -91,10 +91,10 @@ struct ContentView: View {
                 }
                 Button("取消", role: .cancel) {}
             }
-            .sheet(isPresented: $showUpdate) {
+            .audioSheet(isPresented: $showUpdate) {
                 NavigationStack {
                     SoftwareUpdateView(isOffer: true)
-                        .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { showUpdate = false } } }
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { AudioCloseButton { showUpdate = false } } }
                 }
             }
             .confirmationDialog("结束这次听译？", isPresented: $askEnd, titleVisibility: .visible) {
@@ -107,16 +107,6 @@ struct ContentView: View {
             } message: {
                 Text("纪要收录已定稿内容。需要留存时，请在纪要页导出。")
             }
-            .confirmationDialog("使用自定义服务翻译？", isPresented: $askRemoteStart, titleVisibility: .visible,
-                                presenting: pendingStart?.profile.connection) { remote in
-                Button("允许本次并开始") {
-                    guard pendingStart == currentStart, pendingStart?.profile.connection == remote else { pendingStart = nil; return }
-                    begin()
-                }
-                Button("取消", role: .cancel) { pendingStart = nil }
-            } message: { remote in
-                Text("录音与声纹留在本机。识别出的待译文字、已启用的上下文、匹配术语和翻译风格指令会发到 \(remote.baseURL)，使用 \(remote.model)。")
-            }
             .confirmationDialog("跳到当前讲话？", isPresented: $askSkip, titleVisibility: .visible) {
                 Button("跳到当前") { model.skipToLive() }
                 Button("继续按顺序听", role: .cancel) {}
@@ -128,15 +118,15 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $section) {
-            Tab("听译", systemImage: "waveform", value: AirLiveSection.listen) { listeningRoot }
-            Tab("翻译", systemImage: "character.bubble", value: AirLiveSection.translate) {
+            Tab("听译", systemImage: AirLiveSymbol.listen.rawValue, value: AirLiveSection.listen) { listeningRoot }
+            Tab("翻译", systemImage: AirLiveSymbol.translate.rawValue, value: AirLiveSection.translate) {
                 NavigationStack { TranslationDeskView(workspace: workspace) }
             }
-            Tab("记录", systemImage: "clock", value: AirLiveSection.records) {
+            Tab("记录", systemImage: AirLiveSymbol.records.rawValue, value: AirLiveSection.records) {
                 NavigationStack { TranslationHistoryView(workspace: workspace) }
             }
             Tab("模型", systemImage: AirLiveSymbol.models.rawValue, value: AirLiveSection.models) {
-                NavigationStack { ModelCenterDestination() }
+                NavigationStack { ModelCenterDestination(showServices: true) }
             }
         }
         .tint(AudioTheme.accent)
@@ -149,7 +139,7 @@ struct ContentView: View {
             if occupied { workspace.stopVoice() }
         }
         .alert(item: $workspace.disclosure) { prompt in
-            Alert(title: Text("使用自定义服务翻译？"),
+            Alert(title: Text("在线回译这条个人记忆？"),
                   message: Text(prompt.detail),
                   primaryButton: .default(Text("允许本次")) { workspace.resolve(true, id: prompt.id) },
                   secondaryButton: .cancel { workspace.resolve(false, id: prompt.id) })
@@ -184,7 +174,7 @@ struct ContentView: View {
         scenePhase == .active && model.canConfigure && (model.state == .idle || model.state == .paused)
             && section == .listen && !showSettings && !showCatchUp && !showConversation && !showUpdate
             && meetingSheet == nil && repair == nil && pendingMode == nil && !showNotebook
-            && !askEnd && !askRemoteStart && !askSkip && !startAfterPreparation
+            && !askEnd && !askSkip && !startAfterPreparation
     }
 
     private var brandBar: some View {
@@ -200,7 +190,7 @@ struct ContentView: View {
                 } label: { headerIcon(.more) }.accessibilityLabel("更多工具")
             } else {
                 GlassEffectContainer(spacing: 4) {
-                    HStack(spacing: 7) {
+                    HStack(spacing: AudioTheme.itemGap) {
                         ListeningNotesMenu(notebook: model.notebook, showQuestions: { showNotebook = true },
                                            showMinutes: { meetingSheet = model.minutesForReview }) { headerIcon(.minutes) }
                         Button { showSettings = true } label: { headerIcon(.settings) }.accessibilityLabel("打开设置")
@@ -211,9 +201,7 @@ struct ContentView: View {
     }
 
     private func headerIcon(_ symbol: AirLiveSymbol) -> some View {
-        Image(airLive: symbol).font(.subheadline.weight(.medium)).frame(width: 36, height: 36)
-            .glassSurface(in: Circle(), role: .tool)
-            .frame(width: 44, height: 44).contentShape(Rectangle())
+        Image(airLive: symbol).audioToolIcon()
     }
 
     private var modeAndRoute: some View {
@@ -315,16 +303,16 @@ struct ContentView: View {
             }
             Spacer(minLength: 0)
         }
-        .padding(14)
-        .background(AudioTheme.blueWash, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .padding(.horizontal, 22)
-        .padding(.top, 10)
+        .padding(AudioTheme.cardInset)
+        .background(AudioTheme.blueWash, in: AudioTheme.cardShape)
+        .padding(.horizontal, typeSize.isAccessibilitySize ? 0 : AudioTheme.pageInset)
+        .padding(.top, AudioTheme.itemGap)
     }
 
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 9) {
+                LazyVStack(alignment: .leading, spacing: AudioTheme.sectionGap) {
                     if typeSize.isAccessibilitySize {
                         modeAndRoute
                         if model.isBusy || model.state == .failed { statusNotice }
@@ -334,7 +322,7 @@ struct ContentView: View {
                     else { captionEntries }
                     Color.clear.frame(height: 1).id("transcript-bottom")
                 }
-                .padding(.horizontal, 18)
+                .padding(.horizontal, AudioTheme.pageInset)
                 .padding(.vertical, 8)
             }
             .trackTranscriptScroll(following: $followsTranscript, hasContent: !model.captions.isEmpty, proxy: proxy, bottom: "transcript-bottom")
@@ -357,11 +345,11 @@ struct ContentView: View {
     @ViewBuilder private var captionEntries: some View {
         AdaptiveRow {
             Text(readingLayout == .article ? "听译正文" : "实时字幕").font(.headline).foregroundStyle(AudioTheme.text)
-            if readingLayout == .cards {
-                Text(model.listeningWithoutHeadphones ? "连接耳机可补听" : "轻点译文重播")
-            } else if model.hasEarlierReading {
+            if readingLayout == .article && model.hasEarlierReading {
                 Button("完整记录") { meetingSheet = model.minutesForReview }
             }
+            if model.interpretationMode == .simultaneous { speedChoice }
+            else if readingLayout == .cards { Text(model.listeningWithoutHeadphones ? "连接耳机可补听" : "轻点译文重播") }
         }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
         if readingLayout == .article {
             ForEach(model.readingParagraphs) { paragraph in
@@ -411,28 +399,65 @@ struct ContentView: View {
         }
     }
 
+    private var speedChoice: some View {
+        Menu {
+            Picker("同传速度", selection: Binding(get: { model.interpretationSpeed }, set: model.selectInterpretationSpeed)) {
+                ForEach(InterpretationSpeed.allCases) { speed in Text(speed.title).tag(speed) }
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(model.interpretationSpeed.title + "模式")
+                if model.canConfigure { Image(systemName: "chevron.down").font(.caption2) }
+            }
+            .font(.footnote.weight(.medium)).foregroundStyle(AudioTheme.accent)
+            .padding(.horizontal, 12).frame(minHeight: 32)
+            .glassSurface(in: Capsule(), role: .tool)
+            .frame(minHeight: AudioTheme.touchTarget).contentShape(Capsule())
+        }
+        .disabled(!model.canConfigure)
+        .accessibilityLabel("同传速度").accessibilityValue(model.interpretationSpeed.title)
+    }
+
+    private var emptyTitle: String {
+        if model.inputActive { return "正在听" }
+        if model.state == .paused { return "听译已暂停" }
+        if model.isBusy { return model.state.rawValue }
+        if model.state == .failed { return "请检查听译设置" }
+        return model.interpretationMode == .simultaneous ? "准备同传" : "准备听译"
+    }
+
     private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(airLive: model.liveInput == .appPlayback ? .appAudio : .captions)
-                .font(.system(size: 32, weight: .medium)).foregroundStyle(AudioTheme.accent)
-                .frame(width: 68, height: 56).accessibilityHidden(true)
-            Text(model.inputActive ? "正在听" : (model.interpretationMode == .simultaneous ? "准备同传" : "准备听译"))
+        VStack(spacing: AudioTheme.itemGap) {
+            if model.liveInput == .appPlayback {
+                Image(airLive: .appAudio).font(.largeTitle).foregroundStyle(AudioTheme.accent)
+                    .frame(height: 56).accessibilityHidden(true)
+            } else if !typeSize.isAccessibilitySize { ListeningWave() }
+            Text(emptyTitle)
                 .font(AudioTheme.headline).foregroundStyle(AudioTheme.text)
-            Text(emptyStateHint)
-                .font(.subheadline).foregroundStyle(AudioTheme.secondary)
+            Text(emptyStateHint).font(.footnote).foregroundStyle(AudioTheme.secondary)
+            if let remote = model.liveConnection {
+                Label("文字翻译 · " + remote.model, systemImage: AirLiveSymbol.cloud.rawValue)
+                    .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .accessibilityValue(remote.baseURL)
+            }
+            if model.interpretationMode == .simultaneous && model.canConfigure {
+                speedChoice.padding(.top, 4)
+            }
         }
         .multilineTextAlignment(.center)
-        .padding(.horizontal, 22).padding(.vertical, 20).frame(maxWidth: .infinity)
+        .padding(.horizontal, AudioTheme.pageInset).padding(.vertical, 20).frame(maxWidth: .infinity)
     }
 
     private var emptyStateHint: String {
+        if model.state == .paused { return "继续听译后，会接着显示字幕。" }
         if model.liveInput == .appPlayback {
             return model.inputActive
                 ? "切到其他 App 播放讲话。有声却没有字幕时，播放器可能限制了捕获。"
                 : "戴上耳机开始听译，确认系统共享后切到播放器。"
         }
-        if model.interpretationMode == .simultaneous { return "对方继续讲话时，已稳定的分句会先翻译。戴上耳机即可收听。" }
-        return model.inputActive ? "对方开口后，字幕会出现在这里。" : "点开始听译。连接耳机可同时收听译文。"
+        if model.inputActive { return "对方开口后，字幕会出现在这里。" }
+        return showOriginal ? "开始后，原文和译文会显示在这里。" : "开始后，译文会显示在这里。"
     }
 
     private func captionView(_ caption: Caption, latest: Bool, discloseOriginal: Bool = false) -> some View {
@@ -538,42 +563,88 @@ struct ContentView: View {
             .foregroundStyle(AudioTheme.text)
     }
 
+    private var hasStatus: Bool {
+        model.state != .idle || model.isReplaying || model.dialogueOwnsAudio
+            || !model.unheardCaptions.isEmpty || model.pendingSpeechCount > 2
+    }
+
+    private var sessionTime: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let seconds = Int(model.listeningDuration)
+            Text(verbatim: String(format: "%02d:%02d", seconds / 60, seconds % 60))
+                .monospacedDigit().accessibilityLabel("已听译 \(seconds / 60) 分 \(seconds % 60) 秒")
+        }
+    }
+
+    @ViewBuilder private var statusLabel: some View {
+        if model.isRunning, let notice = model.providerNotice {
+            Text(notice + " · 仍在收音").foregroundStyle(AudioTheme.accent)
+        } else if model.isRunning && model.liveInput == .appPlayback {
+            TimelineView(.periodic(from: .now, by: 1)) { tick in
+                Text(model.waitingForPlaybackSound(at: tick.date) ? "等待可捕获的播放声音" : "正在听译 App 音频")
+            }
+        } else if model.isRunning {
+            HStack(spacing: 5) {
+                Text(model.interpretationMode == .simultaneous ? "正在同传" : "正在听译")
+                Text("·").accessibilityHidden(true)
+                sessionTime
+            }
+        } else {
+            Text(model.dialogueOwnsAudio ? "面对面对话使用中" : model.isReplaying ? "重播译文 · 收音已暂停" : model.state.rawValue)
+        }
+    }
+
+    @ViewBuilder private var statusActions: some View {
+        if !model.unheardCaptions.isEmpty {
+            Button { showCatchUp = true } label: {
+                Text("补听 \(model.unheardCaptions.count)").frame(minHeight: AudioTheme.touchTarget)
+            }.accessibilityLabel("补听 \(model.unheardCaptions.count) 段")
+        }
+        if model.isRunning && model.pendingSpeechCount > 2 {
+            Button { askSkip = true } label: {
+                Text("跳到当前").frame(minHeight: AudioTheme.touchTarget)
+            }.accessibilityHint("译音正在追赶")
+        }
+        if model.listeningWithoutHeadphones {
+            AudioRoutePicker().frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
+                .accessibilityLabel("选择耳机输出")
+        }
+        ListeningProgressButton(notebook: model.notebook) { showNotebook = true }
+    }
+
     @ViewBuilder private var dockDetails: some View {
         if model.inputActive, model.liveInput == .microphone, let notice = model.inputHint ?? model.snapshot.fallbackReason {
             Button { showSettings = true } label: {
-                Label(notice, systemImage: "exclamationmark.triangle").font(.caption).multilineTextAlignment(.leading)
+                Label(notice, systemImage: AirLiveSymbol.notice.rawValue).font(.caption).multilineTextAlignment(.leading)
             }.accessibilityHint("查看听译设置")
         }
-        if model.pendingSpeechCount > 2 || !model.unheardCaptions.isEmpty {
-            AdaptiveRow {
-                Text(model.unheardCaptions.isEmpty ? "译音正在追赶" : "待补听 \(model.unheardCaptions.count) 段")
-                    .font(.caption).foregroundStyle(.secondary)
-                if !model.unheardCaptions.isEmpty {
-                    Button { showCatchUp = true } label: { Text("补听").font(.caption).frame(minHeight: 44) }
+        if hasStatus {
+            let label = HStack(spacing: 7) {
+                if model.inputActive {
+                    let level = model.inputLevel.isFinite ? Double(min(1, max(0, model.inputLevel))) : 0
+                    Image(airLive: .listen).font(AudioTheme.icon).foregroundStyle(AudioTheme.accent)
+                        .opacity(reduceMotion ? 1 : 0.6 + 0.4 * level).accessibilityHidden(true)
+                } else {
+                    Circle().fill(model.isReplaying ? AudioTheme.accent : AudioTheme.secondary)
+                        .frame(width: 7, height: 7).accessibilityHidden(true)
                 }
-                if model.isRunning && model.pendingSpeechCount > 2 {
-                    Button { askSkip = true } label: { Text("跳到当前").font(.caption).frame(minHeight: 44) }
+                statusLabel
+            }.foregroundStyle(AudioTheme.secondary)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: AudioTheme.itemGap) {
+                    label.fixedSize(horizontal: true, vertical: false)
+                    Spacer(minLength: 0)
+                    HStack(spacing: AudioTheme.itemGap) { statusActions }.fixedSize(horizontal: true, vertical: false)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    label
+                    AdaptiveRow { statusActions }
                 }
             }
-        }
-        HStack(spacing: 7) {
-            Circle().fill(model.inputActive || model.isReplaying ? AudioTheme.accent : AudioTheme.secondary)
-                .frame(width: 7, height: 7)
-            if model.isRunning, let notice = model.providerNotice {
-                Text(notice + " · 仍在收音").font(.caption).foregroundStyle(AudioTheme.accent)
-            } else if model.isRunning && model.liveInput == .appPlayback {
-                TimelineView(.periodic(from: .now, by: 1)) { tick in
-                    Text(model.waitingForPlaybackSound(at: tick.date) ? "等待可捕获的播放声音" : "正在听译 App 音频")
-                }
-            } else {
-                Text(model.dialogueOwnsAudio ? "面对面对话使用中" : model.isReplaying ? "重播译文 · 收音已暂停" : model.isRunning ? "正在" + model.interpretationMode.title : model.state.rawValue)
-            }
-            if model.listeningWithoutHeadphones {
-                AudioRoutePicker().frame(width: 44, height: 44).accessibilityLabel("选择耳机输出")
-            }
+            .font(.footnote.weight(.medium)).frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+        } else {
             ListeningProgressButton(notebook: model.notebook) { showNotebook = true }
         }
-        .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
         if !model.isRunning && !model.replayMessage.isEmpty {
             Text(model.replayMessage).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -581,19 +652,21 @@ struct ContentView: View {
     }
 
     private var controls: some View {
-        VStack(spacing: 8) {
-            if let notice = model.replayNotice, model.isRunning {
-                Text(notice).font(.footnote).foregroundStyle(AudioTheme.secondary)
-            }
-            if model.replayingWhileListening {
-                AdaptiveRow {
-                    Label("听译中 · " + model.replayMessage, systemImage: "headphones")
-                        .font(.footnote).foregroundStyle(AudioTheme.accent)
-                    Button("回到实时") { model.stopReplay() }
-                        .font(.footnote.weight(.semibold)).frame(minHeight: 44)
-                        .accessibilityHint("停止回听，继续播放近期译音")
+        VStack(spacing: AudioTheme.statusGap) {
+            VStack(spacing: 4) {
+                if let notice = model.replayNotice, model.isRunning {
+                    Text(notice).font(.footnote).foregroundStyle(AudioTheme.secondary)
                 }
-            } else if !typeSize.isAccessibilitySize { dockDetails }
+                if model.replayingWhileListening {
+                    AdaptiveRow {
+                        Label("听译中 · " + model.replayMessage, systemImage: AirLiveSymbol.headphoneOutput.rawValue)
+                            .font(.footnote).foregroundStyle(AudioTheme.accent)
+                        Button("回到实时") { model.stopReplay() }
+                            .font(.footnote.weight(.semibold)).frame(minHeight: 44)
+                            .accessibilityHint("停止回听，继续播放近期译音")
+                    }
+                } else if !typeSize.isAccessibilitySize { dockDetails }
+            }
             HStack(spacing: 12) {
                 Button {
                     if model.dialogueOwnsAudio {
@@ -605,8 +678,7 @@ struct ContentView: View {
                         model.stopReplay()
                     } else { requestStart() }
                 } label: {
-                    AudioActionLabel(title: primaryTitle, symbol: model.dialogueOwnsAudio ? .conversation : model.isRunning || model.isBusy ? .pause : model.isReplaying ? .stop : .start,
-                             level: model.inputLevel, listening: model.inputActive)
+                    AudioActionLabel(title: primaryTitle, symbol: primarySymbol)
                 }
                 .buttonStyle(.plain)
                 if !model.dialogueOwnsAudio && (model.isRunning || model.isBusy || model.isReplaying || !model.captions.isEmpty) {
@@ -625,8 +697,14 @@ struct ContentView: View {
                 }
             }
         }
-        .padding(.horizontal, 18).padding(.bottom, 6)
-        .padding(.top, 4)
+        .audioDock()
+    }
+
+    private var primarySymbol: AirLiveSymbol {
+        if model.dialogueOwnsAudio { return .conversation }
+        if model.isRunning || model.isBusy { return .pause }
+        if model.isReplaying { return .stop }
+        return model.state == .paused ? .start : .listen
     }
 
     private var primaryTitle: String {
@@ -648,12 +726,6 @@ struct ContentView: View {
     private func requestStart() {
         let request = currentStart
         pendingStart = request
-        if request.profile.allowsStart(approved: nil) { begin() }
-        else { askRemoteStart = true }
-    }
-
-    private func begin() {
-        guard let request = pendingStart, request == currentStart else { return }
         model.stopReplay()
         guard model.source != model.target else { showSettings = true; return }
         if model.resourcesReady { pendingStart = nil; model.start(approved: request.profile) }
@@ -674,7 +746,7 @@ struct ContentView: View {
     private func continueAfterPreparationIfReady() {
         guard startAfterPreparation, model.state == .idle else { return }
         startAfterPreparation = false
-        guard let request = pendingStart, request == currentStart else { requestStart(); return }
+        guard let request = pendingStart, request == currentStart else { pendingStart = nil; return }
         guard model.resourcesReady else { pendingStart = nil; return }
         pendingStart = nil
         model.start(approved: request.profile)

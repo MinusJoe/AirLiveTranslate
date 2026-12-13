@@ -88,7 +88,7 @@ struct VisualTranslationView: View {
                         ForEach(job.blocks) { block in row(block, proxy: proxy) }
                     }
                 }
-                .padding(.horizontal, 18).padding(.vertical, 14)
+                .padding(.horizontal, AudioTheme.pageInset).padding(.vertical, 14)
             }
             .scrollDisabled(selecting)
             .safeAreaInset(edge: .bottom) { controls }
@@ -127,7 +127,7 @@ struct VisualTranslationView: View {
                 }
             }.ignoresSafeArea()
         }
-        .sheet(item: $edit) { block in
+        .audioSheet(item: $edit) { block in
             VisualBlockEditor(block: block) { text in job.correct(id: block.id, text: text) }
         }
         .fileExporter(isPresented: $job.exporting, document: job.exportFile, contentType: job.exportFormat.type,
@@ -242,11 +242,11 @@ struct VisualTranslationView: View {
                     ProgressView(value: job.progress).progressViewStyle(.linear)
                 }
                 Button("取消") { job.stop(); workspace.resetContext() }.buttonStyle(.bordered)
-            }.padding(14).glassSurface(in: RoundedRectangle(cornerRadius: 19), role: .panel).padding(.horizontal, 16)
+            }.padding(AudioTheme.cardInset).glassSurface(in: AudioTheme.cardShape, role: .panel).audioDock()
         } else if !selecting && !job.blocks.isEmpty && !job.complete {
             Button { job.translate(using: workspace) } label: {
                 AudioActionLabel(title: job.hasProgress ? "继续翻译" : "开始翻译", symbol: .languages)
-            }.buttonStyle(.plain).padding(.horizontal, 18).padding(.bottom, 4)
+            }.buttonStyle(.plain).audioDock()
         }
     }
 
@@ -290,7 +290,7 @@ struct VisualTranslationView: View {
                     }
                     Spacer()
                     Button { showLabels.toggle() } label: {
-                        Image(systemName: showLabels ? "eye" : "eye.slash").frame(width: 44, height: 44)
+                        Image(systemName: showLabels ? "eye" : "eye.slash").frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
                     }.accessibilityLabel(showLabels ? "查看原图" : "显示译文与文字区域")
                 }.disabled(job.busy)
             }
@@ -343,11 +343,11 @@ struct VisualTranslationView: View {
                     workspace.notice = ""
                     workspace.speak(block.translated, language: workspace.target)
                     job.notice = workspace.notice
-                } label: { Label("朗读译文", systemImage: "speaker.wave.2") }.disabled(!listener.canConfigure)
+                } label: { Label("朗读译文", systemImage: AirLiveSymbol.speaker.rawValue) }.disabled(!listener.canConfigure)
                 Button { workspace.stopVoice() } label: { Label("停止朗读", systemImage: "stop.circle") }
             }
         } label: {
-            Image(airLive: .sentenceDetails).font(.title3).frame(width: 44, height: 44)
+            Image(airLive: .sentenceDetails).font(.title3).frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
         }
         .accessibilityLabel("\(block.label)操作").disabled(selecting)
     }

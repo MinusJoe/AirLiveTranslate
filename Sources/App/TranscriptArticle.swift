@@ -58,7 +58,7 @@ struct TranscriptLayoutTags: View {
                 } label: {
                     HStack(spacing: 3) {
                         if selected && differentiateWithoutColor {
-                            Image(systemName: "checkmark").accessibilityHidden(true)
+                            Image(airLive: .confirm).accessibilityHidden(true)
                         }
                         Text(item.title)
                     }
@@ -156,7 +156,7 @@ struct TranscriptParagraphView<Row: Identifiable, Detail: View, Accessory: View>
             expanded.toggle()
         } label: {
             Image(airLive: expanded ? .collapseDetails : .sentenceDetails)
-                .font(.subheadline.weight(.medium)).frame(width: 44, height: 44)
+                .font(.subheadline.weight(.medium)).frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain).foregroundStyle(AudioTheme.secondary)

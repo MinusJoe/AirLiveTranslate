@@ -113,12 +113,12 @@ struct TranslationCheckRow: View {
                     }.font(.footnote).buttonStyle(.borderless).frame(minHeight: 44)
                 }
                 if let replayOriginal {
-                    Button(action: replayOriginal) { Label("回听原声", systemImage: "waveform") }
+                    Button(action: replayOriginal) { Label("回听原声", systemImage: AirLiveSymbol.listen.rawValue) }
                         .font(.footnote).buttonStyle(.borderless).frame(minHeight: 44)
                 }
             }
-            .padding(12).frame(maxWidth: .infinity, alignment: .leading)
-            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 14))
+            .padding(AudioTheme.rowInset).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.quaternary.opacity(0.6), in: AudioTheme.cardShape)
         }
     }
 

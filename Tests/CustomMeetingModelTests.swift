@@ -63,7 +63,17 @@ private final class MeetingMockService: URLProtocol, @unchecked Sendable {
             let streaming = body["stream"] as? Bool == true
             let acceptsEvents = request.value(forHTTPHeaderField: "Accept")?.contains("text/event-stream") == true
             let prompt = (body["instructions"] as? String) ?? messages?.first?["content"] ?? ""
-            if path.hasPrefix("/whole/"), !streaming, !acceptsEvents, body["stream"] as? Bool == false {
+            if path.hasPrefix("/probe/"), body["stream"] as? Bool == false, !acceptsEvents,
+               (body["input"] as? String ?? messages?.last?["content"]) == "Could I check out at noon?",
+               prompt.contains("from en into zh-Hans"), !prompt.contains("PRIVATE"),
+               body["credentialSlot"] == nil {
+                let value = "我可以在中午退房吗？"
+                if path == "/probe/responses" {
+                    json = ["status":"completed","output":[["type":"message","content":[["type":"output_text","text":value]]]]]
+                } else if path == "/probe/chat/completions" {
+                    json = ["choices":[["finish_reason":"stop","message":["content":value]]]]
+                } else { status = 404 }
+            } else if path.hasPrefix("/whole/"), !streaming, !acceptsEvents, body["stream"] as? Bool == false {
                 let input = body["input"] as? String ?? messages?.last?["content"] ?? ""
                 let value = "<think>private</think>译文"
                 if path == "/whole/responses" {
@@ -454,6 +464,28 @@ final class CustomMeetingModelTests: XCTestCase {
             do { _ = try await api.findings(for: chunk); XCTFail("Expected explicit failure") }
             catch { XCTAssertFalse(error.localizedDescription.contains("fixture-only")) }
         }
+    }
+
+    func testProviderProbeUsesOnlyFixedSentenceAndReportsFailures() async throws {
+        for kind in MeetingAPI.allCases {
+            let api = client(kind, base: "https://example.invalid/probe")
+            defer { api.session.invalidateAndCancel() }
+            let reply = try await api.testTranslation()
+            XCTAssertEqual(reply, "我可以在中午退房吗？")
+        }
+        let invalid = client(base: "https://example.invalid/probe", key: "invalid")
+        defer { invalid.session.invalidateAndCancel() }
+        do {
+            _ = try await invalid.testTranslation()
+            XCTFail("Invalid credentials must never report a successful trial")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("401")) }
+    }
+
+    func testModelIDValidation() {
+        XCTAssertTrue(MeetingConnection.validModelID("org/model-v1"))
+        XCTAssertFalse(MeetingConnection.validModelID(" "))
+        XCTAssertFalse(MeetingConnection.validModelID("bad\nid"))
+        XCTAssertFalse(MeetingConnection.validModelID(String(repeating: "a", count: 257)))
     }
 
     func testTranslationUsesOnlyTextInBothProtocols() async throws {

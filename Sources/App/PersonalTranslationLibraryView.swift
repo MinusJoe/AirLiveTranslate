@@ -114,15 +114,15 @@ struct PersonalTranslationLibraryView: View {
                                                         original: "", corrected: "", translated: "")
                     }
                     Button("导入 JSON", systemImage: "square.and.arrow.down") { importing = true }
-                    Button("导出 JSON", systemImage: "square.and.arrow.up") { warning = true }
+                    Button("导出 JSON", systemImage: AirLiveSymbol.exportFile.rawValue) { warning = true }
                         .disabled(library.memory.entries.isEmpty)
-                } label: { Image(systemName: "ellipsis.circle") }
+                } label: { Image(airLive: .more) }
                 .accessibilityLabel("管理翻译记忆")
                 .disabled(incoming != nil || library.storageError != nil)
             }
         }
-        .sheet(item: $edit) { item in PersonalMemoryEditor(entry: item) }
-        .sheet(item: $preview) { value in
+        .audioSheet(item: $edit) { item in PersonalMemoryEditor(entry: item) }
+        .audioSheet(item: $preview) { value in
             PersonalMemoryImportView(imported: value.memory) { message in notice = message }
         }
         .confirmationDialog("删除这条翻译记忆？", isPresented: Binding(
@@ -277,7 +277,7 @@ private struct PersonalMemoryEditor: View {
                 } footer: { Text("仅在原文或修订完全相同时复用。请核对数字、人名和否定含义。每项最多 4000 字。") }
                 if !errorText.isEmpty { Text(errorText).font(.footnote) }
             }
-            .navigationTitle(entry.original.isEmpty ? "添加记忆" : "编辑记忆").navigationBarTitleDisplayMode(.inline)
+            .audioList().navigationTitle(entry.original.isEmpty ? "添加记忆" : "编辑记忆").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {

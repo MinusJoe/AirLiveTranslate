@@ -35,7 +35,7 @@ struct LivePlaybackMenu: View {
             Button("停止回听", systemImage: "stop.fill", role: .destructive) { model.stopReplay() }
         }
         if model.hasOriginal(caption) {
-            Button("回听原声", systemImage: "waveform") {
+            Button("回听原声", systemImage: AirLiveSymbol.listen.rawValue) {
                 model.requestListeningReplay(caption.id, mode: .original)
             }
             if model.canReplay(caption) {
@@ -48,7 +48,7 @@ struct LivePlaybackMenu: View {
             }
         }
         if model.canReplay(caption) {
-            Button("回听完整译音", systemImage: "speaker.wave.2.fill") {
+            Button("回听完整译音", systemImage: AirLiveSymbol.speaker.rawValue) {
                 model.requestListeningReplay(caption.id, mode: .translation)
             }
         }

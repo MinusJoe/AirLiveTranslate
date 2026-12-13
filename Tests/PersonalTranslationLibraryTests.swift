@@ -131,6 +131,13 @@ final class PersonalTranslationLibraryTests: XCTestCase {
         XCTAssertEqual(result, stored.translated)
         XCTAssertTrue(workspace.personalMatch?.isExact == true)
         XCTAssertNil(workspace.disclosure)
+        workspace.saveHistory = false
+        workspace.input = stored.original
+        XCTAssertNil(workspace.prepareDualText())
+        let deadline = ContinuousClock.now.advanced(by: .seconds(1))
+        while workspace.working && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertEqual(workspace.result, stored.translated)
+        XCTAssertNil(workspace.disclosure)
         let glossary = VocabularyTerm(from: .english, to: .chinese, term: stored.original, equivalent: "术语优先")
         TranslationPreferences(terms: [glossary]).save(defaults)
         let pool = TextTranslationPool(client: model(), defaults: defaults, use: .dialogue, personalLibrary: library)

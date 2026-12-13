@@ -28,6 +28,18 @@ struct TranslationComparison: Equatable {
     static let maximum = 3
     private(set) var targets: [ComparisonTarget] = [.local]
 
+    /// Inline dual translation targets exactly the selected text service and Apple.
+    /// A saved provider elsewhere in the catalog does not opt text into sending.
+    static func textPair(in catalog: ModelCatalog, localOnly: Bool) -> Self? {
+        guard let remote = catalog.profile(for: .text, localOnly: localOnly).connection,
+              let provider = ComparisonTarget.candidates(in: catalog).first(where: { $0.connection == remote }) else {
+            return nil
+        }
+        var selection = Self()
+        selection.toggle(provider)
+        return selection
+    }
+
     mutating func toggle(_ option: ComparisonTarget) {
         if let index = targets.firstIndex(where: { $0.connection == option.connection }) {
             targets.remove(at: index)

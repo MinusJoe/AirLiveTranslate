@@ -72,6 +72,7 @@ final class AudioController {
     private var requiresFarField: Bool { fieldPolicy == .required }
     private var micNegotiation = AutomaticMicNegotiation(requestingFarField: false)
     private var partnerSpeaker = false
+    private var pronunciationRoute: PronunciationRoute?
     private var selectedSide: OutputSide = .both
     private var playbackGeneration = UUID()
     private var routeGeneration = UUID()
@@ -316,6 +317,45 @@ final class AudioController {
             try await Task.sleep(for: .milliseconds(100))
         }
         throw PipelineError.message("未能启用 iPhone 内置麦克风，请检查输入设备后重试。" + routeSummary())
+    }
+
+    /// Private listening and conversation replies have separate routing policies.
+    /// For standalone pronunciation, respect the system's active media output.
+    func configurePronunciation(requestedHeadphones: Bool,
+                                onRouteFailure: @escaping @MainActor (String) -> Void) async throws {
+        try Task.checkCancellation()
+        stop()
+        observeSession()
+        try session.setCategory(.playback, mode: .spokenAudio, options: [])
+        try session.setActive(true)
+        ownsActiveSession = true
+        // Bluetooth may briefly report the speaker while leaving HFP. Do not
+        // schedule audio on it if a private output was present at tap time.
+        if requestedHeadphones {
+            for _ in 0..<10 {
+                if Self.headphonesSelected { break }
+                try await Task.sleep(for: .milliseconds(75))
+                try checkSession()
+            }
+        }
+        try Task.checkCancellation()
+        let outputs = session.currentRoute.outputs
+        guard outputs.count == 1, let port = outputs.first,
+              let route = PronunciationRoute(requestedHeadphones: requestedHeadphones,
+                                             outputID: port.uid, headphones: Self.isHeadphone(port),
+                                             phoneSpeaker: port.portType == .builtInSpeaker) else {
+            throw PipelineError.message("音频输出已变化。请在控制中心选择耳机或 iPhone 后再朗读。")
+        }
+        pronunciationRoute = route
+        expectedOutputUID = port.uid
+        selectedSide = .both
+        snapshot = inspectRoute()
+        try configureOutputGraph()
+        try validateRoute()
+        engine.prepare()
+        try engine.start()
+        try validateRoute()
+        observeRoute(onFailure: onRouteFailure)
     }
 
     /// Output-only routing for replay or for translation over another app's audio.
@@ -823,6 +863,7 @@ final class AudioController {
         expectedHardwareOutput = nil
         expectedInputUID = nil
         expectedOutputUID = nil
+        pronunciationRoute = nil
         captureRequired = false
         mixingSourcePlayback = false
         phoneInputOnly = false
@@ -1025,6 +1066,15 @@ final class AudioController {
     private func validateRoute() throws {
         try checkSession()
         let route = session.currentRoute
+        if let pronunciationRoute {
+            guard !captureRequired, session.category == .playback, route.outputs.count == 1,
+                  let port = route.outputs.first,
+                  pronunciationRoute.accepts(outputID: port.uid, headphones: Self.isHeadphone(port),
+                                              phoneSpeaker: port.portType == .builtInSpeaker) else {
+                throw PipelineError.message("朗读设备已切换，已停止播放。")
+            }
+            return
+        }
         if phoneInputOnly {
             guard captureRequired, session.category == .record, route.inputs.count == 1,
                   let mic = route.inputs.first, mic.portType == .builtInMic, mic.uid == expectedInputUID else {

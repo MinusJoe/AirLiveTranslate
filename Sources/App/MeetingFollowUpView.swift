@@ -39,14 +39,14 @@ struct MeetingFollowUpView: View {
                 TextField("主题", text: $subject).font(.headline)
                 TextEditor(text: $draft).font(.body).frame(minHeight: 240)
                 ShareLink(item: draft, subject: Text(subject)) {
-                    Label("分享草稿", systemImage: "square.and.arrow.up")
+                    Label("分享草稿", systemImage: AirLiveSymbol.exportFile.rawValue)
                 }.disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             } header: { Text("跟进邮件草稿") } footer: {
                 Text("按当前总结整理，未发送给任何人。离开此页后不保留草稿。")
             }.surfaceRow()
         }
         .audioList().navigationTitle("会议跟进").navigationBarTitleDisplayMode(.inline)
-        .sheet(item: $selected) { item in MeetingCalendarDraft(action: item) }
+        .audioSheet(item: $selected) { item in MeetingCalendarDraft(action: item) }
     }
 }
 
@@ -68,7 +68,7 @@ private struct MeetingCalendarDraft: View {
                 }
                 Button("在日历中核对") { editor = true }
             }
-            .navigationTitle("选择跟进时间").navigationBarTitleDisplayMode(.inline)
+            .audioList().navigationTitle("选择跟进时间").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
         }
         .sheet(isPresented: $editor) {

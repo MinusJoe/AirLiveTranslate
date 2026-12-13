@@ -16,6 +16,23 @@ struct RoutePortIdentity: Equatable {
     }
 }
 
+/// A manual read-aloud can start on the phone. It may never fall through to
+/// the phone if headphones were selected when the button was tapped.
+struct PronunciationRoute: Equatable {
+    let outputID: String
+    let headphones: Bool
+
+    init?(requestedHeadphones: Bool, outputID: String, headphones: Bool, phoneSpeaker: Bool) {
+        guard !outputID.isEmpty, headphones || (phoneSpeaker && !requestedHeadphones) else { return nil }
+        self.outputID = outputID
+        self.headphones = headphones
+    }
+
+    func accepts(outputID: String, headphones: Bool, phoneSpeaker: Bool) -> Bool {
+        self.outputID == outputID && self.headphones == headphones && (headphones || phoneSpeaker)
+    }
+}
+
 struct CaptureRouteIdentity: Equatable {
     let input: String
     let output: String

@@ -68,14 +68,14 @@ struct TranslationHistoryView: View {
                         Toggle("保存历史", isOn: $workspace.saveHistory)
                         Toggle("仅搜索会议记录", isOn: $meetingsOnly)
                         Button("清空未收藏的记录", role: .destructive) { clearing = true }
-                    } label: { Image(systemName: "ellipsis.circle") }
+                    } label: { Image(airLive: .more) }
                 }
             }
             .confirmationDialog("清空未收藏的翻译记录？", isPresented: $clearing, titleVisibility: .visible) {
                 Button("清空记录", role: .destructive) { workspace.remove() }
                 Button("取消", role: .cancel) {}
             }
-            .sheet(isPresented: $review) {
+            .audioSheet(isPresented: $review) {
                 VocabularyReview(workspace: workspace, deck: deck)
             }
     }
@@ -145,7 +145,7 @@ private struct TranslationRecordDetail: View {
                 Text(label ?? language?.localizedName ?? "自动识别").font(AudioTheme.meta)
                 Spacer()
                 Button { workspace.speak(text, language: language ?? workspace.detectLanguage(text)) } label: {
-                    Label("朗读", systemImage: "speaker.wave.2")
+                    Label("朗读", systemImage: AirLiveSymbol.speaker.rawValue)
                 }
                 Button { workspace.stopVoice() } label: { Label("停止", systemImage: "stop.circle") }
                 ShareLink(item: text)
@@ -191,7 +191,7 @@ private struct SaveVocabularyView: View {
                         Text(selected).font(.headline)
                         Spacer()
                         Button { workspace.speak(selected, language: from) } label: {
-                            Image(systemName: "speaker.wave.2")
+                            Image(airLive: .speaker)
                         }.buttonStyle(.borderless).accessibilityLabel("发音")
                     }
                     TextField("填写释义", text: $translation)
@@ -275,7 +275,7 @@ private struct VocabularyReview: View {
                         VStack(alignment: .leading, spacing: 16) {
                             Text(item.original).font(.headline)
                             Button { workspace.speak(item.original, language: item.source.flatMap(AppLanguage.init(rawValue:))) } label: {
-                                Label("听发音", systemImage: "speaker.wave.2")
+                                Label("听发音", systemImage: AirLiveSymbol.speaker.rawValue)
                             }
                             if revealed {
                                 Divider()
@@ -292,7 +292,7 @@ private struct VocabularyReview: View {
                     }.buttonStyle(.glassProminent)
                 }
             }.padding().audioPage().navigationTitle("复习收藏").navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("关闭") { dismiss() } } }
+                .toolbar { ToolbarItem(placement: .cancellationAction) { AudioCloseButton { dismiss() } } }
         }.onAppear { workspace.notice = "" }.onDisappear { workspace.stopVoice() }
     }
 }

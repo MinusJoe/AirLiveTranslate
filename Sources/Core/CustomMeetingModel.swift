@@ -14,6 +14,11 @@ struct MeetingConnection: Codable, Hashable, Sendable {
     // A reference to the iPhone keychain entry. The wire protocol builds its payload explicitly.
     var credentialSlot: ModelCredentialSlot?
 
+    static func validModelID(_ value: String) -> Bool {
+        let id = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !id.isEmpty && id.count <= 256 && !id.contains(where: \.isNewline)
+    }
+
     func endpoint() throws -> URL {
         let input = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var parts = URLComponents(string: input), parts.scheme?.lowercased() == "https",
@@ -101,11 +106,23 @@ struct CustomMeetingModel: Sendable {
         return json
     }
 
+    /// This probe deliberately has no transcript, glossary or user prompt input.
+    static let testSentence = "Could I check out at noon?"
+
+    func testTranslation() async throws -> String {
+        let reply = try await translate(Self.testSentence, from: .english, to: .chinese)
+        let text = reply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, text != Self.testSentence else {
+            throw PipelineError.message("服务已响应，但未返回可用译文。请核对模型和协议。")
+        }
+        return text
+    }
+
     func listModels() async throws -> [String] {
         let result = try await call("models")
         guard let rows = result["data"] as? [[String: Any]] else { throw PipelineError.message("响应中缺少模型列表。可手动填写模型 ID。") }
         return Set(rows.compactMap { ($0["id"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }).sorted()
+            .filter(MeetingConnection.validModelID)).sorted()
     }
 
     private static let instructions = """

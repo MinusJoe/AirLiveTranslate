@@ -263,7 +263,7 @@ struct TravelPackView: View {
                 }
                 if !prep.note.isEmpty { Text(prep.note).font(.footnote).foregroundStyle(.secondary) }
                 if missingVoices.isEmpty {
-                    Label("双语朗读声音可用", systemImage: "speaker.wave.2").font(.footnote)
+                    Label("双语朗读声音可用", systemImage: AirLiveSymbol.speaker.rawValue).font(.footnote)
                 } else {
                     Label("未找到\(missingVoices.map(\.localizedName).joined(separator: "、"))朗读声音。文字翻译仍可用，请在系统设置中安装语音。",
                           systemImage: "speaker.slash").font(.footnote).foregroundStyle(.secondary)
@@ -352,7 +352,7 @@ private struct TravelPhraseList: View {
                     Text(phrase.foreign).captionLine().textSelection(.enabled)
                     Button {
                         workspace.speak(phrase.foreign, language: language)
-                    } label: { Label("朗读", systemImage: "speaker.wave.2") }.buttonStyle(.borderless)
+                    } label: { Label("朗读", systemImage: AirLiveSymbol.speaker.rawValue) }.buttonStyle(.borderless)
                 }.padding(.vertical, 4).surfaceRow()
             }
             if !workspace.notice.isEmpty { Text(workspace.notice).font(.footnote) }

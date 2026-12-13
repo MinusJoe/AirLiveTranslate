@@ -185,7 +185,7 @@ final class DialogueListeningTests: XCTestCase {
 
     #if os(iOS)
     @MainActor
-    func testFreshLocalDialogueSkipsConfirmationButRecordsAndOnlineTextRemainProtected() throws {
+    func testFreshDialogueUsesSelectedProfileDirectlyButReplacementStillNeedsConfirmation() throws {
         let suite = "DuoWave.DirectStart." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -196,7 +196,8 @@ final class DialogueListeningTests: XCTestCase {
         XCTAssertTrue(DialogueCoordinator.StartRequest(profile: fresh.profile, replacing: UUID()).needsConfirmation)
         let online = TranslationProfile(connection: MeetingConnection(baseURL: "https://example.invalid/v1", model: "fast"),
                                         instructions: "", automaticFallback: true)
-        XCTAssertTrue(DialogueCoordinator.StartRequest(profile: online, replacing: nil).needsConfirmation)
+        XCTAssertFalse(DialogueCoordinator.StartRequest(profile: online, replacing: nil).needsConfirmation)
+        XCTAssertTrue(DialogueCoordinator.StartRequest(profile: online, replacing: UUID()).needsConfirmation)
         coordinator.start(approved: fresh.profile, replacing: UUID())
         XCTAssertEqual(coordinator.phase, .idle)
         XCTAssertFalse(listener.dialogueOwnsAudio)

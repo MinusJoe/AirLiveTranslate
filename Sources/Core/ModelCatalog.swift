@@ -56,6 +56,13 @@ struct ModelKeyLocation: Codable, Equatable {
     let slot: ModelCredentialSlot
 }
 
+/// Keep the resolved choices for existing readers. A nil choice means local,
+/// while membership in overrides distinguishes pinned-local from following.
+struct ModelDefaults: Codable, Equatable {
+    var choice: ModelChoice?
+    var overrides: Set<ModelUse> = []
+}
+
 struct ModelCatalog: Codable, Equatable {
     var services: [SavedModelService] = []
     var choices: [ModelUse: ModelChoice] = [:]
@@ -64,6 +71,36 @@ struct ModelCatalog: Codable, Equatable {
     var wording: [TranslationTool: TranslationWording]?
     var useAutomaticFallback: Bool?
     var travelLocalOnly: Bool?
+    var defaults: ModelDefaults?
+
+    /// Earlier catalogs only persisted the effective uses. Preserve their
+    /// destinations, including local-only uses, without sending anything.
+    var sharedDefaults: ModelDefaults {
+        if let defaults { return defaults }
+        let baseline = choices[.live]
+        let independent = ModelUse.allCases.filter { choices[$0] != baseline }
+        return ModelDefaults(choice: baseline, overrides: Set(independent))
+    }
+
+    var overrideCount: Int { sharedDefaults.overrides.count + (toolRoutes?.count ?? 0) }
+
+    func followsDefault(_ use: ModelUse) -> Bool { !sharedDefaults.overrides.contains(use) }
+
+    mutating func changeDefault(_ choice: ModelChoice?) throws {
+        var state = sharedDefaults
+        state.choice = try normalized(choice)
+        for use in ModelUse.allCases where !state.overrides.contains(use) {
+            choices[use] = state.choice
+        }
+        defaults = state
+    }
+
+    mutating func followDefault(_ use: ModelUse) {
+        var state = sharedDefaults
+        state.overrides.remove(use)
+        choices[use] = state.choice
+        defaults = state
+    }
 
     var assignment: ModelAssignment {
         guard toolRoutes?.isEmpty != false else { return .separate }
@@ -82,6 +119,9 @@ struct ModelCatalog: Codable, Equatable {
     func refreshedModels(for id: UUID, listed: [String]) -> [String] {
         let known = services.first { $0.id == id }?.manualModels ?? []
         var retained = Set(listed + known)
+        if let choice = sharedDefaults.choice, choice.serviceID == id, let model = choice.model {
+            retained.insert(model)
+        }
         for choice in choices.values where choice.serviceID == id {
             if let model = choice.model { retained.insert(model) }
         }
@@ -93,7 +133,7 @@ struct ModelCatalog: Codable, Equatable {
         return retained.filter { !$0.isEmpty }.sorted()
     }
 
-    mutating func select(_ choice: ModelChoice?, for uses: [ModelUse]) throws {
+    private mutating func normalized(_ choice: ModelChoice?) throws -> ModelChoice? {
         var selected = choice
         if let choice {
             guard let index = services.firstIndex(where: { $0.id == choice.serviceID }) else {
@@ -101,13 +141,25 @@ struct ModelCatalog: Codable, Equatable {
             }
             if let model = choice.model {
                 let id = model.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !id.isEmpty else { throw PipelineError.message("模型 ID 不能为空。") }
+                guard MeetingConnection.validModelID(id) else { throw PipelineError.message("请输入有效的模型 ID。") }
                 services[index].rememberIfUnlisted(id)
                 selected = ModelChoice(serviceID: choice.serviceID, model: id)
             }
         }
+        return selected
+    }
+
+    mutating func select(_ choice: ModelChoice?, for uses: [ModelUse]) throws {
+        let selected = try normalized(choice)
+        var state = sharedDefaults
         for use in uses { choices[use] = selected }
-        if Set(uses) == Set(ModelUse.allCases) { toolRoutes = nil }
+        if Set(uses) == Set(ModelUse.allCases) {
+            state = ModelDefaults(choice: selected)
+            toolRoutes = nil
+        } else {
+            state.overrides.formUnion(uses)
+        }
+        defaults = state
     }
 
     func connection(for use: ModelUse) -> MeetingConnection? {

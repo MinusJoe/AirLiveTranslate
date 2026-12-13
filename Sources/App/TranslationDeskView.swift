@@ -6,31 +6,25 @@ struct TranslationDeskView: View {
     @EnvironmentObject private var services: MeetingModelPreferences
     @FocusState private var editing: Bool
     @State private var compare = false
+    @EnvironmentObject private var listener: TranslationViewModel
+    @StateObject private var paired = ComparisonRunner()
+    @AppStorage("desk.dualTranslation") private var wantsDual = false
+    @Environment(\.scenePhase) private var scenePhase
     @State private var repair: RepairSelection?
     @Environment(\.airLiveTypeface) private var face
     @AppStorage(CaptionSize.key) private var points = CaptionSize.standard
     @ScaledMetric(relativeTo: .body) private var bodySize: CGFloat = 17
-    @Environment(\.dynamicTypeSize) private var type
+    private enum Destination: Hashable {
+        case liveCamera, screenshot, media, terms, memory, travel, models
+    }
+    @State private var destination: Destination?
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 12) {
                 workspace.languageBar(forText: true)
                 inputCard
-                HStack(spacing: 10) {
-                    TranslationToolMenu(workspace: workspace, tool: .text).disabled(workspace.working)
-                    Spacer(minLength: 4)
-                    sceneMenu
-                    if !workspace.preferLocal && !services.travelLocalOnly && !services.catalog.services.isEmpty {
-                        Button {
-                            editing = false
-                            compare = true
-                        } label: {
-                            Label("对比", systemImage: "rectangle.split.2x1")
-                                .fixedSize(horizontal: true, vertical: false).frame(minWidth: 44, minHeight: 44)
-                        }.accessibilityLabel("对比翻译")
-                            .disabled(workspace.working || workspace.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
-                }.font(.footnote.weight(.medium))
+                translationOptions
+                if !paired.rows.isEmpty { pairedResults }
                 if !workspace.partial.isEmpty {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(workspace.result.isEmpty ? "模型翻译中" : "正在回译")
@@ -48,41 +42,57 @@ struct TranslationDeskView: View {
                         }
                     }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
                 }
-                GlassEffectContainer(spacing: 4) {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: type.isAccessibilitySize ? 126 : 86), spacing: 9)], spacing: 9) {
-                        importTile("实时相机", "viewfinder.circle", .liveCamera)
-                        importTile("拍照", "camera", .camera)
-                        importTile("图片", "photo", .photo)
-                        importTile("截图框选", "viewfinder", .screenshot)
-                        importTile("文档", "doc.text", .document)
-                        NavigationLink { MediaTranslationView(workspace: workspace) } label: { tile("音视频", "play.rectangle") }
-                        NavigationLink { TranslationLexiconView(workspace: workspace) } label: { tile("术语库", "character.book.closed") }
-                        NavigationLink { PersonalTranslationLibraryView() } label: { tile("翻译记忆", "books.vertical") }
-                        NavigationLink { TravelPackView(workspace: workspace) } label: { tile("旅行包", "suitcase") }
-                    }
-                    .buttonStyle(.plain)
-                }
                 if !workspace.notice.isEmpty {
                     Text(workspace.notice).font(.footnote).foregroundStyle(AudioTheme.secondary)
                     NavigationLink("查看语种和模型") { ModelCenterDestination() }.font(.footnote)
                 }
-            }.padding(.horizontal, 16).padding(.vertical, 8)
+                if !editing { shortcuts }
+            }.padding(.horizontal, AudioTheme.pageInset).padding(.vertical, 8)
         }
         .navigationTitle("翻译").navigationBarTitleDisplayMode(.inline)
         .audioPage().scrollDismissesKeyboard(.interactively)
-        .sheet(isPresented: $compare) { TranslationComparisonView(workspace: workspace) }
-        .sheet(item: $repair) { item in CaptionRepairView(selection: item, workspace: workspace) }
+        .navigationDestination(item: $destination) { next in
+            switch next {
+            case .liveCamera: VisualTranslationView(workspace: workspace, mode: .liveCamera)
+            case .screenshot: VisualTranslationView(workspace: workspace, mode: .screenshot)
+            case .media: MediaTranslationView(workspace: workspace)
+            case .terms: TranslationLexiconView(workspace: workspace)
+            case .memory: PersonalTranslationLibraryView()
+            case .travel: TravelPackView(workspace: workspace)
+            case .models: ModelCenterDestination(showServices: true)
+            }
+        }
+        .audioSheet(isPresented: $compare) { TranslationComparisonView(workspace: workspace) }
+        .audioSheet(item: $repair) { item in CaptionRepairView(selection: item, workspace: workspace) }
         .onChange(of: services.catalog.profile(for: .text, localOnly: workspace.preferLocal)) { _, _ in
+            clearPair()
             workspace.routeChanged(.text)
         }
-        .onDisappear { workspace.cancelText(); workspace.stopVoice() }
+        .onChange(of: workspace.input) { _, _ in clearPair() }
+        .onChange(of: workspace.source) { _, _ in clearPair() }
+        .onChange(of: workspace.target) { _, _ in clearPair() }
+        .onChange(of: workspace.preferences) { _, _ in clearPair() }
+        .onChange(of: workspace.preferLocal) { _, _ in clearPair() }
+        .onChange(of: services.catalog) { _, _ in clearPair() }
+        .onChange(of: scenePhase) { _, phase in if phase == .background && paired.running { clearPair() } }
+        .onDisappear { paired.clear(); workspace.cancelText(); workspace.stopVoice() }
         .toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("完成") { editing = false }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink { TranslationPreferencesView(workspace: workspace) } label: {
-                    Image(systemName: "slider.horizontal.3")
+                    Image(airLive: .options)
                 }.accessibilityLabel("翻译偏好")
             }
         }
+    }
+
+    private func clearPair() {
+        guard !paired.rows.isEmpty else { return }
+        paired.clear()
+        workspace.stopVoice()
     }
 
     private var inputCard: some View {
@@ -113,20 +123,21 @@ struct TranslationDeskView: View {
                     toolIcon("xmark.circle")
                 }.accessibilityLabel("清空原文")
                 Button { workspace.speak(workspace.input, language: workspace.source ?? workspace.detectLanguage(workspace.input)) } label: {
-                    toolIcon("speaker.wave.2")
+                    toolIcon(AirLiveSymbol.speaker.rawValue)
                 }.accessibilityLabel("朗读原文")
             }
         }
     }
 
     @ViewBuilder private var translateButton: some View {
-        if workspace.working {
+        if busy {
             HStack(spacing: 6) {
                 ProgressView().controlSize(.small)
-                Button("取消") { workspace.cancelText() }.frame(minHeight: 44)
+                Button("取消") { clearPair(); workspace.cancelText() }.frame(minHeight: AudioTheme.touchTarget)
             }
         } else {
-            Button("翻译") { editing = false; workspace.runText() }
+            Button("翻译") { translateInput() }
+                .accessibilityHint(dualEnabled ? "同时获取本机和模型两份译文" : "翻译原文")
                 .font(.subheadline.weight(.semibold))
                 .buttonStyle(.glassProminent).controlSize(.large)
                 .tint(AudioTheme.button).foregroundStyle(.white)
@@ -146,7 +157,7 @@ struct TranslationDeskView: View {
                 }
             }
             if workspace.detected == workspace.target {
-                Button("换个方向翻译") { workspace.swap(); workspace.runText() }
+                Button("换个方向翻译") { workspace.swap(); translateInput() }
                     .font(.footnote.weight(.medium))
             }
             Text(workspace.result).captionLine().textSelection(.enabled)
@@ -188,17 +199,17 @@ struct TranslationDeskView: View {
     }
 
     private func toolIcon(_ name: String) -> some View {
-        Image(systemName: name).font(.subheadline.weight(.medium)).imageScale(.medium)
-            .frame(width: 44, height: 44).contentShape(Rectangle())
+        Image(systemName: name).font(AudioTheme.icon).imageScale(.medium)
+            .frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget).contentShape(Rectangle())
     }
 
     private var resultTools: some View {
         HStack(spacing: 0) {
             Button { UIPasteboard.general.string = workspace.result } label: { toolIcon("doc.on.doc") }
                 .accessibilityLabel("复制译文")
-            Button { workspace.speak(workspace.result, language: workspace.target) } label: { toolIcon("speaker.wave.2") }
+            Button { workspace.speak(workspace.result, language: workspace.target) } label: { toolIcon(AirLiveSymbol.speaker.rawValue) }
                 .accessibilityLabel("朗读译文")
-            Button { workspace.stopVoice() } label: { toolIcon("stop.circle") }.accessibilityLabel("停止朗读")
+            Button { workspace.stopVoice() } label: { toolIcon(AirLiveSymbol.stop.rawValue) }.accessibilityLabel("停止朗读")
             Button {
                 workspace.record(workspace.input.trimmingCharacters(in: .whitespacesAndNewlines), translated: workspace.result, kind: .text, detected: workspace.detected, favorite: true)
             } label: { toolIcon("star") }.accessibilityLabel("收藏译文")
@@ -217,16 +228,197 @@ struct TranslationDeskView: View {
             .fixedSize(horizontal: true, vertical: false).disabled(workspace.working)
     }
 
-    private func tile(_ title: String, _ symbol: String) -> some View {
-        VStack(spacing: 6) {
-            Image(systemName: symbol).font(.headline.weight(.medium)).foregroundStyle(AudioTheme.accent)
-            Text(title).font(.footnote.weight(.medium)).multilineTextAlignment(.center)
-        }.frame(maxWidth: .infinity, minHeight: 60).padding(.vertical, 4)
-            .glassSurface(in: RoundedRectangle(cornerRadius: 17, style: .continuous), role: .tool)
+    private var availablePair: TranslationComparison? {
+        TranslationComparison.textPair(in: services.catalog, localOnly: workspace.preferLocal)
     }
 
-    private func importTile(_ title: String, _ symbol: String, _ mode: VisualImportMode) -> some View {
-        NavigationLink { VisualTranslationView(workspace: workspace, mode: mode) } label: { tile(title, symbol) }
+    private var dualEnabled: Bool { wantsDual && workspace.connection != nil }
+    private var busy: Bool { workspace.working || paired.running }
+    private var hasInput: Bool { !workspace.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    private var translationOptions: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: AudioTheme.itemGap) {
+                TranslationToolMenu(workspace: workspace, tool: .text)
+                    .frame(maxWidth: 156, alignment: .leading).layoutPriority(1)
+                Spacer(minLength: 0)
+                dualControl
+                sceneMenu.fixedSize(horizontal: true, vertical: false)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                TranslationToolMenu(workspace: workspace, tool: .text)
+                AdaptiveRow { dualControl; sceneMenu }
+            }
+        }
+        .font(.footnote.weight(.medium)).disabled(busy)
+    }
+
+    @ViewBuilder private var dualControl: some View {
+        if !workspace.preferLocal && !services.travelLocalOnly {
+            if workspace.connection != nil {
+                Button {
+                    workspace.stopVoice()
+                    paired.clear()
+                    wantsDual.toggle()
+                } label: { dualLabel }
+                .accessibilityValue(dualEnabled ? "已开启" : "已关闭")
+                .accessibilityHint("同时显示 Apple 本机译文和当前模型译文")
+            } else {
+                Menu {
+                    ForEach(services.catalog.services) { service in
+                        Button("本机 + " + service.title + " · " + service.config.model) {
+                            do {
+                                let choice = ModelChoice(serviceID: service.id, model: nil)
+                                try services.configure(.text, route: .provider(choice))
+                                wantsDual = true
+                            } catch { workspace.notice = error.localizedDescription }
+                        }
+                    }
+                    moreItem("添加或管理提供商", AirLiveSymbol.addService.rawValue, .models)
+                } label: { dualLabel }
+            }
+        }
+    }
+
+    private var dualLabel: some View {
+        HStack(spacing: 5) {
+            Image(systemName: dualEnabled ? "checkmark" : "rectangle.split.2x1")
+            Text("双译")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .padding(.horizontal, 10).frame(minHeight: 34)
+        .foregroundStyle(dualEnabled ? Color.white : AudioTheme.accent)
+        .glassSurface(in: Capsule(), role: dualEnabled ? .selection : .tool)
+        .frame(minHeight: AudioTheme.touchTarget).contentShape(Capsule())
+    }
+
+    private func translateInput() {
+        editing = false
+        workspace.stopVoice()
+        paired.clear()
+        guard wantsDual, let selection = availablePair else {
+            workspace.runText()
+            return
+        }
+        guard let input = workspace.prepareDualText() else { return }
+        paired.start(selection, workspace: workspace, text: input.text, from: input.from, to: input.to)
+    }
+
+    @ViewBuilder private var pairedResults: some View {
+        if let request = paired.input {
+            VStack(alignment: .leading, spacing: AudioTheme.rowInset) {
+                ForEach(paired.rows) { row in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            Image(airLive: row.target.connection == nil ? .phoneInput : .cloud)
+                                .accessibilityHidden(true)
+                            Text(verbatim: row.target.name).lineLimit(2).truncationMode(.middle)
+                            Spacer(minLength: 0)
+                            if let seconds = row.seconds {
+                                Text("\(seconds, specifier: "%.2f") 秒").monospacedDigit()
+                            }
+                        }
+                        .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                        switch row.value {
+                        case .waiting:
+                            ProgressView("正在翻译").controlSize(.small).font(.footnote)
+                        case .draft(let text):
+                            Text(verbatim: text).captionLine()
+                            Text("翻译中").font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
+                        case .failure(let reason):
+                            Text(verbatim: reason).font(.footnote).foregroundStyle(AudioTheme.secondary)
+                            if row.target.connection == nil {
+                                NavigationLink("查看本机语言包") { ModelCenterDestination() }.font(.footnote)
+                            }
+                        case .complete(let text):
+                            Text(verbatim: text).captionLine().textSelection(.enabled)
+                            HStack(spacing: 0) {
+                                Button { UIPasteboard.general.string = text } label: { toolIcon("doc.on.doc") }
+                                    .accessibilityLabel("复制" + row.target.name + "译文")
+                                Button { workspace.speak(text, language: request.to) } label: {
+                                    toolIcon(AirLiveSymbol.speaker.rawValue)
+                                }.accessibilityLabel("朗读" + row.target.name + "译文")
+                                Spacer()
+                                Button("采用") {
+                                    guard let selected = row.value.exportable else { return }
+                                    workspace.stopVoice()
+                                    workspace.useComparison(selected, original: request.text, from: request.from,
+                                                            to: request.to, label: row.target.name)
+                                    paired.clear()
+                                }
+                                .font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
+                            }.buttonStyle(.plain).foregroundStyle(AudioTheme.accent)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    if row.id != paired.rows.last?.id { Divider() }
+                }
+            }.captionCard(emphasized: true)
+            HStack {
+                Text("采用后可回译、纠错和收藏").font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                Spacer(minLength: 0)
+                if listener.pronunciationID != nil {
+                    Button("停止朗读") { workspace.stopVoice() }.font(.footnote).frame(minHeight: AudioTheme.touchTarget)
+                }
+            }
+        }
+    }
+
+    /// A single glass strip keeps the three one-tap shortcuts aligned. The
+    /// other six destinations stay in the same navigation stack.
+    private var shortcuts: some View {
+        HStack(spacing: 0) {
+            quickImport("拍照", "camera", .camera)
+            quickImport("图片", "photo", .photo)
+            quickImport("文档", "doc.text", .document)
+            Menu {
+                Section("翻译") {
+                    moreItem("实时相机", "text.viewfinder", .liveCamera)
+                    moreItem("截图框选", "viewfinder", .screenshot)
+                    moreItem("音视频", "play.rectangle", .media)
+                    if !workspace.preferLocal && !services.travelLocalOnly && !services.catalog.services.isEmpty {
+                        Button {
+                            editing = false
+                            workspace.stopVoice()
+                            paired.clear()
+                            compare = true
+                        } label: { Label("多模型对比", systemImage: "rectangle.split.3x1") }
+                            .disabled(busy || !hasInput)
+                    }
+                }
+                Section("常用资料") {
+                    moreItem("术语库", "character.book.closed", .terms)
+                    moreItem("翻译记忆", "books.vertical", .memory)
+                    moreItem("旅行包", "suitcase", .travel)
+                }
+            } label: { shortcut("更多", "ellipsis") }
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 4).padding(.vertical, 4)
+        .glassSurface(in: AudioTheme.cardShape, role: .panel)
+        .accessibilityElement(children: .contain).accessibilityLabel("翻译工具")
+    }
+
+    private func shortcut(_ title: String, _ icon: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(AudioTheme.accent)
+            Text(title).font(.caption.weight(.medium)).foregroundStyle(AudioTheme.text)
+                .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .contentShape(Rectangle()).accessibilityElement(children: .combine)
+    }
+
+    private func quickImport(_ title: String, _ symbol: String, _ mode: VisualImportMode) -> some View {
+        NavigationLink { VisualTranslationView(workspace: workspace, mode: mode) } label: {
+            shortcut(title, symbol)
+        }
+    }
+
+    private func moreItem(_ title: String, _ symbol: String, _ next: Destination) -> some View {
+        Button {
+            editing = false
+            destination = next
+        } label: { Label(title, systemImage: symbol) }
     }
 
     private var sceneMenu: some View {
@@ -265,7 +457,7 @@ struct TranslationPreferencesView: View {
             } footer: {
                 Text("关闭历史后只保存主动收藏的内容。工具页可分别指定模型。只用本机时，工具页不向提供商发送文字。")
             }
-        }.navigationTitle("翻译偏好").navigationBarTitleDisplayMode(.inline)
+        }.audioList().navigationTitle("翻译偏好").navigationBarTitleDisplayMode(.inline)
     }
 }
 
@@ -303,7 +495,7 @@ struct TranslationLexiconView: View {
                 } label: { Label("添加术语", systemImage: "plus") }
             }
         }
-        .sheet(item: $selected) { term in
+        .audioSheet(item: $selected) { term in
             TermEditor(workspace: workspace, term: term)
         }
     }
@@ -337,7 +529,7 @@ private struct TermEditor: View {
                 Section { TextField("常听成（可选）", text: $term.alias) } footer: {
                     Text("识别定稿后将匹配的误写替换为术语。每项最多 120 字。匹配的术语及译法可随待译内容发给已确认的自定义服务。")
                 }
-            }.navigationTitle("编辑术语").navigationBarTitleDisplayMode(.inline)
+            }.audioList().navigationTitle("编辑术语").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) { Button("保存") { save() }.disabled(!valid) }

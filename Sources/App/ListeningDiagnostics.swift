@@ -44,10 +44,10 @@ struct LiveRecognitionSettings: View {
                         model.selectSpeechPreset(preset)
                     } label: {
                         HStack {
-                            Text(preset.label)
+                            ModelAssetLabel(name: preset.label, purpose: preset.recognitionHint)
                             Spacer()
                             if model.speechPreset == preset {
-                                Image(systemName: "checkmark").foregroundStyle(AudioTheme.accent)
+                                Image(airLive: .confirm).foregroundStyle(AudioTheme.accent)
                             }
                         }.frame(minHeight: 44)
                     }
@@ -56,7 +56,7 @@ struct LiveRecognitionSettings: View {
                     .accessibilityAddTraits(model.speechPreset == preset ? .isSelected : [])
                 }
             } header: { Text("自动语种 · 听译与同传") } footer: {
-                Text("Base 优先响应。Small 可用于复杂口音对比。Large v3 Turbo 为实验选项，占用更多内存，可能增加延迟和耗电。固定语言使用系统语音识别。")
+                Text("自动识别选一个即可。Turbo 占用更多内存。固定语种使用 Apple 语音识别。")
             }.surfaceRow()
             Section {
                 ModelAssetRow(library: model.modelLibrary, kind: .whisper(model.speechPreset), name: model.speechPreset.label)

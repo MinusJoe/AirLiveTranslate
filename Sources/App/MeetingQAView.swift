@@ -89,7 +89,7 @@ struct MeetingQAView: View {
             if state == .active { appleProblem = MeetingSummary.unavailableReason }
         }
         .onDisappear { cancel() }
-        .sheet(item: $approval) { job in
+        .audioSheet(item: $approval) { job in
             MeetingQAConfirmation(request: job.request, service: job.destination) {
                 approval = nil
                 guard job.version == snapshot.version, job.destination == remote,

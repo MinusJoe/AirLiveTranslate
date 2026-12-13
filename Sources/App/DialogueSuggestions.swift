@@ -97,7 +97,7 @@ struct DialogueReplyStrip: View {
                                 askRemote = true
                             } else { send(choice, remote: nil) }
                         } label: {
-                            Label(choice, systemImage: "speaker.wave.2")
+                            Label(choice, systemImage: AirLiveSymbol.speaker.rawValue)
                                 .font(.caption.weight(.medium)).padding(.horizontal, 11).padding(.vertical, 8)
                                 .glassSurface(in: Capsule(), role: .tool)
                         }.accessibilityHint("翻译后用手机扬声器播放")

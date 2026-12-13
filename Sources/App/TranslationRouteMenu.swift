@@ -22,6 +22,10 @@ struct TranslationRouteMenu: View {
         let style = saved != nil && wording.style != .standard ? " · " + wording.style.title : ""
         return name + style
     }
+    private var followsDefault: Bool {
+        guard let use = tool.rootUse else { return false }
+        return catalog.followsDefault(use)
+    }
     private var restricted: Bool { localOnly || services.travelLocalOnly }
     private var value: String { restricted ? "仅限本机" : preset }
 
@@ -33,17 +37,26 @@ struct TranslationRouteMenu: View {
             } else if localOnly {
                 Section("当前仅限本机") {
                     Text("预设 · " + preset)
-                    Text(tool == .simultaneous ? "可在听译设置中更改同传翻译模式。" : "可在翻译偏好中关闭「工具页只用本机翻译」。")
+                    Text(tool == .simultaneous ? "在模型服务的「当前同传」可更改翻译模式。" : "可在翻译偏好中关闭「工具页只用本机翻译」。")
                 }
             }
             Section(restricted ? "更改预设" : tool.title) {
-                if tool.rootUse == nil { option("沿用实时听译", .inherited) }
+                if let use = tool.rootUse {
+                    Button {
+                        guard enabled else { return }
+                        do { try services.followDefault(use); changed?() }
+                        catch { problem = error.localizedDescription }
+                    } label: {
+                        if catalog.followsDefault(use) { Label("跟随默认", systemImage: AirLiveSymbol.confirm.rawValue) }
+                        else { Text("跟随默认") }
+                    }
+                } else { option("沿用实时听译", .inherited) }
                 option("Apple 本机翻译", .local)
                 ForEach(catalog.services) { provider in
                     Menu(provider.title) {
                         option("默认 · " + provider.config.model,
                                .provider(ModelChoice(serviceID: provider.id, model: nil)))
-                        ForEach(Array(provider.options.prefix(10)), id: \.self) { id in
+                        ForEach(Array(provider.options.filter { $0 != provider.config.model }.prefix(8)), id: \.self) { id in
                             option(id, .provider(ModelChoice(serviceID: provider.id, model: id)))
                         }
                         Button("搜索或输入模型 ID") { searching = provider }
@@ -61,7 +74,7 @@ struct TranslationRouteMenu: View {
                                 save(next)
                             }
                         } label: {
-                            if wording.style == style { Label(style.title, systemImage: "checkmark") }
+                            if wording.style == style { Label(style.title, systemImage: AirLiveSymbol.confirm.rawValue) }
                             else { Text(style.title) }
                         }
                     }
@@ -69,7 +82,7 @@ struct TranslationRouteMenu: View {
             }
             if !showTitle {
                 NavigationLink { ModelCenterDestination(showServices: true) } label: {
-                    Label("管理提供商", systemImage: "slider.horizontal.3")
+                    Label("管理提供商", systemImage: AirLiveSymbol.options.rawValue)
                 }
             }
         } label: {
@@ -80,7 +93,7 @@ struct TranslationRouteMenu: View {
                     if restricted {
                         Label(value, systemImage: "lock").font(.footnote.weight(.medium))
                     } else {
-                        Text((route == .inherited ? "跟随 · " : "") + value).lineLimit(1).truncationMode(.middle)
+                        Text((followsDefault ? "默认 · " : route == .inherited ? "随听译 · " : "") + value).lineLimit(1).truncationMode(.middle)
                     }
                     Image(systemName: "chevron.up.chevron.down").font(.caption2)
                 }.frame(minHeight: 44)
@@ -99,10 +112,10 @@ struct TranslationRouteMenu: View {
         .accessibilityLabel(tool.title + "模型")
         .accessibilityValue(localOnly ? value + "，预设为" + preset : value)
         .disabled(!enabled)
-        .sheet(isPresented: $editWording) {
+        .audioSheet(isPresented: $editWording) {
             TranslationPromptEditor(tool: tool, initial: wording.prompt) { next in save(next) }
         }
-        .sheet(item: $searching) { provider in
+        .audioSheet(item: $searching) { provider in
             TranslationModelSearch(provider: provider) { value in
                 guard enabled else { return }
                 do {
@@ -118,13 +131,13 @@ struct TranslationRouteMenu: View {
 
     private func option(_ title: String, _ selection: TranslationModelRoute) -> some View {
         Button {
-            guard enabled, selection != route else { return }
+            guard enabled, followsDefault || selection != route else { return }
             do {
                 try services.configure(tool, route: selection)
                 changed?()
             } catch { problem = error.localizedDescription }
         } label: {
-            if route == selection { Label(title, systemImage: "checkmark") }
+            if !followsDefault && route == selection { Label(title, systemImage: AirLiveSymbol.confirm.rawValue) }
             else { Text(verbatim: title) }
         }
     }
@@ -138,8 +151,9 @@ struct TranslationRouteMenu: View {
     }
 }
 
-private struct TranslationModelSearch: View {
+struct TranslationModelSearch: View {
     let provider: SavedModelService
+    var selectedID: String? = nil
     let choose: (String) -> Void
     @State private var query = ""
     @Environment(\.dismiss) private var dismiss
@@ -147,22 +161,33 @@ private struct TranslationModelSearch: View {
 
     var body: some View {
         NavigationStack {
+            let options = provider.options
             List {
-                if !entered.isEmpty && !provider.options.contains(entered) {
+                if options.isEmpty && entered.isEmpty {
+                    Text("输入模型 ID 即可使用，无需获取列表。").font(.footnote).foregroundStyle(AudioTheme.secondary)
+                }
+                if !entered.isEmpty && !options.contains(entered) {
                     Button {
                         dismiss()
                         choose(entered)
                     } label: { Label("使用输入的 ID · " + entered, systemImage: "plus") }
-                        .disabled(entered.count > 256)
+                        .disabled(!MeetingConnection.validModelID(entered))
                 }
-                ForEach(provider.options.filter { entered.isEmpty || $0.localizedCaseInsensitiveContains(entered) },
+                ForEach(options.filter { entered.isEmpty || $0.localizedCaseInsensitiveContains(entered) },
                         id: \.self) { option in
-                    Button { dismiss(); choose(option) } label: { Text(verbatim: option) }
+                    Button { dismiss(); choose(option) } label: {
+                        HStack {
+                            Text(verbatim: option).foregroundStyle(AudioTheme.text)
+                            Spacer()
+                            if option == selectedID { Image(airLive: .confirm).accessibilityLabel("已选中") }
+                        }
+                    }.surfaceRow()
                 }
             }
+            .audioList()
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索或输入模型 ID")
             .textInputAutocapitalization(.never).autocorrectionDisabled()
-            .navigationTitle(provider.title).navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(provider.title.isEmpty ? "选择模型" : provider.title).navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
         }
     }
@@ -188,6 +213,7 @@ private struct TranslationPromptEditor: View {
                     Text("\(text.count) / \(TranslationWording.limit) 字。指令保存在本机，翻译时随原文发给所选模型。不要填写密码或密钥。")
                 }
             }
+            .audioList()
             .navigationTitle("自定义翻译风格").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }

@@ -142,6 +142,10 @@ extension ModelCatalog {
         for (tool, value) in toolRoutes ?? [:] {
             if case .provider(let choice) = value, choice.serviceID == id { toolRoutes?[tool] = .local }
         }
+        var state = sharedDefaults
+        if state.choice?.serviceID == id { state.choice = nil }
+        // Keep explicit overrides pinned locally when their service vanishes.
         choices = choices.filter { $0.value.serviceID != id }
+        defaults = state
     }
 }
