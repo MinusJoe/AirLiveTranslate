@@ -93,41 +93,34 @@ struct ConversationView: View {
         }
         .audioSheet(item: $repair) { item in CaptionRepairView(selection: item, workspace: workspace) }
         .interactiveDismissDisabled(coordinator.editor != nil)
-        .confirmationDialog("替换上次对话记录？",
-                            isPresented: Binding(get: { pendingStart != nil }, set: { if !$0 { pendingStart = nil } }),
-                            titleVisibility: .visible, presenting: pendingStart) { request in
-            if request.replacing != nil, !coordinator.notebook.report.items.isEmpty {
-                Button("沿用关注问题，替换记录") {
-                    coordinator.start(approved: request.profile, replacing: request.replacing, keepQuestions: true)
-                }
-            }
-            Button("替换并开始新对话", role: .destructive) {
+        .actionPrompt(item: $pendingStart) { request in
+            let replace = PromptAction("新对话", .newConversation, destructive: true) {
                 coordinator.start(approved: request.profile, replacing: request.replacing)
             }
-            Button("取消", role: .cancel) {}
-        } message: { request in
-            Text(startMessage(request))
-        }
-        .confirmationDialog(coordinator.pendingSend?.title ?? "确认发送？",
-                            isPresented: Binding(get: { coordinator.pendingSend != nil },
-                                                 set: { if !$0 { coordinator.pendingSend = nil } }),
-                            titleVisibility: .visible, presenting: coordinator.pendingSend) { request in
-            Button(request.button) { coordinator.confirm(request) }
-            Button("取消", role: .cancel) {}
-        } message: { request in
-            if let service = request.profile.connection {
-                Text("将「\(request.text)」、匹配术语和翻译风格指令发给 \(service.baseURL)，使用 \(service.model)。")
+            if coordinator.notebook.report.items.isEmpty {
+                return ActionPrompt("替换上次对话？", message: startMessage(request), primary: replace)
             }
+            let keep = PromptAction("沿用问题", .followUp) {
+                coordinator.start(approved: request.profile, replacing: request.replacing, keepQuestions: true)
+            }
+            return ActionPrompt("替换上次对话？", message: startMessage(request), primary: keep, alternate: replace)
         }
-        .confirmationDialog("登记我的声音", isPresented: $confirmEnroll, titleVisibility: .visible) {
-            Button("开始采样") { coordinator.start(enrollment: true, additional: additionalSample) }
-        } message: {
-            Text(additionalSample ? "请用另一种语言独自说约五秒。最多保存三段声音特征，样本只存在本机。"
-                 : "接下来请独自说约五秒。声音特征保存在本机钥匙串，重新登记成功后会替换旧样本。")
+        .actionPrompt(item: $coordinator.pendingSend) { request in
+            let detail = request.profile.connection.map {
+                "「\(request.text)」及术语、风格指令\n\($0.model) · \($0.baseURL)"
+            } ?? ""
+            return ActionPrompt(request.title, message: detail, primary: PromptAction(request.button, .cloud) {
+                coordinator.confirm(request)
+            })
         }
-        .confirmationDialog("删除本机保存的我的声纹？", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("删除声纹", role: .destructive) { coordinator.removeVoiceprint() }
+        .actionPrompt("登记声纹？", isPresented: $confirmEnroll,
+                      message: additionalSample ? "用另一种语言独自说约 5 秒。最多存 3 段，仅限本机。"
+                      : "独自说约 5 秒。新声纹将替换旧样本，仅存本机钥匙串。",
+                      action: "采样", icon: .voiceprint) {
+            coordinator.start(enrollment: true, additional: additionalSample)
         }
+        .actionPrompt("删除声纹？", isPresented: $confirmDelete, message: "下次需重新登记。",
+                      action: "删除", icon: .trash, destructive: true) { coordinator.removeVoiceprint() }
     }
 
     private var conversationOptions: some View {
@@ -151,7 +144,7 @@ struct ConversationView: View {
                     if coordinator.enrolled {
                         Button("补录另一种语言") { additionalSample = true; confirmEnroll = true }
                             .disabled(!coordinator.canConfigureDialogue)
-                        Button("删除我的声纹", role: .destructive) { confirmDelete = true }
+                        Button("删除我的声纹", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) { confirmDelete = true }
                             .disabled(coordinator.phase != .idle)
                     }
                 } label: {
@@ -474,10 +467,9 @@ struct ConversationView: View {
     }
 
     private func startMessage(_ request: DialogueCoordinator.StartRequest) -> String {
-        let replacement = request.replacing == nil ? "" : (coordinator.notebook.report.items.isEmpty
-            ? "新对话会替换上次对话记录。" : "上次对话及线索会被清空。选择沿用可保留问题。")
-        guard let remote = request.profile.connection else { return replacement }
-        return replacement + "待译文字、已启用的上下文、匹配术语和翻译风格指令会发送到 \(remote.baseURL)，使用 \(remote.model)。录音与声纹留在本机。"
+        let effect = coordinator.notebook.report.items.isEmpty ? "上次记录将清空。" : "旧记录将清空，可保留关注问题。"
+        guard let remote = request.profile.connection else { return effect }
+        return effect + "\n文字、上下文和术语发往 \(remote.baseURL) · \(remote.model)。音频、声纹留在本机。"
     }
 
     private func toggleCapture() {

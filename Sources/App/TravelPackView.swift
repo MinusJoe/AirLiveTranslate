@@ -308,15 +308,11 @@ struct TravelPackView: View {
         .onChange(of: listener.canConfigure) { _, free in if !free && prep.busy { prep.stop() } }
         .onChange(of: scene) { _, phase in if phase == .active && !prep.busy { revision += 1 } }
         .onDisappear { if prep.busy { prep.stop() } }
-        .confirmationDialog("准备所选资源？", isPresented: $confirm, titleVisibility: .visible) {
-            Button("开始准备") {
-                guard canPrepare else { return }
-                prep.prepare(model: listener, rates: rates, currency: currency, cacheRates: cacheRates)
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text(cacheRates ? "可能下载较大的识别模型和翻译包，并按需获取欧洲央行公开汇率表。不会发送行程或金额。"
-                            : "可能下载较大的识别模型和翻译包。系统可能另行要求确认。")
+        .actionPrompt("准备旅行包？", isPresented: $confirm,
+                      message: cacheRates ? "将下载模型、语言包和欧洲央行汇率表。行程与金额不会上传。" : "模型和语言包较大，建议使用无线局域网。",
+                      action: "准备", icon: .download) {
+            guard canPrepare else { return }
+            prep.prepare(model: listener, rates: rates, currency: currency, cacheRates: cacheRates)
         }
     }
 
@@ -350,9 +346,8 @@ private struct TravelPhraseList: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(phrase.chinese).font(.footnote).foregroundStyle(.secondary)
                     Text(phrase.foreign).captionLine().textSelection(.enabled)
-                    Button {
-                        workspace.speak(phrase.foreign, language: language)
-                    } label: { Label("朗读", systemImage: AirLiveSymbol.speaker.rawValue) }.buttonStyle(.borderless)
+                    PronunciationButton(workspace: workspace, text: phrase.foreign, language: language,
+                                        label: "朗读", showTitle: true)
                 }.padding(.vertical, 4).surfaceRow()
             }
             if !workspace.notice.isEmpty { Text(workspace.notice).font(.footnote) }

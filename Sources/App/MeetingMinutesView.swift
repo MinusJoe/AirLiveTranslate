@@ -119,7 +119,7 @@ struct MeetingMinutesView: View {
                             let transcript = minutes.export(summary: nil)
                             let title = summary ?? "会议纪要 · \(minutes.lines.count) 条发言"
                             if workspace.record(transcript, translated: title, kind: .meeting, favorite: true) {
-                                notice = transcript.count > 40_000 ? "已收藏前 4 万字，请另行导出完整记录。" : "已保存到「记录 → 收藏」。"
+                                notice = transcript.count > 40_000 ? "已收藏前 4 万字，请另行导出完整记录。" : ""
                             } else { notice = workspace.notice }
                         } label: { Label("收藏本次纪要", systemImage: "star") }
                         Button {
@@ -158,7 +158,7 @@ struct MeetingMinutesView: View {
             .audioList()
             .navigationTitle("会议纪要")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: AirLiveSymbol.confirm.rawValue) { dismiss() } } }
         }
         .task(id: minutes.id) {
             resolvedReport = nil
@@ -167,20 +167,17 @@ struct MeetingMinutesView: View {
             let report = await withTaskCancellationHandler { try? await task.value } onCancel: { task.cancel() }
             if !Task.isCancelled { resolvedReport = report }
         }
-        .confirmationDialog("发送定稿原文并生成总结？", isPresented: $askSend, titleVisibility: .visible) {
-            Button("发送并生成") {
-                guard let approved = selectedRemote, !preferences.travelLocalOnly,
-                      preferences.remote(for: .summary) == approved else {
-                    notice = "总结服务或离线模式已变化，请重新确认。"
-                    return
-                }
-                request = UUID()
+        .actionPrompt("在线总结？", isPresented: $askSend,
+                      message: selectedRemote.map {
+                          "发送 \(minutes.lines.count) 段定稿原文，可能计费。\n\($0.model) · \($0.baseURL)"
+                      } ?? "",
+                      action: "发送", icon: .cloud, onCancel: { selectedRemote = nil }) {
+            guard let approved = selectedRemote, !preferences.travelLocalOnly,
+                  preferences.remote(for: .summary) == approved else {
+                notice = "总结服务或离线模式已变化，请重新确认。"
+                return
             }
-            Button("取消", role: .cancel) { selectedRemote = nil }
-        } message: {
-            if let config = selectedRemote {
-                Text("将把这 \(minutes.lines.count) 段文字分批发到 \(config.baseURL)，由 \(config.model) 处理。服务可能计费，并按其政策处理数据。")
-            }
+            request = UUID()
         }
         .fileExporter(isPresented: $exporting, document: document, contentType: .plainText,
                       defaultFilename: "会议纪要-" + (minutes.lines.first?.time ?? Date()).formatted(.iso8601.year().month().day())) { result in

@@ -87,6 +87,7 @@ struct ConversionSettingsView: View {
 
 @MainActor
 private struct ManualRateEditor: View {
+    @EnvironmentObject private var saveFeedback: SaveFeedback
     @ObservedObject var store: ConversionStore
     @Environment(\.dismiss) private var dismiss
     @State private var source: String
@@ -119,13 +120,14 @@ private struct ManualRateEditor: View {
             }
             .audioList().navigationTitle("手动汇率").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消", systemImage: AirLiveSymbol.close.rawValue) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    Button("保存", systemImage: AirLiveSymbol.save.rawValue) {
                         do {
                             let value = Locale.current.decimalSeparator == ","
                                 ? amount.replacingOccurrences(of: ",", with: ".") : amount
                             try store.setManual(value, from: source)
+                            saveFeedback.show("汇率已保存")
                             dismiss()
                         } catch { self.error = error.localizedDescription }
                     }.disabled(amount.isEmpty)
@@ -202,7 +204,7 @@ struct ConversionReferenceRow: View {
         .audioSheet(isPresented: $showSettings) {
             NavigationStack {
                 ConversionSettingsView().toolbar {
-                    ToolbarItem(placement: .confirmationAction) { Button("完成") { showSettings = false } }
+                    ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: AirLiveSymbol.confirm.rawValue) { showSettings = false } }
                 }
             }
         }

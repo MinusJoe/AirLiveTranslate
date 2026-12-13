@@ -17,6 +17,7 @@ extension VisualTranslationReader {
 }
 
 struct TravelCardView: View {
+    @EnvironmentObject private var saveFeedback: SaveFeedback
     let destination: String
     let code: String
     @State private var draft = TravelCard()
@@ -59,11 +60,11 @@ struct TravelCardView: View {
                 if !draft.valid { Text("每项最多 180 字。").foregroundStyle(.secondary) }
             } header: { Text(destination) }.disabled(loading).surfaceRow()
             Section {
-                Button("保存到本机") { save() }
+                Button("保存到本机", systemImage: AirLiveSymbol.save.rawValue) { save() }
                     .disabled(!readable || draft.isEmpty || !draft.valid || loading || draft == saved)
                 Button("展示酒店地址") { showCard = true }
                     .disabled(loading || (draft.lodging.isEmpty && draft.address.isEmpty))
-                if !saved.isEmpty { Button("删除本地行程卡", role: .destructive) { confirmClear = true }.disabled(loading) }
+                if !saved.isEmpty { Button("删除本地行程卡", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) { confirmClear = true }.disabled(loading) }
                 if !notice.isEmpty { Text(notice).font(.footnote).foregroundStyle(.secondary) }
             } footer: {
                 Text("每个目的地保留一张卡。只在本机保存，不进入翻译记录或模型请求。")
@@ -76,15 +77,14 @@ struct TravelCardView: View {
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.pdf, .image, .plainText, VisualExportFormat.word.type]) { result in
             do { extract(try result.get()) } catch { notice = "未导入文件。" }
         }
-        .confirmationDialog("删除已保存的行程卡？", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                do {
-                    try FileManager.default.removeItem(at: location)
-                    saved = TravelCard()
-                    draft = saved
-                    notice = "已删除。"
-                } catch { notice = "删除失败，请稍后重试。" }
-            }
+        .actionPrompt("删除行程卡？", isPresented: $confirmClear, message: "本机保存的行程将清空。",
+                      action: "删除", icon: .trash, destructive: true) {
+            do {
+                try FileManager.default.removeItem(at: location)
+                saved = TravelCard()
+                draft = saved
+                notice = "已删除。"
+            } catch { notice = "删除失败，请稍后重试。" }
         }
         .audioSheet(isPresented: $showCard) {
             NavigationStack {
@@ -94,7 +94,7 @@ struct TravelCardView: View {
                         Text(verbatim: draft.address).font(.title2).textSelection(.enabled)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
                 }.audioPage()
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showCard = false } } }
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: AirLiveSymbol.confirm.rawValue) { showCard = false } } }
             }
         }
     }
@@ -125,7 +125,8 @@ struct TravelCardView: View {
             let data = try JSONEncoder().encode(draft)
             try data.write(to: location, options: [.atomic, .completeFileProtection])
             saved = draft
-            notice = "行程卡已保存在本机。"
+            notice = ""
+            saveFeedback.show("行程卡已保存")
         } catch { notice = "保存失败，已保留原文件。" }
     }
 

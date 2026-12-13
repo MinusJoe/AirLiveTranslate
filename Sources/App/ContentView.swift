@@ -80,16 +80,14 @@ struct ContentView: View {
             .audioSheet(isPresented: $showConversation) {
                 ConversationView(model: model)
             }
-            .confirmationDialog("暂停当前操作并切换模式？", isPresented: Binding(
-                get: { pendingMode != nil }, set: { if !$0 { pendingMode = nil } }
-            ), titleVisibility: .visible, presenting: pendingMode) { mode in
-                Button("暂停并切换到" + mode.title) {
+            .actionPrompt(item: $pendingMode) { mode in
+                ActionPrompt("切换到\(mode.title)？", message: "当前听译会暂停。",
+                             primary: PromptAction("切换", .replace) {
                     guard !model.dialogueOwnsAudio else { return }
                     startAfterPreparation = false
                     model.stop()
                     model.selectInterpretationMode(mode)
-                }
-                Button("取消", role: .cancel) {}
+                })
             }
             .audioSheet(isPresented: $showUpdate) {
                 NavigationStack {
@@ -97,22 +95,17 @@ struct ContentView: View {
                         .toolbar { ToolbarItem(placement: .cancellationAction) { AudioCloseButton { showUpdate = false } } }
                 }
             }
-            .confirmationDialog("结束这次听译？", isPresented: $askEnd, titleVisibility: .visible) {
-                Button("结束并查看会议纪要") {
-                    model.end(keepMinutes: true)
-                    meetingSheet = model.readableMinutes
-                }
-                Button("结束并清空", role: .destructive) { savedSummary = nil; model.end() }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("纪要收录已定稿内容。需要留存时，请在纪要页导出。")
+            .actionPrompt("结束听译？", isPresented: $askEnd, message: "清空后无法恢复本次字幕。",
+                          action: "查看纪要", icon: .minutes,
+                          alternate: PromptAction("清空字幕", .trash, destructive: true) {
+                savedSummary = nil
+                model.end()
+            }) {
+                model.end(keepMinutes: true)
+                meetingSheet = model.readableMinutes
             }
-            .confirmationDialog("跳到当前讲话？", isPresented: $askSkip, titleVisibility: .visible) {
-                Button("跳到当前") { model.skipToLive() }
-                Button("继续按顺序听", role: .cancel) {}
-            } message: {
-                Text("停止当前及等待中的旧译音，相关字幕会标记未播完。")
-            }
+            .actionPrompt("跳到当前？", isPresented: $askSkip, message: "未播完的译音可稍后补听。",
+                          action: "跳过", icon: .skip) { model.skipToLive() }
         }
     }
 
@@ -130,6 +123,14 @@ struct ContentView: View {
             }
         }
         .tint(AudioTheme.accent)
+        .overlay(alignment: .top) { SaveFeedbackBanner() }
+        .actionPrompt(item: $workspace.disclosure) { request in
+            ActionPrompt("在线回译个人记忆？", message: request.detail,
+                         primary: PromptAction("发送", .cloud) { workspace.resolve(true, id: request.id) },
+                         onCancel: { workspace.resolve(false, id: request.id) })
+        }
+        .actionPromptHost()
+        .environmentObject(workspace.saveFeedback)
         .environmentObject(workspace)
         .onChange(of: section) { _, _ in
             workspace.stopVoice()
@@ -137,12 +138,6 @@ struct ContentView: View {
         }
         .onChange(of: model.isBusy || model.isRunning || model.dialogueOwnsAudio || model.isReplaying) { _, occupied in
             if occupied { workspace.stopVoice() }
-        }
-        .alert(item: $workspace.disclosure) { prompt in
-            Alert(title: Text("在线回译这条个人记忆？"),
-                  message: Text(prompt.detail),
-                  primaryButton: .default(Text("允许本次")) { workspace.resolve(true, id: prompt.id) },
-                  secondaryButton: .cancel { workspace.resolve(false, id: prompt.id) })
         }
         .environmentObject(model.modelPreferences)
         .environmentObject(model)
@@ -434,7 +429,7 @@ struct ContentView: View {
             } else if !typeSize.isAccessibilitySize { ListeningWave() }
             Text(emptyTitle)
                 .font(AudioTheme.headline).foregroundStyle(AudioTheme.text)
-            Text(emptyStateHint).font(.footnote).foregroundStyle(AudioTheme.secondary)
+            if let hint = emptyStateHint { Text(hint).font(.footnote).foregroundStyle(AudioTheme.secondary) }
             if let remote = model.liveConnection {
                 Label("文字翻译 · " + remote.model, systemImage: AirLiveSymbol.cloud.rawValue)
                     .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
@@ -449,15 +444,14 @@ struct ContentView: View {
         .padding(.horizontal, AudioTheme.pageInset).padding(.vertical, 20).frame(maxWidth: .infinity)
     }
 
-    private var emptyStateHint: String {
-        if model.state == .paused { return "继续听译后，会接着显示字幕。" }
+    private var emptyStateHint: String? {
+        guard model.state != .paused && model.state != .failed else { return nil }
         if model.liveInput == .appPlayback {
             return model.inputActive
-                ? "切到其他 App 播放讲话。有声却没有字幕时，播放器可能限制了捕获。"
-                : "戴上耳机开始听译，确认系统共享后切到播放器。"
+                ? "切到播放器。受限内容可能没有字幕。"
+                : "戴上耳机，确认共享后切到播放器。"
         }
-        if model.inputActive { return "对方开口后，字幕会出现在这里。" }
-        return showOriginal ? "开始后，原文和译文会显示在这里。" : "开始后，译文会显示在这里。"
+        return model.inputActive ? "等待对方说话…" : nil
     }
 
     private func captionView(_ caption: Caption, latest: Bool, discloseOriginal: Bool = false) -> some View {

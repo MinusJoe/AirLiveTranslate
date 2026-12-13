@@ -48,6 +48,7 @@ enum AudioTheme {
     static let accent = pair(0x1753C9, 0x92BCFF)
     static let highlight = pair(0xCFE1FF, 0x354E76)
     static let button = pair(0x1854D4, 0x2A60CC)
+    static let destructive = pair(0xB71D32, 0xFF9098)
     static let meta = Font.caption.weight(.medium)
     static let headline = Font.title3.weight(.semibold)
     static let actionHeight: CGFloat = 50
@@ -241,6 +242,105 @@ struct AudioSectionTitle: View {
     }
 }
 
+/// One notice per window, rendered by its frontmost app-owned presentation.
+/// The notice outlives an editor that immediately dismisses after saving.
+@MainActor
+final class SaveFeedback: ObservableObject {
+    struct Notice: Identifiable {
+        let id = UUID()
+        let text: String
+    }
+
+    @Published private(set) var notice: Notice?
+    @Published private(set) var hosts: [UUID] = []
+    private var expiry: Task<Void, Never>?
+
+    func attach(_ id: UUID) {
+        if !hosts.contains(id) { hosts.append(id) }
+    }
+
+    func detach(_ id: UUID) {
+        hosts.removeAll { $0 == id }
+    }
+
+    func visibleNotice(for host: UUID) -> Notice? {
+        hosts.last == host ? notice : nil
+    }
+
+    func show(_ message: String) {
+        expiry?.cancel()
+        let next = Notice(text: message)
+        notice = next
+        let voiceOver = UIAccessibility.isVoiceOverRunning
+        if voiceOver { UIAccessibility.post(notification: .announcement, argument: message) }
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(voiceOver ? 4 : 2)) }
+            catch { return }
+            self?.expire(next.id)
+        }
+    }
+
+    func expire(_ id: UUID) {
+        guard notice?.id == id else { return }
+        notice = nil
+    }
+}
+
+struct SaveFeedbackBanner: View {
+    @EnvironmentObject private var feedback: SaveFeedback
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var host = UUID()
+
+    var body: some View {
+        ZStack {
+            if let notice = feedback.visibleNotice(for: host) {
+                Label(notice.text, systemImage: AirLiveSymbol.ready.rawValue)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(AudioTheme.text)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, AudioTheme.pageInset)
+                    .padding(.vertical, 10)
+                    .glassSurface(in: Capsule(), role: .panel)
+                    .padding(.horizontal, AudioTheme.pageInset)
+                    .padding(.top, AudioTheme.itemGap)
+                    .id(notice.id)
+                    .transition(reduceMotion ? .identity : .opacity)
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: feedback.notice?.id)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .onAppear { feedback.attach(host) }
+        .onDisappear { feedback.detach(host) }
+    }
+}
+
+/// Icon background only. The owning button supplies its full hit area and label.
+struct ActionGlyph: View {
+    let name: String
+    var tint = AudioTheme.accent
+    var active = false
+    @ScaledMetric(relativeTo: .subheadline) private var extent: CGFloat = 31
+
+    init(_ name: String, tint: Color = AudioTheme.accent, active: Bool = false) {
+        self.name = name
+        self.tint = tint
+        self.active = active
+    }
+
+    var body: some View {
+        Image(systemName: name)
+            .font(.body.weight(.medium))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(active ? Color.white : tint)
+            .frame(width: extent, height: extent)
+            .background(active ? AudioTheme.button : tint.opacity(0.10),
+                        in: RoundedRectangle(cornerRadius: extent * 0.32, style: .continuous))
+            .accessibilityHidden(true)
+    }
+}
+
 struct AudioCloseButton: View {
     let action: () -> Void
     var body: some View {
@@ -355,7 +455,9 @@ extension View {
     }
 
     func audioSheetStyle() -> some View {
-        tint(AudioTheme.accent).presentationDragIndicator(.visible)
+        overlay(alignment: .top) { SaveFeedbackBanner() }
+            .actionPromptHost()
+            .tint(AudioTheme.accent).presentationDragIndicator(.visible)
             .presentationCornerRadius(AudioTheme.sheetRadius)
     }
 

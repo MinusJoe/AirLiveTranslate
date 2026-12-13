@@ -77,7 +77,7 @@ struct CatchUpView: View {
             .navigationTitle("未播内容补听")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: AirLiveSymbol.confirm.rawValue) { dismiss() } }
             }
         }
     }

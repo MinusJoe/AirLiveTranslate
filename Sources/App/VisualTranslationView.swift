@@ -336,7 +336,7 @@ struct VisualTranslationView: View {
                     let source = workspace.source ?? workspace.detectLanguage(block.original)
                     if workspace.record(block.original, translated: block.translated,
                                         kind: block.box == nil ? .document : .image,
-                                        detected: source, favorite: true) { job.notice = "已加入收藏" }
+                                        detected: source, favorite: true) { job.notice = workspace.notice }
                     else { job.notice = workspace.notice }
                 } label: { Label("收藏这段", systemImage: "star") }
                 Button {
@@ -470,9 +470,9 @@ private struct VisualBlockEditor: View {
             TextEditor(text: $text).padding(12)
                 .navigationTitle("更正原文").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                    ToolbarItem(placement: .cancellationAction) { Button("取消", systemImage: AirLiveSymbol.close.rawValue) { dismiss() } }
                     ToolbarItem(placement: .confirmationAction) {
-                        Button("保存") { save(text); dismiss() }
+                        Button("保存", systemImage: AirLiveSymbol.save.rawValue) { save(text); dismiss() }
                             .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     }
                 }

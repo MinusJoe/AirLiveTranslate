@@ -3,6 +3,7 @@ import SwiftUI
 /// All destinations use the same saved providers. A selection changes only
 /// the current task and never copies credentials into the UI or defaults.
 struct TranslationRouteMenu: View {
+    @EnvironmentObject private var saveFeedback: SaveFeedback
     @ObservedObject var services: MeetingModelPreferences
     let tool: TranslationTool
     var enabled = true
@@ -146,6 +147,7 @@ struct TranslationRouteMenu: View {
         guard enabled, next != wording else { return }
         do {
             try services.configure(tool, wording: next)
+            if next.style == .custom { saveFeedback.show("翻译风格已保存") }
             changed?()
         } catch { problem = error.localizedDescription }
     }
@@ -188,7 +190,7 @@ struct TranslationModelSearch: View {
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索或输入模型 ID")
             .textInputAutocapitalization(.never).autocorrectionDisabled()
             .navigationTitle(provider.title.isEmpty ? "选择模型" : provider.title).navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消", systemImage: AirLiveSymbol.close.rawValue) { dismiss() } } }
         }
     }
 }
@@ -216,9 +218,9 @@ private struct TranslationPromptEditor: View {
             .audioList()
             .navigationTitle("自定义翻译风格").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消", systemImage: AirLiveSymbol.close.rawValue) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    Button("保存", systemImage: AirLiveSymbol.save.rawValue) {
                         save(TranslationWording(style: .custom, prompt: text).normalized)
                         dismiss()
                     }.disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||

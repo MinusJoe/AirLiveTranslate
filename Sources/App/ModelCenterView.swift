@@ -9,6 +9,7 @@ struct ModelCenterDestination: View {
 }
 
 struct ModelCenterView: View {
+    @EnvironmentObject private var saveFeedback: SaveFeedback
     @ObservedObject var live: TranslationViewModel
     @ObservedObject var group: DialogueCoordinator
     @ObservedObject var library: ModelLibrary
@@ -79,36 +80,40 @@ struct ModelCenterView: View {
                 searchedChoice = ModelChoice(serviceID: provider.id, model: value)
             }
         }
-        .confirmationDialog("更改默认模型？", isPresented: $confirmModel, titleVisibility: .visible) {
-            Button("确认切换") {
-                guard mayChange else { return }
-                guard pendingChoice.flatMap({ catalog.resolve($0) }) == confirmedDestination else {
-                    modelError = "服务已变更，请重新选择。"
-                    return
-                }
-                update { try preferences.changeDefault(pendingChoice) }
+        .actionPrompt("切换默认模型？", isPresented: $confirmModel,
+                      message: defaultChoiceMessage, action: "切换", icon: .replace) {
+            guard mayChange else { return }
+            guard pendingChoice.flatMap({ catalog.resolve($0) }) == confirmedDestination else {
+                modelError = "服务已变更，请重新选择。"
+                return
             }
-            Button("取消", role: .cancel) {}
-        } message: {
-            if let choice = pendingChoice, let service = catalog.resolve(choice) {
-                Text("跟随默认的翻译与总结将使用 \(service.baseURL) 的 \(service.model)。保留单独选择和仅限本机设置。")
-            } else {
-                Text("跟随默认的用途将使用本机模型。已单独选择的在线服务会保留。")
+            update {
+                try preferences.changeDefault(pendingChoice)
+                saveFeedback.show("默认模型已更新")
             }
         }
-        .confirmationDialog("清除所有单独选择？", isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("全部恢复跟随默认", role: .destructive) {
-                guard mayChange else { return }
-                update { try preferences.selectForAll(selectedDefault) }
+        .actionPrompt("重置单独设置？", isPresented: $confirmReset, message: resetMessage,
+                      action: "重置", icon: .reset, destructive: true) {
+            guard mayChange else { return }
+            update {
+                try preferences.selectForAll(selectedDefault)
+                saveFeedback.show("已恢复跟随默认")
             }
-            Button("取消", role: .cancel) {}
-        } message: {
-            if let choice = selectedDefault, let service = catalog.resolve(choice) {
-                Text("包括原来单独指定本机的用途，都会跟随 \(service.baseURL) 的 \(service.model)。仅限本机开关仍然生效。")
-            } else { Text("所有翻译和会议总结将切换到本机。") }
         }
         .task(id: scene) { if scene == .active { await refresh() } }
         .onChange(of: servicesTab) { _, services in if services { search = "" } }
+    }
+
+    private var defaultChoiceMessage: String {
+        guard let service = confirmedDestination else { return "切回本机，保留单独设置。" }
+        return "\(service.model) · \(service.baseURL)\n单独设置不变。"
+    }
+
+    private var resetMessage: String {
+        guard let choice = selectedDefault, let service = catalog.resolve(choice) else {
+            return "翻译和总结将全部切回本机。"
+        }
+        return "所有用途改用 \(service.model) · \(service.baseURL)\n仅限本机开关仍有效。"
     }
 
     private func refresh() async {
@@ -187,7 +192,7 @@ struct ModelCenterView: View {
                     Label("添加提供商", systemImage: AirLiveSymbol.addService.rawValue)
                 }
             } footer: {
-                Text("配置一次即可用于翻译和会议总结。未添加时使用本机模型。")
+                Text("默认用本机。添加后，翻译和总结可共用。")
             }.surfaceRow()
         } else {
             defaultSection
@@ -211,9 +216,9 @@ struct ModelCenterView: View {
             }.disabled(!live.canChangeSharedModel)
             if !catalog.retiredKeys.isEmpty { Button("重试清理旧凭据") { preferences.retryKeyRemoval() } }
         } header: { AudioSectionTitle("连接") } footer: {
-            if preferences.travelLocalOnly { Text("仅使用本机资源，关闭后恢复原有模型。") }
+            if preferences.travelLocalOnly { Text("关闭后恢复原模型。") }
             else if !live.canChangeSharedModel { Text("暂停听译后可切换默认模型。") }
-            else if preferences.automaticFallback && !catalog.services.isEmpty { Text("自动切换需要已安装对应的翻译包。") }
+            else if preferences.automaticFallback && !catalog.services.isEmpty { Text("需先下载对应语言包。") }
         }.surfaceRow()
 
         if !modelError.isEmpty { Text(modelError).font(.footnote).foregroundStyle(.red).surfaceRow() }
@@ -340,14 +345,14 @@ struct ModelCenterView: View {
                     LabeledContent("会议总结", value: preferences.travelLocalOnly ? "仅 Apple 智能" : label)
                 }.disabled(preferences.travelLocalOnly)
                 if catalog.overrideCount > 0 {
-                    Button("全部恢复跟随默认") { confirmReset = true }.disabled(!mayChange)
+                    Button("恢复默认") { confirmReset = true }.disabled(!mayChange)
                 }
             } label: {
-                LabeledContent("按用途单独设置", value: catalog.overrideCount == 0 ? "全部跟随" : "\(catalog.overrideCount) 项例外")
+                LabeledContent("按用途设置", value: catalog.overrideCount == 0 ? "全部跟随" : "\(catalog.overrideCount) 项例外")
             }
         } header: { AudioSectionTitle("使用范围") } footer: {
-            if deskLocalOnly { Text("翻译工具当前仅限本机，可在翻译偏好中调整。") }
-            else if !showAssignments { Text("切换默认模型会保留单独设置的用途。") }
+            if deskLocalOnly { Text("工具仅用本机，可在翻译偏好中修改。") }
+            else if !showAssignments { Text("切换默认模型不影响单独设置。") }
         }.surfaceRow()
     }
 

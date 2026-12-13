@@ -19,15 +19,15 @@ struct InterpretationTranslationSettings: View {
             NavigationLink("选择翻译服务") { ModelCenterDestination(showServices: true) }
         } header: { AudioSectionTitle("同传翻译") } footer: {
             if services.translationConnection(.simultaneous) == nil {
-                Text("为同声传译选择提供商后，可开启模型流式或混合翻译。")
+                Text("选择提供商后可用流式或混合翻译。")
             } else {
                 switch model.translationMode {
                 case .local:
-                    Text("同声传译仅使用本机翻译包。普通听译仍按模型中心的选择运行。")
+                    Text("仅同传用本机，不影响普通听译。")
                 case .provider:
-                    Text("只发送已提交的分句。模型返回时逐步显示，完整译句才会播出。")
+                    Text("分句发送，边译边显示，译完再播。")
                 case .hybrid:
-                    Text("有本机翻译包时先显示预译，再显示模型结果。预译不播报。模型失败时优先采用可用的本机完整译文。")
+                    Text("本机先预译，模型再校正。只播完整译文。")
                 }
             }
         }.surfaceRow()
@@ -61,7 +61,7 @@ struct LiveRecognitionSettings: View {
             Section {
                 ModelAssetRow(library: model.modelLibrary, kind: .whisper(model.speechPreset), name: model.speechPreset.label)
             } header: { Text("当前模型") } footer: {
-                Text("增强模型需手动下载。更改识别模型不影响翻译服务、面对面或文件翻译。")
+                Text("其他模型需手动下载。只影响听译和同传。")
             }.surfaceRow()
         }.audioList().navigationTitle("识别模型").navigationBarTitleDisplayMode(.inline)
     }
@@ -92,7 +92,7 @@ struct ListeningMicrophoneDetails: View {
                         LabeledContent("弱声增益") { Text("\(model.appliedGain, specifier: "%.1f")×").monospacedDigit() }
                     }
                     if let hint = model.inputHint { Text(hint).font(.footnote).foregroundStyle(AudioTheme.accent) }
-                    Text("电平显示增强前的输入。手机放远后，先自己说一句，再听附近人声。若只有自己说话时电平明显，可在系统麦克风模式中尝试「标准」。")
+                    Text("这里显示增强前的音量。若只有自己说话时有反应，试试系统麦克风的「标准」模式。")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }

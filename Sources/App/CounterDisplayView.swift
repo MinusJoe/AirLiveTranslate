@@ -7,7 +7,6 @@ struct CounterDisplayView: View {
     @State private var pinnedID: UUID?
     @State private var supplement: Supplement?
     @State private var approvedSupplement: SupplementKey?
-    @State private var confirmSupplement = false
     @State private var requestedSupplement: SupplementKey?
 
     private struct SupplementKey: Equatable {
@@ -83,7 +82,6 @@ struct CounterDisplayView: View {
                extra?.finished != true, selection.profile.connection != nil {
                 Button("用提供商补译此句") {
                     requestedSupplement = selection
-                    confirmSupplement = true
                 }.font(.caption)
             }
         }.padding(.horizontal, 12).padding(.vertical, 6)
@@ -106,17 +104,14 @@ struct CounterDisplayView: View {
                       finished: !allowed || extra?.finished == true)
             }
         }
-        .confirmationDialog("用提供商补译这句？", isPresented: $confirmSupplement,
-                            titleVisibility: .visible, presenting: requestedSupplement) { request in
-            Button("发送并补译") {
+        .actionPrompt(item: $requestedSupplement) { request in
+            let detail = request.profile.connection.map {
+                "「\(request.text?.original ?? "")」及术语、风格指令\n\($0.model) · \($0.baseURL)"
+            } ?? ""
+            return ActionPrompt("在线补译？", message: detail, primary: PromptAction("补译", .translate) {
                 guard selection == request, coordinator.textProfile == request.profile else { return }
                 approvedSupplement = request
-            }
-            Button("取消", role: .cancel) {}
-        } message: { request in
-            if let service = request.profile.connection, let text = request.text {
-                Text("将「\(text.original)」、匹配术语和翻译风格指令发给 \(service.baseURL)，使用 \(service.model)。")
-            }
+            })
         }
         .onChange(of: rows.last?.id) { _, _ in
             if let pinnedID, !rows.contains(where: { $0.id == pinnedID }) { self.pinnedID = nil }

@@ -10,11 +10,12 @@ final class TranslationWorkspace: ObservableObject {
         let tool: TranslationTool
         let connection: MeetingConnection
         var detail: String {
-            "只将这条记忆的译文及匹配术语、场景和风格指令发到 \(connection.baseURL)，使用 \(connection.model)。"
+            "发送此条译文、术语、场景和风格指令。\n\(connection.model) · \(connection.baseURL)"
         }
     }
 
     let listener: TranslationViewModel
+    let saveFeedback = SaveFeedback()
     private let defaults: UserDefaults
     @Published var source: AppLanguage? { didSet { if source != oldValue { resetContext(); invalidateText() } } }
     @Published var target: AppLanguage { didSet { if target != oldValue { resetContext(); invalidateText() } } }
@@ -425,17 +426,21 @@ final class TranslationWorkspace: ObservableObject {
         next.add(entry)
         if save(next) {
             if entry.truncated { notice = "记录仅保存前 4 万字，完整内容请导出。" }
-            else if favorite { notice = "已加入收藏" }
+            else if favorite {
+                notice = ""
+                saveFeedback.show(kind == .meeting ? "纪要已收藏" : "已加入收藏")
+            }
             return true
         }
         return false
     }
 
-    func update(_ item: TranslationRecord) {
+    @discardableResult
+    func update(_ item: TranslationRecord) -> Bool {
         var next = journal
-        guard let index = next.items.firstIndex(where: { $0.id == item.id }) else { return }
+        guard let index = next.items.firstIndex(where: { $0.id == item.id }) else { return false }
         next.items[index] = item
-        save(next)
+        return save(next)
     }
 
     func remove(_ id: UUID? = nil) {

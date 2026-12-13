@@ -1,12 +1,51 @@
 import SwiftUI
 import UIKit
 
+/// A stop button is only shown for the exact utterance started by this view.
+struct PronunciationButton: View {
+    let workspace: TranslationWorkspace
+    let text: String
+    let language: AppLanguage?
+    let label: String
+    var showTitle = false
+    @EnvironmentObject private var listener: TranslationViewModel
+    @State private var token: UUID?
+
+    private var playing: Bool { token != nil && token == listener.pronunciationID }
+
+    var body: some View {
+        Button {
+            if playing { stopIfCurrent() }
+            else {
+                workspace.speak(text, language: language ?? workspace.detectLanguage(text))
+                token = listener.pronunciationID
+            }
+        } label: {
+            HStack(spacing: 6) {
+                ActionGlyph(playing ? AirLiveSymbol.stop.rawValue : AirLiveSymbol.speaker.rawValue, active: playing)
+                if showTitle { Text(playing ? "停止" : label).font(.footnote.weight(.medium)) }
+            }
+            .frame(minWidth: AudioTheme.touchTarget, minHeight: AudioTheme.touchTarget)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(playing ? "停止朗读" : (showTitle ? label : "朗读" + label))
+        .onChange(of: text) { _, _ in stopIfCurrent() }
+        .onChange(of: language) { _, _ in stopIfCurrent() }
+        .onDisappear { stopIfCurrent() }
+    }
+
+    private func stopIfCurrent() {
+        if playing { workspace.stopVoice() }
+        token = nil
+    }
+}
+
 struct TranslationDeskView: View {
     @ObservedObject var workspace: TranslationWorkspace
     @EnvironmentObject private var services: MeetingModelPreferences
     @FocusState private var editing: Bool
     @State private var compare = false
-    @EnvironmentObject private var listener: TranslationViewModel
     @StateObject private var paired = ComparisonRunner()
     @AppStorage("desk.dualTranslation") private var wantsDual = false
     @Environment(\.scenePhase) private var scenePhase
@@ -120,11 +159,9 @@ struct TranslationDeskView: View {
             }.labelStyle(.iconOnly).frame(minWidth: 44, minHeight: 44).accessibilityLabel("粘贴原文")
             if !workspace.input.isEmpty {
                 Button { workspace.input = ""; workspace.notice = ""; workspace.stopVoice() } label: {
-                    toolIcon("xmark.circle")
+                    toolIcon(AirLiveSymbol.close.rawValue)
                 }.accessibilityLabel("清空原文")
-                Button { workspace.speak(workspace.input, language: workspace.source ?? workspace.detectLanguage(workspace.input)) } label: {
-                    toolIcon(AirLiveSymbol.speaker.rawValue)
-                }.accessibilityLabel("朗读原文")
+                PronunciationButton(workspace: workspace, text: workspace.input, language: workspace.source, label: "原文")
             }
         }
     }
@@ -152,12 +189,12 @@ struct TranslationDeskView: View {
                     .font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
                 if workspace.detected != workspace.target {
                     Button { repair = workspace.textReviewSelection() } label: {
-                        Label("纠错与重译", systemImage: "wand.and.stars").font(.footnote.weight(.medium)).frame(minHeight: 44)
+                        Label("纠错", systemImage: "pencil").font(.footnote.weight(.medium)).frame(minHeight: 44)
                     }.disabled(workspace.working)
                 }
             }
             if workspace.detected == workspace.target {
-                Button("换个方向翻译") { workspace.swap(); translateInput() }
+                Button("交换语种") { workspace.swap(); translateInput() }
                     .font(.footnote.weight(.medium))
             }
             Text(workspace.result).captionLine().textSelection(.enabled)
@@ -199,25 +236,22 @@ struct TranslationDeskView: View {
     }
 
     private func toolIcon(_ name: String) -> some View {
-        Image(systemName: name).font(AudioTheme.icon).imageScale(.medium)
-            .frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget).contentShape(Rectangle())
+        ActionGlyph(name)
+            .frame(minWidth: AudioTheme.touchTarget, minHeight: AudioTheme.touchTarget)
+            .contentShape(Rectangle())
     }
 
     private var resultTools: some View {
         HStack(spacing: 0) {
             Button { UIPasteboard.general.string = workspace.result } label: { toolIcon("doc.on.doc") }
                 .accessibilityLabel("复制译文")
-            Button { workspace.speak(workspace.result, language: workspace.target) } label: { toolIcon(AirLiveSymbol.speaker.rawValue) }
-                .accessibilityLabel("朗读译文")
-            Button { workspace.stopVoice() } label: { toolIcon(AirLiveSymbol.stop.rawValue) }.accessibilityLabel("停止朗读")
+            PronunciationButton(workspace: workspace, text: workspace.result, language: workspace.target, label: "译文")
             Button {
                 workspace.record(workspace.input.trimmingCharacters(in: .whitespacesAndNewlines), translated: workspace.result, kind: .text, detected: workspace.detected, favorite: true)
             } label: { toolIcon("star") }.accessibilityLabel("收藏译文")
             ShareLink(item: workspace.result) { toolIcon("square.and.arrow.up") }.accessibilityLabel("分享译文")
         }
         .buttonStyle(.plain)
-        .padding(.horizontal, 3)
-        .glassSurface(in: Capsule(), role: .panel)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("译文操作")
     }
@@ -335,9 +369,7 @@ struct TranslationDeskView: View {
                             HStack(spacing: 0) {
                                 Button { UIPasteboard.general.string = text } label: { toolIcon("doc.on.doc") }
                                     .accessibilityLabel("复制" + row.target.name + "译文")
-                                Button { workspace.speak(text, language: request.to) } label: {
-                                    toolIcon(AirLiveSymbol.speaker.rawValue)
-                                }.accessibilityLabel("朗读" + row.target.name + "译文")
+                                PronunciationButton(workspace: workspace, text: text, language: request.to, label: row.target.name + "译文")
                                 Spacer()
                                 Button("采用") {
                                     guard let selected = row.value.exportable else { return }
@@ -347,19 +379,13 @@ struct TranslationDeskView: View {
                                     paired.clear()
                                 }
                                 .font(.subheadline.weight(.semibold)).frame(minWidth: 44, minHeight: 44)
+                                .accessibilityHint("采用后可回译、纠错和收藏")
                             }.buttonStyle(.plain).foregroundStyle(AudioTheme.accent)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                     if row.id != paired.rows.last?.id { Divider() }
                 }
             }.captionCard(emphasized: true)
-            HStack {
-                Text("采用后可回译、纠错和收藏").font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-                Spacer(minLength: 0)
-                if listener.pronunciationID != nil {
-                    Button("停止朗读") { workspace.stopVoice() }.font(.footnote).frame(minHeight: AudioTheme.touchTarget)
-                }
-            }
         }
     }
 
@@ -400,7 +426,7 @@ struct TranslationDeskView: View {
 
     private func shortcut(_ title: String, _ icon: String) -> some View {
         VStack(spacing: 4) {
-            Image(systemName: icon).font(.body.weight(.medium)).foregroundStyle(AudioTheme.accent)
+            ActionGlyph(icon)
             Text(title).font(.caption.weight(.medium)).foregroundStyle(AudioTheme.text)
                 .multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
         }
@@ -449,13 +475,13 @@ struct TranslationPreferencesView: View {
                 NavigationLink("汇率与单位换算") { ConversionSettingsView() }
                 NavigationLink("模型服务") { ModelCenterDestination(showServices: true) }
             } header: { Text("听译、对话与文件") } footer: {
-                Text("同语种的相邻句子可提供上下文。场景会影响本机常用中英短语、智能回复和自定义模型的措辞。")
+                Text("场景会影响常用语、回复建议和模型措辞。")
             }
             Section {
                 Toggle("保存翻译历史", isOn: $workspace.saveHistory)
                 Toggle("工具页只用本机翻译", isOn: $workspace.preferLocal)
             } footer: {
-                Text("关闭历史后只保存主动收藏的内容。工具页可分别指定模型。只用本机时，工具页不向提供商发送文字。")
+                Text("关闭历史只保留主动收藏。仅用本机时不发送文字。")
             }
         }.audioList().navigationTitle("翻译偏好").navigationBarTitleDisplayMode(.inline)
     }
@@ -477,7 +503,7 @@ struct TranslationLexiconView: View {
                             .font(.caption).foregroundStyle(AudioTheme.secondary)
                     }
                 }.swipeActions {
-                    Button("删除", role: .destructive) { workspace.preferences.terms.removeAll { $0.id == item.id } }
+                    Button("删除", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) { workspace.preferences.terms.removeAll { $0.id == item.id } }
                 }.surfaceRow()
             }
         }.audioList().navigationTitle("术语库").navigationBarTitleDisplayMode(.inline)
@@ -531,8 +557,8 @@ private struct TermEditor: View {
                 }
             }.audioList().navigationTitle("编辑术语").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                    ToolbarItem(placement: .confirmationAction) { Button("保存") { save() }.disabled(!valid) }
+                    ToolbarItem(placement: .cancellationAction) { Button("取消", systemImage: AirLiveSymbol.close.rawValue) { dismiss() } }
+                    ToolbarItem(placement: .confirmationAction) { Button("保存", systemImage: AirLiveSymbol.save.rawValue) { save() }.disabled(!valid) }
                 }
         }
     }
@@ -544,6 +570,7 @@ private struct TermEditor: View {
         prefs.terms.removeAll { $0.id == new.id || ($0.source == new.source && $0.target == new.target && $0.term.caseInsensitiveCompare(new.term) == .orderedSame) }
         prefs.terms.insert(new, at: 0)
         workspace.preferences = prefs
+        workspace.saveFeedback.show("术语已保存")
         dismiss()
     }
 }

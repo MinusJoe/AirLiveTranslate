@@ -30,11 +30,10 @@ struct PersonalMemorySuggestionView: View {
                 Label(match.label, systemImage: "books.vertical")
                     .font(.footnote.weight(.medium)).foregroundStyle(AudioTheme.accent)
             }
-            .confirmationDialog("仅替换译文并保留当前原文？", isPresented: $confirm, titleVisibility: .visible) {
-                Button("确认采用") { if match.canAdopt && current { adopt(match.entry) } }
-                Button("取消", role: .cancel) {}
-            } message: {
-                Text("当前「\(match.query)」\n参考「\(match.entry.corrected)」\n译文「\(match.entry.translated)」")
+            .actionPrompt("替换译文？", isPresented: $confirm,
+                          message: "原文不变。\n\(match.entry.translated)",
+                          action: "采用", icon: .confirm) {
+                if match.canAdopt && current { adopt(match.entry) }
             }
         }
     }
@@ -97,7 +96,7 @@ struct PersonalTranslationLibraryView: View {
                     Button { edit = entry } label: { PersonalMemoryRow(entry: entry) }
                         .buttonStyle(.plain)
                         .swipeActions(allowsFullSwipe: false) {
-                            Button("删除", role: .destructive) { deleting = entry }
+                            Button("删除", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) { deleting = entry }
                         }
                         .surfaceRow()
                 }
@@ -125,24 +124,19 @@ struct PersonalTranslationLibraryView: View {
         .audioSheet(item: $preview) { value in
             PersonalMemoryImportView(imported: value.memory) { message in notice = message }
         }
-        .confirmationDialog("删除这条翻译记忆？", isPresented: Binding(
-            get: { deleting != nil }, set: { if !$0 { deleting = nil } }
-        ), titleVisibility: .visible, presenting: deleting) { entry in
-            Button("删除", role: .destructive) {
+        .actionPrompt(item: $deleting) { entry in
+            ActionPrompt("删除这条记忆？", message: String(entry.original.prefix(50)),
+                         primary: PromptAction("删除", .trash, destructive: true) {
                 do { try library.remove(entry); notice = "" } catch { notice = error.localizedDescription }
-            }
-            Button("取消", role: .cancel) {}
+            })
         }
-        .confirmationDialog("导出全部个人记忆？", isPresented: $warning, titleVisibility: .visible) {
-            Button("选择保存位置") {
-                do {
-                    file = PersonalMemoryDocument(data: try library.memory.archive())
-                    exporting = true
-                } catch { notice = error.localizedDescription }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("JSON 文件没有加密，包含原文、修订和译文，可能有人名、金额等敏感信息。请选择可信位置。")
+        .actionPrompt("导出全部记忆？", isPresented: $warning,
+                      message: "文件含原文、修订和译文，未加密。请存到可信位置。",
+                      action: "导出", icon: .exportFile) {
+            do {
+                file = PersonalMemoryDocument(data: try library.memory.archive())
+                exporting = true
+            } catch { notice = error.localizedDescription }
         }
         .fileExporter(isPresented: $exporting, document: file, contentType: .json, defaultFilename: "DuoWave-memory") { result in
             file = nil
@@ -214,7 +208,7 @@ private struct PersonalMemoryImportView: View {
             }
             .audioList().navigationTitle("核对 \(imported.entries.count) 条记忆").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消", systemImage: AirLiveSymbol.close.rawValue) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("确认导入") {
                         do {
@@ -230,6 +224,7 @@ private struct PersonalMemoryImportView: View {
 }
 
 private struct PersonalMemoryEditor: View {
+    @EnvironmentObject private var saveFeedback: SaveFeedback
     let entry: PersonalTranslationEntry
     @ObservedObject private var library = PersonalTranslationLibrary.shared
     @Environment(\.dismiss) private var dismiss
@@ -279,10 +274,14 @@ private struct PersonalMemoryEditor: View {
             }
             .audioList().navigationTitle(entry.original.isEmpty ? "添加记忆" : "编辑记忆").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("取消", systemImage: AirLiveSymbol.close.rawValue) { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
-                        do { try library.save(draft, replacing: entry.original.isEmpty ? nil : entry); dismiss() }
+                    Button("保存", systemImage: AirLiveSymbol.save.rawValue) {
+                        do {
+                            try library.save(draft, replacing: entry.original.isEmpty ? nil : entry)
+                            saveFeedback.show("翻译记忆已保存")
+                            dismiss()
+                        }
                         catch { errorText = error.localizedDescription }
                     }.disabled(!draft.valid)
                 }

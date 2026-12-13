@@ -48,11 +48,11 @@ struct TranslationHistoryView: View {
                     }.padding(.vertical, 4)
                 }.surfaceRow()
                 .swipeActions(allowsFullSwipe: false) {
-                    Button("删除", role: .destructive) { workspace.remove(record.id) }
+                    Button("删除", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) { workspace.remove(record.id) }
                     Button(record.starred ? "取消收藏" : "收藏") {
                         var updated = record
                         updated.starred.toggle()
-                        workspace.update(updated)
+                        if workspace.update(updated) { workspace.saveFeedback.show(updated.starred ? "已加入收藏" : "已取消收藏") }
                     }.tint(.orange)
                 }
             }
@@ -71,10 +71,8 @@ struct TranslationHistoryView: View {
                     } label: { Image(airLive: .more) }
                 }
             }
-            .confirmationDialog("清空未收藏的翻译记录？", isPresented: $clearing, titleVisibility: .visible) {
-                Button("清空记录", role: .destructive) { workspace.remove() }
-                Button("取消", role: .cancel) {}
-            }
+            .actionPrompt("清空记录？", isPresented: $clearing, message: "保留收藏，其余记录无法恢复。",
+                          action: "清空", icon: .trash, destructive: true) { workspace.remove() }
             .audioSheet(isPresented: $review) {
                 VocabularyReview(workspace: workspace, deck: deck)
             }
@@ -114,10 +112,13 @@ private struct TranslationRecordDetail: View {
                                 Button("本机生成例句") { generate(for: item) }.disabled(generating)
                             }
                             Spacer()
-                            Button("保存") {
+                            Button("保存", systemImage: AirLiveSymbol.save.rawValue) {
                                 var copy = item
                                 copy.example = String(example.prefix(1200))
-                                workspace.update(copy)
+                                if workspace.update(copy) {
+                                    hint = ""
+                                    workspace.saveFeedback.show("笔记已保存")
+                                }
                             }.disabled(example == item.example || example.count > 1200)
                         }.buttonStyle(.bordered)
                         if !hint.isEmpty { Text(hint).font(.footnote).foregroundStyle(AudioTheme.secondary) }
@@ -130,7 +131,7 @@ private struct TranslationRecordDetail: View {
                         Button {
                             var copy = item
                             copy.starred.toggle()
-                            workspace.update(copy)
+                            if workspace.update(copy) { workspace.saveFeedback.show(copy.starred ? "已加入收藏" : "已取消收藏") }
                         } label: { Label(item.starred ? "取消收藏" : "收藏", systemImage: item.starred ? "star.fill" : "star") }
                     }
                 }
@@ -144,11 +145,11 @@ private struct TranslationRecordDetail: View {
             HStack {
                 Text(label ?? language?.localizedName ?? "自动识别").font(AudioTheme.meta)
                 Spacer()
-                Button { workspace.speak(text, language: language ?? workspace.detectLanguage(text)) } label: {
-                    Label("朗读", systemImage: AirLiveSymbol.speaker.rawValue)
-                }
-                Button { workspace.stopVoice() } label: { Label("停止", systemImage: "stop.circle") }
-                ShareLink(item: text)
+                PronunciationButton(workspace: workspace, text: text, language: language, label: label ?? "译文")
+                ShareLink(item: text) {
+                    ActionGlyph(AirLiveSymbol.exportFile.rawValue)
+                        .frame(minWidth: AudioTheme.touchTarget, minHeight: AudioTheme.touchTarget)
+                }.accessibilityLabel("分享")
             }.labelStyle(.iconOnly).foregroundStyle(AudioTheme.accent)
             Text(text).captionLine().textSelection(.enabled)
         }.captionCard()
@@ -190,9 +191,7 @@ private struct SaveVocabularyView: View {
                     HStack {
                         Text(selected).font(.headline)
                         Spacer()
-                        Button { workspace.speak(selected, language: from) } label: {
-                            Image(airLive: .speaker)
-                        }.buttonStyle(.borderless).accessibilityLabel("发音")
+                        PronunciationButton(workspace: workspace, text: selected, language: from, label: "单词")
                     }
                     TextField("填写释义", text: $translation)
                     if working { ProgressView() }
@@ -274,9 +273,9 @@ private struct VocabularyReview: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 16) {
                             Text(item.original).font(.headline)
-                            Button { workspace.speak(item.original, language: item.source.flatMap(AppLanguage.init(rawValue:))) } label: {
-                                Label("听发音", systemImage: AirLiveSymbol.speaker.rawValue)
-                            }
+                            PronunciationButton(workspace: workspace, text: item.original,
+                                                language: item.source.flatMap(AppLanguage.init(rawValue:)),
+                                                label: "听发音", showTitle: true)
                             if revealed {
                                 Divider()
                                 Text(item.translated).captionLine().foregroundStyle(AudioTheme.accent)

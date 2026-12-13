@@ -125,23 +125,13 @@ struct DialogueReplyStrip: View {
                 } catch { }
             }
             .onDisappear { remoteTask?.cancel() }
-            .confirmationDialog("用自定义服务生成建议？", isPresented: $askSuggestions, titleVisibility: .visible) {
-                Button("发送这一句") { generateRemotely() }
-                Button("取消", role: .cancel) {}
-            } message: {
-                if let approvedProvider {
-                    Text("仅发送对方最近一句的文字和当前场景，使用 \(approvedProvider.baseURL) 的 \(approvedProvider.model)。选择回复后才会播出。")
-                }
-            }
-            .confirmationDialog("翻译并用手机播放？", isPresented: $askRemote, titleVisibility: .visible) {
-                Button("发送并播放") {
-                    if let pending, let approvedProvider { send(pending, remote: approvedProvider) }
-                }
-                Button("取消", role: .cancel) {}
-            } message: {
-                if let pending, let approvedProvider {
-                    Text("将「\(pending)」、匹配术语和翻译风格指令发给 \(approvedProvider.baseURL)，使用 \(approvedProvider.model)。")
-                }
+            .actionPrompt("在线生成建议？", isPresented: $askSuggestions,
+                          message: approvedProvider.map { "仅发送对方最近一句和当前场景。\n\($0.model) · \($0.baseURL)" } ?? "",
+                          action: "生成", icon: .cloud) { generateRemotely() }
+            .actionPrompt("翻译并外放？", isPresented: $askRemote,
+                          message: approvedProvider.map { "「\(pending ?? "")」及术语、风格指令\n\($0.model) · \($0.baseURL)" } ?? "",
+                          action: "播放", icon: .speaker) {
+                if let pending, let approvedProvider { send(pending, remote: approvedProvider) }
             }
         }
     }

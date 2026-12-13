@@ -150,16 +150,12 @@ struct CaptionRepairView: View {
                 ToolbarItem(placement: .cancellationAction) { AudioCloseButton { cancel(); dismiss() } }
             }
         }
-        .confirmationDialog("发送这次请求给在线模型？",
-                            isPresented: Binding(get: { sending != nil }, set: { if !$0 { sending = nil } }),
-                            titleVisibility: .visible, presenting: sending) { job in
-            Button("仅发送本次") { propose(job) }
-            Button("取消", role: .cancel) {}
-        } message: { job in
-            if let remote = job.profile.connection {
-                let context = job.request.previous != nil || job.request.next != nil ? "、已选相邻原文" : ""
-                Text("当前原文\(context)、命中术语和风格指令将发给 \(remote.baseURL)，使用 \(remote.model)。不发送录音、声纹或原译文。")
-            }
+        .actionPrompt(item: $sending) { job in
+            let context = job.request.previous != nil || job.request.next != nil ? "、相邻原文" : ""
+            let detail = job.profile.connection.map {
+                "发送原文\(context)、术语和风格指令。\n\($0.model) · \($0.baseURL)"
+            } ?? ""
+            return ActionPrompt("在线重译？", message: detail, primary: PromptAction("发送", .cloud) { propose(job) })
         }
         .onChange(of: submission) { _, _ in cancel() }
         .alert("已采用译文，但未写入记忆", isPresented: Binding(

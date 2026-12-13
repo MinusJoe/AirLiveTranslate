@@ -21,7 +21,7 @@ struct SettingsView: View {
                     }.disabled(!model.canConfigure)
                 }
             } header: { AudioSectionTitle("听译") } footer: {
-                if !model.canConfigure { Text("暂停当前操作后可更改听译设置。") }
+                if !model.canConfigure { Text("暂停后可修改。") }
             }.surfaceRow()
             Section {
                 NavigationLink {
@@ -59,13 +59,13 @@ private struct ListeningReplaySettings: View {
 
     private var explanation: String {
         switch model.playbackStrategy {
-        case .complete: return "按设定语速尽量逐句播完。最多积压约 90 秒，超出时保留字幕供补听。"
-        case .catchUp: return "积压时略过部分停顿词和完全重复的陈述。开启「播报跟随语速」后可适度加速。"
+        case .complete: return "逐句播报。积压超过约 90 秒后可补听。"
+        case .catchUp: return "积压时略过填充词和重复句，可跟随语速加快。"
         case .concise:
             if !LivePlaybackBriefing.supports(model.target) {
                 return "当前本机 AI 或目标语言不可用，将播放完整译文。"
             }
-            return "本机 AI 从多句译文中选取重点句。涉及金额、时间或否定时优先保留全文。短句、超时或识别不稳时播完整译文。字幕和回听始终保留全文。"
+            return "本机 AI 播重点。金额、时间和否定句优先完整播报。字幕和回听保留全文。"
         }
     }
 
@@ -84,9 +84,9 @@ private struct ListeningReplaySettings: View {
                 }.pickerStyle(.segmented).disabled(!model.canConfigure)
             } header: { AudioSectionTitle("同传模式") } footer: {
                 switch model.interpretationSpeed {
-                case .fast: Text("优先跟上快语速，更早显示和播报稳定分句。后续可能修订。")
-                case .balanced: Text("兼顾响应和分句完整度，适合日常交流。")
-                case .accurate: Text("等更多上下文再确认分句，适合会议和专业内容。等待时间可能更长。")
+                case .fast: Text("更早出字幕和播报，后续可能修订。")
+                case .balanced: Text("兼顾速度和完整度。")
+                case .accurate: Text("多听一些再翻译，适合会议。")
                 }
                 if !model.canConfigure { Text("暂停后可切换，仅影响同声传译。") }
             }.surfaceRow()
@@ -124,16 +124,15 @@ private struct ListeningReplaySettings: View {
         .settingsList()
         .navigationTitle("同传与回听").navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
-        .confirmationDialog("启用本次会话原声缓存？", isPresented: $askCapture, titleVisibility: .visible) {
-            Button("已获得同意，启用缓存") { model.setOriginalReplayEnabled(true) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("请先获得在场参与者同意。从 App 手动启动的麦克风听译会在内存中循环保留最近 3 分钟的声音，锁屏后继续。原声不写入文件、不上传。控制中心和快捷指令启动时不缓存。")
+        .actionPrompt("缓存原声？", isPresented: $askCapture,
+                      message: "请先征得在场人同意。仅本次手动听译，锁屏后继续。最近 3 分钟留在内存，不写入文件或上传。",
+                      action: "已获同意并开启", icon: .confirm) {
+            model.setOriginalReplayEnabled(true)
         }
-        .confirmationDialog("关闭并清空原声？", isPresented: $askClear, titleVisibility: .visible) {
-            Button("关闭并清空", role: .destructive) { model.setOriginalReplayEnabled(false) }
-            Button("取消", role: .cancel) {}
-        } message: { Text("已缓存的原声将不可恢复。字幕和译文会保留。") }
+        .actionPrompt("关闭原声缓存？", isPresented: $askClear, message: "清空原声，保留字幕和译文。",
+                      action: "清空", icon: .trash, destructive: true) {
+            model.setOriginalReplayEnabled(false)
+        }
     }
 }
 
@@ -151,8 +150,8 @@ private struct AdvancedListeningSettings: View {
                     if model.captureSource != .phone {
                         Toggle("耳机弱声增强", isOn: $model.enhanceHeadset).disabled(!model.canConfigure)
                         Text(model.captureSource == .headset
-                             ? "需要系统实际开启远场。耳机不可用时停止收音，不会切回手机。"
-                             : "先试耳机远场，再试普通耳机收音。只有自动模式才会退回手机。")
+                             ? "仅限支持远场的耳机。不可用时停止收音。"
+                             : "优先耳机收音。耳机麦克风不可用时改用 iPhone。")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
@@ -181,7 +180,7 @@ private struct AdvancedListeningSettings: View {
                     Text(model.message).font(.footnote).foregroundStyle(AudioTheme.secondary)
                     ModelPreparationStatus(library: model.modelLibrary, resources: model.preparationResources)
                 } else if model.resourcesReady {
-                    Label("本次听译模型已就绪", systemImage: AirLiveSymbol.ready.rawValue).font(.footnote)
+                    Label("模型已就绪", systemImage: AirLiveSymbol.ready.rawValue).font(.footnote)
                 }
             } header: { AudioSectionTitle("识别") }.surfaceRow()
             Section {
@@ -199,7 +198,7 @@ private struct AdvancedListeningSettings: View {
                 }.disabled(!model.canConfigure)
             } header: { AudioSectionTitle("耳机与播报") }.surfaceRow()
             Section {
-                Toggle("高亮与核对关键信息", isOn: $highlightInformation)
+                Toggle("关键信息高亮与核对", isOn: $highlightInformation)
                 NavigationLink("汇率与单位换算") { ConversionSettingsView() }
             } header: { AudioSectionTitle("字幕") }.surfaceRow()
             Section {
@@ -210,7 +209,7 @@ private struct AdvancedListeningSettings: View {
                     Text(model.activityNotice).font(.footnote).foregroundStyle(AudioTheme.secondary)
                 }
             } footer: {
-                Text("默认仅显示状态。打开字幕后，其他人可能看到最近的定稿。系统可能隐藏文字或延迟刷新。控制中心启动时始终保留状态。")
+                Text("默认仅显示状态。锁屏字幕可能被他人看到，也可能延迟刷新。控制中心启动时保留状态。")
             }.surfaceRow()
             Section {
                 NavigationLink("设备状态") { ListeningDeviceStatus(model: model) }
@@ -267,7 +266,7 @@ struct ListeningDeviceStatus: View {
                 LabeledContent("等待翻译", value: "\(model.pendingCount) 段")
                 ListeningPipelineDetails(model: model)
                 LabeledContent("等待播报", value: "\(model.pendingSpeechCount) 段")
-                LabeledContent("实时跳过 / 拥塞未播累计", value: "\(model.skippedAudioCount) 段")
+                LabeledContent("累计未播报", value: "\(model.skippedAudioCount) 段")
                 if model.interpretationMode == .simultaneous {
                     let metrics = model.latestMetrics
                     let previews = model.automaticSource ? "识别预览 \(metrics.automaticPreviews) 次 · " : ""
@@ -280,16 +279,16 @@ struct ListeningDeviceStatus: View {
                     }
                 }
                 if let seconds = model.latestMetrics.recognitionLagSeconds {
-                    Text("收音进度领先最近识别片尾：\(seconds, specifier: "%.2f") 秒").font(.caption)
+                    Text("识别落后收音 \(seconds, specifier: "%.2f") 秒").font(.caption)
                 }
                 if let seconds = model.latestMetrics.commitLagSeconds {
-                    Text("最近分句从片尾到提交：约 \(seconds, specifier: "%.2f") 秒").font(.caption)
+                    Text("分句提交约 \(seconds, specifier: "%.2f") 秒").font(.caption)
                 }
                 if let seconds = model.latestMetrics.translationSeconds {
-                    Text("最近翻译执行：\(seconds, specifier: "%.2f") 秒").font(.caption)
+                    Text("翻译用时 \(seconds, specifier: "%.2f") 秒").font(.caption)
                 }
                 if let seconds = model.latestMetrics.playbackQueueSeconds {
-                    Text("最近播报排队：\(seconds, specifier: "%.2f") 秒").font(.caption)
+                    Text("播报排队 \(seconds, specifier: "%.2f") 秒").font(.caption)
                 }
                 if let seconds = model.latestMetrics.firstBufferScheduledSeconds {
                     Text("提交到首块音频排队：\(seconds, specifier: "%.2f") 秒").font(.caption)
@@ -299,12 +298,9 @@ struct ListeningDeviceStatus: View {
         .settingsList().navigationTitle("设备状态").navigationBarTitleDisplayMode(.inline)
         .onDisappear { model.cancelProbe() }
         .onChange(of: scene) { _, phase in if phase == .background { model.cancelProbe() } }
-        .confirmationDialog("测试耳机是否收到周围声音？", isPresented: $confirmProbe, titleVisibility: .visible) {
-            Button("开始 10 秒测试") { model.checkHeadsetSignal() }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("戴好双耳，手机放远，让另一台设备在你面前播放英文。仅测耳机远场的输入电平，不保留录音，不使用手机麦克风。")
-        }
+        .actionPrompt("测试耳机收音？", isPresented: $confirmProbe,
+                      message: "戴好双耳，手机放远，在面前播放英文。仅测 10 秒耳机电平，不保留录音。",
+                      action: "测试", icon: .headphoneOutput) { model.checkHeadsetSignal() }
         .toolbar(.visible, for: .navigationBar)
     }
 }

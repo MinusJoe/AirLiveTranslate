@@ -728,7 +728,7 @@ final class DialogueCoordinator: ObservableObject {
     func ask(_ question: DialogueQuestion, approved: Bool = false) {
         if case .confirm = question, amountQuestion != question { return }
         if !approved, phase == .idle, textConnection != nil, question.phrase(in: language) == nil {
-            askToSend(question.prompt, title: "使用提供商翻译这句追问？", button: "翻译并播放") { [weak self] in
+            askToSend(question.prompt, title: "在线翻译并外放？", button: "播放") { [weak self] in
                 self?.ask(question, approved: true)
             }
             return
@@ -805,7 +805,7 @@ final class DialogueCoordinator: ObservableObject {
             completeAction()
         case .correction(let oldID):
             if !approved, textConnection != nil {
-                askToSend(text, title: "翻译更正并用手机播放？", button: "翻译并播放") { [weak self] in
+                askToSend(text, title: "重译更正并外放？", button: "播放") { [weak self] in
                     self?.submitEditor(id, text: text, approved: true)
                 }
                 return
@@ -867,7 +867,7 @@ final class DialogueCoordinator: ObservableObject {
         if row.party == party && row.sourceLanguage == source && !row.overlapping && pendingSpeakers[entryID] == nil { return }
         let target: AppLanguage = party == .wearer ? partner : .chinese
         if !approved, phase == .idle, textConnection != nil, source != target {
-            askToSend(row.original, title: "改为\(party.label)并重译？", button: "发送并重译") { [weak self] in
+            askToSend(row.original, title: "改为\(party.label)并重译？", button: "重译") { [weak self] in
                 self?.assignSpeaker(entryID, to: party, source: source, approved: true)
             }
             return

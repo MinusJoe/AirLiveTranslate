@@ -7,6 +7,89 @@ import XCTest
 
 @MainActor
 final class InterfaceAppearanceTests: XCTestCase {
+    func testPromptCancelAndStaleTapsCannotRunDestructiveAction() throws {
+        let presenter = PromptPresenter()
+        var visible = true
+        var cleared = 0
+        var cancelled = 0
+        let active = Binding(get: { visible }, set: { visible = $0 })
+        let clear = PromptAction("清空", .trash, destructive: true) { cleared += 1 }
+        let prompt = ActionPrompt("清空记录？", primary: clear, onCancel: { cancelled += 1 })
+        let owner = UUID()
+        presenter.show(prompt, owner: owner, presented: active)
+        let old = try XCTUnwrap(presenter.current)
+        presenter.finish(old.id)
+        XCTAssertFalse(visible)
+        XCTAssertEqual(cancelled, 1)
+        XCTAssertEqual(cleared, 0)
+        visible = true
+        presenter.show(prompt, owner: owner, presented: active)
+        let current = try XCTUnwrap(presenter.current)
+        presenter.finish(old.id, action: clear)
+        XCTAssertEqual(presenter.current?.id, current.id)
+        XCTAssertEqual(cleared, 0)
+        presenter.finish(current.id, action: clear)
+        presenter.finish(current.id, action: clear)
+        XCTAssertEqual(cleared, 1)
+        XCTAssertEqual(cancelled, 1)
+        XCTAssertNil(presenter.current)
+    }
+
+    func testEndPromptHasSeparateReviewAndDiscardActions() throws {
+        let presenter = PromptPresenter()
+        let owner = UUID()
+        var visible = true
+        var events: [String] = []
+        let active = Binding(get: { visible }, set: { visible = $0 })
+        let prompt = ActionPrompt("结束听译？", primary: PromptAction("查看纪要", .minutes) {
+            events.append("review")
+        }, alternate: PromptAction("清空字幕", .trash, destructive: true) {
+            events.append("discard")
+        })
+        presenter.show(prompt, owner: owner, presented: active)
+        let first = try XCTUnwrap(presenter.current)
+        XCTAssertEqual(first.prompt.primary.icon, .minutes)
+        XCTAssertTrue(first.prompt.alternate?.destructive == true)
+        presenter.finish(first.id, action: first.prompt.primary)
+        visible = true
+        presenter.show(prompt, owner: owner, presented: active)
+        let second = try XCTUnwrap(presenter.current)
+        visible = false
+        presenter.finish(second.id, action: second.prompt.alternate)
+        XCTAssertEqual(events, ["review"])
+        XCTAssertNil(presenter.current)
+    }
+
+    func testSaveFeedbackFollowsTheFrontSheetAndSurvivesEditorDismissal() throws {
+        let feedback = SaveFeedback()
+        let root = UUID(), sheet = UUID(), editor = UUID()
+        feedback.attach(root)
+        feedback.attach(sheet)
+        feedback.attach(editor)
+        feedback.attach(editor)
+        feedback.show("已保存")
+        let current = try XCTUnwrap(feedback.visibleNotice(for: editor))
+        XCTAssertNil(feedback.visibleNotice(for: sheet))
+        XCTAssertNil(feedback.visibleNotice(for: root))
+        feedback.detach(editor)
+        XCTAssertEqual(feedback.visibleNotice(for: sheet)?.id, current.id)
+        feedback.detach(sheet)
+        XCTAssertEqual(feedback.visibleNotice(for: root)?.id, current.id)
+    }
+
+    func testEarlierSaveCannotDismissNewerNotice() throws {
+        let feedback = SaveFeedback()
+        feedback.show("已保存")
+        let earlier = try XCTUnwrap(feedback.notice?.id)
+        feedback.show("已保存")
+        let mostRecent = try XCTUnwrap(feedback.notice?.id)
+        XCTAssertNotEqual(earlier, mostRecent)
+        feedback.expire(earlier)
+        XCTAssertEqual(feedback.notice?.id, mostRecent)
+        feedback.expire(mostRecent)
+        XCTAssertNil(feedback.notice)
+    }
+
     func testSimultaneousModePersistsWithoutTakingAudioOrChangingOrdinaryFastResponse() throws {
         let suite = "AirLiveSimultaneous." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))

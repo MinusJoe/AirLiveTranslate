@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct ModelServiceEditor: View {
+    @EnvironmentObject private var saveFeedback: SaveFeedback
     let service: SavedModelService?
     @EnvironmentObject private var preferences: MeetingModelPreferences
     @EnvironmentObject private var live: TranslationViewModel
@@ -59,9 +60,9 @@ struct ModelServiceEditor: View {
             if service != nil {
                 Section {
                     if sameAddress {
-                        Button("移除已存的 Key", role: .destructive) { deleteKey = true }
+                        Button("移除密钥", systemImage: AirLiveSymbol.key.rawValue, role: .destructive) { deleteKey = true }
                     }
-                    Button("删除提供商", role: .destructive) { deleteService = true }
+                    Button("删除提供商", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) { deleteService = true }
                 }.disabled(locked || requesting).surfaceRow()
             }
         }
@@ -87,32 +88,23 @@ struct ModelServiceEditor: View {
         .onChange(of: key) { _, _ in invalidate() }
         .onChange(of: preferences.travelLocalOnly) { _, _ in invalidate() }
         .onChange(of: locked) { _, value in if value { invalidate() } }
-        .confirmationDialog(makeDefault ? "设为默认模型？" : "更新已启用的配置？",
-                            isPresented: $confirmEdit, titleVisibility: .visible) {
-            Button(makeDefault ? "保存并设为默认" : "保存修改") { save(asDefault: makeDefault) }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text(confirmation)
+        .actionPrompt(makeDefault ? "设为默认？" : "保存修改？", isPresented: $confirmEdit,
+                      message: confirmation, action: "保存", icon: .save) {
+            save(asDefault: makeDefault)
         }
-        .confirmationDialog("删除此服务及其 Key？", isPresented: $deleteService, titleVisibility: .visible) {
-            Button("删除", role: .destructive) {
-                guard !locked, sourceUnchanged, let service else { return }
-                do { try preferences.deleteService(service); dismiss() } catch { status = error.localizedDescription }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("已选择此服务的用途会切回本机。")
+        .actionPrompt("删除提供商？", isPresented: $deleteService,
+                      message: "同时删除密钥，相关用途切回本机。", action: "删除", icon: .trash, destructive: true) {
+            guard !locked, sourceUnchanged, let service else { return }
+            do { try preferences.deleteService(service); dismiss() } catch { status = error.localizedDescription }
         }
-        .confirmationDialog("移除此服务共用的 Key？", isPresented: $deleteKey, titleVisibility: .visible) {
-            Button("移除 Key", role: .destructive) {
-                guard !locked, sourceUnchanged, sameAddress, let service else { return }
-                do {
-                    try preferences.removeKeys(of: service)
-                    invalidate()
-                    key = ""
-                } catch { status = error.localizedDescription }
-            }
-            Button("取消", role: .cancel) {}
+        .actionPrompt("移除密钥？", isPresented: $deleteKey, message: "共用此密钥的服务可能无法连接。",
+                      action: "移除", icon: .trash, destructive: true) {
+            guard !locked, sourceUnchanged, sameAddress, let service else { return }
+            do {
+                try preferences.removeKeys(of: service)
+                invalidate()
+                key = ""
+            } catch { status = error.localizedDescription }
         }
         .task(id: requestID) {
             if let token = requestID { await runRequest(token) }
@@ -125,14 +117,14 @@ struct ModelServiceEditor: View {
             TextField("https://example.com/v1", text: $draft.config.baseURL)
                 .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 .accessibilityLabel("服务地址")
-            SecureField(sameAddress ? "API Key（留空沿用已存凭据）" : "API Key（按需填写）", text: $key)
+            SecureField(sameAddress ? "API Key（留空沿用）" : "API Key（按需填写）", text: $key)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
         } header: {
             AudioSectionTitle("连接")
         } footer: {
             if !draft.config.baseURL.isEmpty && !addressOK { Text("请填写 HTTPS 服务地址，不含账号、查询或片段。") }
-            else if service != nil && !sameAddress { Text("更换地址后需重新选择模型和填写凭据。") }
-            else { Text("密钥仅保存在这台 iPhone 的钥匙串中。") }
+            else if service != nil && !sameAddress { Text("换地址后请重选模型、重填密钥。") }
+            else { Text("密钥仅存本机钥匙串。") }
         }.surfaceRow()
     }
 
@@ -172,7 +164,7 @@ struct ModelServiceEditor: View {
                 }.font(.subheadline)
             }
         } header: { AudioSectionTitle("模型") } footer: {
-            if preferences.travelLocalOnly { Text("旅行离线模式下可手填模型 ID，不会请求列表或试译。") }
+            if preferences.travelLocalOnly { Text("离线时可手填 ID，无法获取列表或试译。") }
             else { Text("试译仅发送固定例句 “\(CustomMeetingModel.testSentence)” 和翻译指令。") }
         }.surfaceRow()
     }
@@ -211,7 +203,7 @@ struct ModelServiceEditor: View {
             } else if locked {
                 Text("暂停当前会话后可修改此服务。").font(.footnote)
             } else if !canDefault && !preferences.travelLocalOnly && !live.canChangeSharedModel {
-                Text("可以先保存，暂停听译后再设为默认。").font(.footnote)
+                Text("可先保存，暂停后再设为默认。").font(.footnote)
             }
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(spacing: AudioTheme.itemGap))
@@ -220,7 +212,8 @@ struct ModelServiceEditor: View {
                 Button {
                     requestSave(asDefault: false)
                 } label: {
-                    Text(service == nil ? "仅保存" : "保存修改").font(.subheadline.weight(.semibold))
+                    Label(service == nil ? "仅保存" : "保存修改", systemImage: AirLiveSymbol.save.rawValue)
+                        .font(.subheadline.weight(.semibold))
                         .frame(maxWidth: .infinity, minHeight: AudioTheme.actionHeight)
                         .glassSurface(in: Capsule(), role: .tool)
                 }
@@ -235,11 +228,11 @@ struct ModelServiceEditor: View {
 
     private var confirmation: String {
         if makeDefault {
-            let affected = uses.isEmpty ? "" : "当前使用此提供商的用途也会应用配置修改。"
-            return "跟随默认的用途将使用 \(draft.config.model)（\(draft.config.baseURL)）。保留单独选择及仅限本机设置。" + affected
+            let effect = uses.isEmpty ? "单独设置不变。" : "共用此服务的配置也会更新。"
+            return "\(draft.config.model) · \(draft.config.baseURL)\n" + effect
         }
-        let effect = sameAddress ? "将使用此服务的新配置。" : "更换地址后会切回本机，需重新选择。"
-        return uses.joined(separator: "、") + effect
+        if !sameAddress { return "地址变化，相关用途将切回本机。" }
+        return uses.count == 1 ? "将更新\(uses[0])的配置。" : "将更新 \(uses.count) 个用途的配置。"
     }
 
     private func invalidate() {
@@ -302,6 +295,7 @@ struct ModelServiceEditor: View {
             try preferences.saveService(draft, key: key.trimmingCharacters(in: .whitespacesAndNewlines),
                                         makeDefault: asDefault, tested: !trial.isEmpty)
             key = ""
+            saveFeedback.show(asDefault ? "已保存并设为默认" : "提供商已保存")
             dismiss()
         } catch { status = error.localizedDescription }
     }

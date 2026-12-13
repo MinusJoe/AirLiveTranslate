@@ -87,6 +87,7 @@ struct MediaTranslationView: View {
                             if workspace.saveHistory {
                                 Button {
                                     job.save(workspace: workspace)
+                                    if job.saved { workspace.saveFeedback.show("已保存到历史") }
                                 } label: {
                                     Label(job.saved ? "已保存到历史" : "保存到历史", systemImage: job.saved ? "checkmark" : "tray.and.arrow.down")
                                 }.disabled(!canSave)

@@ -2,6 +2,7 @@ import SwiftUI
 
 /// This page only chooses a saved model. Credentials and URLs live in the service editor.
 struct ModelUseSelection: View {
+    @EnvironmentObject private var saveFeedback: SaveFeedback
     let use: ModelUse
     @EnvironmentObject private var preferences: MeetingModelPreferences
     @EnvironmentObject private var live: TranslationViewModel
@@ -63,13 +64,13 @@ struct ModelUseSelection: View {
                 choice = ModelChoice(serviceID: provider.id, model: id)
             }
         }
-        .confirmationDialog("为\(use.title)使用自定义服务？", isPresented: $confirm, titleVisibility: .visible) {
-            Button("使用此服务") { apply() }
-        } message: {
-            if let service {
-                Text("待译文字会发送到 \(service.config.baseURL)，模型为 \(choice?.model ?? service.config.model)。音频和声纹留在本机。")
-            }
-        }
+        .actionPrompt("启用在线翻译？", isPresented: $confirm, message: destination,
+                      action: "启用", icon: .cloud) { apply() }
+    }
+
+    private var destination: String {
+        guard let service else { return "" }
+        return "待译文字发往 \(service.config.baseURL) · \(choice?.model ?? service.config.model)。\n音频、声纹留在本机。"
     }
 
     private func apply() {
@@ -77,6 +78,7 @@ struct ModelUseSelection: View {
         do {
             if follow { try preferences.followDefault(use) }
             else { try preferences.select(choice, for: use) }
+            saveFeedback.show("模型选择已保存")
             dismiss()
         } catch { status = error.localizedDescription }
     }

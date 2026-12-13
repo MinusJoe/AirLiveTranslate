@@ -103,7 +103,7 @@ struct ListeningNotebookView: View {
             .audioList().scrollDismissesKeyboard(.interactively)
             .navigationTitle("带着问题听").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: AirLiveSymbol.confirm.rawValue) { dismiss() } }
             }
         }
         .onDisappear { notebook.cancelLookup() }
