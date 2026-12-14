@@ -87,7 +87,8 @@ actor WhisperSpeech {
     }
 
     private func decode(_ audio: [Float], tag: String, source: AppLanguage?, hint: String?,
-                        timed: Bool, live: Bool, fallbacks: Int, temperature: Float = 0) async throws -> DecodePass? {
+                        timed: Bool, live: Bool, fallbacks: Int, temperature: Float = 0,
+                        dialogue: DialogueSpeechEvidence? = nil) async throws -> DecodePass? {
         try Task.checkCancellation()
         let options = DecodingOptions(language: tag, temperature: temperature, temperatureFallbackCount: fallbacks,
                                       detectLanguage: false, skipSpecialTokens: true, wordTimestamps: timed,
@@ -96,7 +97,13 @@ actor WhisperSpeech {
         let results: [TranscriptionResult] = try await engine.transcribe(audioArray: audio, decodeOptions: options)
         try Task.checkCancellation()
         let segments = results.flatMap(\.segments)
-            .filter { !($0.noSpeechProb >= 0.6 && $0.avgLogprob < -1) }
+            .filter { segment in
+                if let dialogue {
+                    return dialogue.acceptsWhisper(average: segment.avgLogprob, noSpeech: segment.noSpeechProb,
+                                                   compression: segment.compressionRatio)
+                }
+                return !(segment.noSpeechProb >= 0.6 && segment.avgLogprob < -1)
+            }
         let text = segments.map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
         let words = timed ? segments.flatMap { $0.words ?? [] }.map {
@@ -116,7 +123,7 @@ actor WhisperSpeech {
     }
 
     func recognize(_ samples: [Float], alignWords: Bool = false, previewLanguage: String? = nil,
-                   live: LiveOptions? = nil) async throws -> TimedHypothesis? {
+                   live: LiveOptions? = nil, dialogue: DialogueSpeechEvidence? = nil) async throws -> TimedHypothesis? {
         // Route changes can cancel an in-flight clip and immediately start the next FIFO.
         // WhisperKit uses shared decoder buffers, so wait for the old call to actually exit.
         let previous = inFlight
@@ -137,7 +144,12 @@ actor WhisperSpeech {
                 let detected = try await engine.detectLangauge(audioArray: samples)
                 tag = detected.language
                 let score = detected.langProbs[tag]
-                source = SpokenLanguage.whisper(tag: tag, logProbability: score)
+                if let dialogue, let score, !dialogue.acceptsLanguage(exp(score)) {
+                    source = nil
+                } else {
+                    source = SpokenLanguage.whisper(tag: tag, logProbability: score)
+                }
+                if let dialogue, source == nil, !dialogue.allowsUncertainOriginal { return nil }
                 if alignWords { nextHint = SpokenLanguage.previewHint(tag: tag, logProbability: score) }
             }
             try Task.checkCancellation()
@@ -171,7 +183,7 @@ actor WhisperSpeech {
             let ending = live != nil && !alignWords && samples.count < 1_600
                 ? samples + [Float](repeating: 0, count: 1_600 - samples.count) : samples
             guard let first = try await decode(ending, tag: tag, source: source, hint: nextHint,
-                                               timed: alignWords && canTime, live: live != nil, fallbacks: fallbacks)
+                                               timed: alignWords && canTime, live: live != nil, fallbacks: fallbacks, dialogue: dialogue)
             else { return nil }
             if !alignWords, let live, live.captureLag() <= 0.45,
                let change = SpeechLanguageSwitch.detect(first.hypothesis.text, acoustic: source) {

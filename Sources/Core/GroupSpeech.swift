@@ -120,6 +120,7 @@ enum SpokenLanguage {
 struct TimedSpeechClip: Sendable {
     let samples: [Float]
     let endFrame: Int64
+    var dialogue: DialogueRecognition? = nil
     var start: Double { Double(endFrame - Int64(samples.count)) / 16_000 }
     var end: Double { Double(endFrame) / 16_000 }
 }
@@ -162,24 +163,30 @@ struct UtteranceWindower {
     private let simultaneous: Bool
     private let speed: InterpretationSpeed
     private var gate = HeadsetGate()
+    private let dialogueControl: DialogueRecognitionControl?
+    private var activeDialogue: DialogueRecognition?
+    private var frameGate = DialogueFrameGate()
     private var followsHardCut = false
     private var processedFrames: Int64 = 0
 
     init(enrollment: Bool = false, fast: Bool = false, farField: Bool = false, simultaneous: Bool = false,
-         speed: InterpretationSpeed = .balanced) {
+         speed: InterpretationSpeed = .balanced, dialogue: DialogueRecognitionControl? = nil) {
         self.enrollment = enrollment
         self.fast = fast
         self.farField = !enrollment && farField
         self.simultaneous = !enrollment && simultaneous
         self.speed = speed
+        self.dialogueControl = enrollment || simultaneous ? nil : dialogue
     }
 
     var maximumSeconds: Int {
+        if let activeDialogue { return activeDialogue.window.seconds }
         if simultaneous { return speed.window.limitSeconds }
         return enrollment ? 9 : fast ? 4 : 7
     }
 
     private var quietLimit: Int {
+        if let activeDialogue { return activeDialogue.window.pause }
         guard simultaneous else { return enrollment ? 50 : fast ? 15 : 23 }
         let plan = speed.window
         return audio.count >= (plan.limitSeconds - 1) * 16_000 ? plan.breathFrames : plan.quietFrames
@@ -203,10 +210,17 @@ struct UtteranceWindower {
             offset += frameSize
             processedFrames += Int64(frameSize)
             let rms = sqrt(frame.reduce(0) { $0 + $1 * $1 } / Float(frameSize))
-            let voiced = farField ? gate.accepts(frame, rms: rms) : rms > max(0.0025, noise * 2.6)
+            let candidate = farField ? gate.accepts(frame, rms: rms) : rms > max(0.0025, noise * 2.6)
+            let voiced: Bool
+            if let dialogueControl {
+                voiced = frameGate.observe(frame, candidate: candidate, rms: rms)
+                if voiced && audio.isEmpty { activeDialogue = DialogueRecognition(speed: dialogueControl.speed) }
+            } else {
+                voiced = candidate
+            }
             if audio.isEmpty && !voiced {
                 followsHardCut = false
-                noise = 0.96 * noise + 0.04 * min(rms, 0.018)
+                if rms.isFinite { noise = 0.96 * noise + 0.04 * min(rms, 0.018) }
                 lead.append(frame)
                 if lead.count > 8 { lead.removeFirst() }
                 continue
@@ -239,6 +253,12 @@ struct UtteranceWindower {
         defer {
             followsHardCut = continuous
             audio = []; quietFrames = 0; voicedFrames = 0
+            activeDialogue = nil
+            frameGate = DialogueFrameGate()
+        }
+        if let activeDialogue {
+            guard frameGate.accepts(activeDialogue, voiced: voicedFrames) else { return nil }
+            return TimedSpeechClip(samples: audio, endFrame: processedFrames, dialogue: activeDialogue)
         }
         // Preserve the last syllable when a forced cut lands just before a
         // pause. A fresh onset after any gap still needs the full noise gate.

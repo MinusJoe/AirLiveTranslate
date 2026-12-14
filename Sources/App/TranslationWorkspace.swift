@@ -38,7 +38,10 @@ final class TranslationWorkspace: ObservableObject {
         didSet { defaults.set(preferLocal, forKey: "desk.preferLocal"); resetContext(); invalidateText() }
     }
     @Published var saveHistory: Bool {
-        didSet { defaults.set(saveHistory, forKey: "desk.saveHistory") }
+        didSet {
+            defaults.set(saveHistory, forKey: "desk.saveHistory")
+            if !saveHistory { listener.dialogue.archive.disableCurrent() }
+        }
     }
     @Published private(set) var journal = TranslationJournal()
     private var run: Task<Void, Never>?

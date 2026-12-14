@@ -9,7 +9,6 @@ struct ConversationView: View {
     @ObservedObject private var reply: ConversationReplyModel
     @Environment(\.dynamicTypeSize) private var typeSize
     @Binding var page: ListeningPage
-    @State private var pendingStart: DialogueCoordinator.StartRequest?
     @State private var localPartnerLanguages: [AppLanguage] = []
     @State private var confirmEnroll = false
     @State private var additionalSample = false
@@ -58,18 +57,6 @@ struct ConversationView: View {
             ListeningNotebookView(notebook: notebook, scene: workspace.preferences.scene)
         }
         .audioSheet(item: $repair) { item in CaptionRepairView(selection: item, workspace: workspace) }
-        .actionPrompt(item: $pendingStart) { request in
-            let replace = PromptAction("新对话", .newConversation, destructive: true) {
-                coordinator.start(approved: request.profile, replacing: request.replacing)
-            }
-            if coordinator.notebook.report.items.isEmpty {
-                return ActionPrompt("替换上次对话？", message: startMessage(request), primary: replace)
-            }
-            let keep = PromptAction("沿用问题", .followUp) {
-                coordinator.start(approved: request.profile, replacing: request.replacing, keepQuestions: true)
-            }
-            return ActionPrompt("替换上次对话？", message: startMessage(request), primary: keep, alternate: replace)
-        }
         .actionPrompt(item: $coordinator.pendingSend) { request in
             let detail = request.profile.connection.map {
                 "「\(request.text)」及术语、风格指令\n\($0.model) · \($0.baseURL)"
@@ -104,6 +91,10 @@ struct ConversationView: View {
                 Button { showingCounter = true } label: { Image(airLive: .counter).audioToolIcon() }
                     .accessibilityLabel("柜台双向展示")
                 Menu {
+                    NavigationLink {
+                        TranslationHistoryView(workspace: workspace, initialSection: .dialogues)
+                            .toolbar(.visible, for: .navigationBar)
+                    } label: { Label("对话记录", systemImage: AirLiveSymbol.records.rawValue) }
                     devicePicker.pickerStyle(.menu)
                     Picker("场景", selection: $workspace.preferences.scene) {
                         ForEach(TranslationScene.allCases, id: \.self) { scene in
@@ -157,15 +148,44 @@ struct ConversationView: View {
                     .buttonStyle(.plain).transcriptToolFont(.semibold)
                     .disabled(!coordinator.canConfigureDialogue)
                 } tool: {
-                    if coordinator.phase == .idle {
-                        TranslationRouteMenu(services: listener.modelPreferences, tool: .dialogue,
-                                             enabled: listener.canChangeSharedModel, iconOnly: true)
-                    } else if coordinator.phase == .capturing, coordinator.device == .headphones, !coordinator.guestOptions.isEmpty {
-                        speakerFocusMenu
+                    HStack(spacing: 2) {
+                        recognitionChoice
+                        if coordinator.phase == .idle {
+                            TranslationRouteMenu(services: listener.modelPreferences, tool: .dialogue,
+                                                 enabled: listener.canChangeSharedModel, iconOnly: true)
+                        } else if coordinator.phase == .capturing, coordinator.device == .headphones, !coordinator.guestOptions.isEmpty {
+                            speakerFocusMenu
+                        }
                     }
                 }
             }
         }.padding(.horizontal, typeSize.isAccessibilitySize ? 0 : AudioTheme.pageInset)
+    }
+
+    private var recognitionChoice: some View {
+        let current = DialogueRecognition(speed: coordinator.recognitionSpeed)
+        return Menu {
+            Picker("面对面识别", selection: Binding(get: { coordinator.recognitionSpeed },
+                                                  set: coordinator.selectRecognitionSpeed)) {
+                ForEach(InterpretationSpeed.allCases) { speed in
+                    Text(speed.title).tag(speed)
+                }
+            }.pickerStyle(.inline)
+            Text(current.hint)
+        } label: {
+            HStack(spacing: 4) {
+                Text(current.speed.title)
+                Image(systemName: "chevron.down").font(.caption2)
+            }
+            .font(.footnote.weight(.medium)).foregroundStyle(AudioTheme.accent)
+            .padding(.horizontal, 9).frame(minHeight: 30)
+            .glassSurface(in: Capsule(), role: .tool)
+            .frame(minHeight: AudioTheme.touchTarget).contentShape(Capsule())
+        }
+        .disabled(!coordinator.canAct)
+        .accessibilityLabel("面对面识别")
+        .accessibilityValue(current.speed.title)
+        .accessibilityHint(current.hint + " 从下一段发言生效。")
     }
 
     private var speakerFocusMenu: some View {
@@ -180,9 +200,16 @@ struct ConversationView: View {
                 }.pickerStyle(.inline)
             }
         } label: {
-            Label(label, systemImage: AirLiveSymbol.headphoneOutput.rawValue)
-                .font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
-                .frame(minHeight: 44).contentShape(Rectangle())
+            Image(airLive: .headphoneOutput)
+                .foregroundStyle(AudioTheme.accent)
+                .frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)
+                .overlay(alignment: .topTrailing) {
+                    if coordinator.focusedGuest != nil {
+                        Image(systemName: "checkmark.circle.fill").font(.caption2)
+                            .foregroundStyle(AudioTheme.accent).padding(4)
+                    }
+                }
+                .contentShape(Rectangle())
         }
         .accessibilityLabel("耳机自动播报，" + label)
         .accessibilityHint("只按本次识别到的声纹筛选播报。手动改过标签的句子可以点喇叭播放。")
@@ -418,6 +445,7 @@ struct ConversationView: View {
     }
 
     @ViewBuilder private var conversationStatus: some View {
+        DialogueSaveStatus(store: coordinator.archive)
         ListeningProgressButton(notebook: coordinator.notebook) { openNotebook = coordinator.notebook }
         if coordinator.canShowTypingFallback { Button { coordinator.showTypingFallback() } label: { Label("直接递给对方填写", systemImage: AirLiveSymbol.typeReply.rawValue) } }
         if !coordinator.message.isEmpty {
@@ -430,7 +458,7 @@ struct ConversationView: View {
             ModelPreparationStatus(library: listener.modelLibrary, resources: coordinator.preparationResources)
         }
         if coordinator.phase == .idle && coordinator.entries.isEmpty {
-            Text("切换页面会继续收音，点「结束对话」停止。")
+            Text(workspace.saveHistory ? "对话自动保存在本机，可在「记录」查看。" : "已关闭历史，本次对话不会保存。")
                 .font(.caption).foregroundStyle(AudioTheme.secondary)
         }
     }
@@ -459,17 +487,9 @@ struct ConversationView: View {
         coordinator.ask(question)
     }
 
-    private func startMessage(_ request: DialogueCoordinator.StartRequest) -> String {
-        let effect = coordinator.notebook.report.items.isEmpty ? "上次记录将清空。" : "旧记录将清空，可保留关注问题。"
-        guard let remote = request.profile.connection else { return effect }
-        return effect + "\n文字、上下文和术语发往 \(remote.baseURL) · \(remote.model)。音频、声纹留在本机。"
-    }
-
     private func toggleCapture() {
         guard coordinator.phase == .idle else { coordinator.end(); return }
-        let request = coordinator.startRequest
-        if request.needsConfirmation { pendingStart = request }
-        else { coordinator.start(approved: request.profile) }
+        coordinator.start(approved: coordinator.textProfile)
     }
 }
 

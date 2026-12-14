@@ -9,12 +9,13 @@ actor MultilingualSpeech {
     init(manager: SenseVoiceManager) { backend = .senseVoice(manager) }
     init(whisper: WhisperSpeech) { backend = .whisper(whisper) }
 
-    func recognize(_ samples: [Float], embedding: [Float]? = nil, mixed: Bool = false) async throws -> GroupUtterance? {
+    func recognize(_ samples: [Float], embedding: [Float]? = nil, mixed: Bool = false,
+                   dialogue: DialogueSpeechEvidence? = nil) async throws -> GroupUtterance? {
         try Task.checkCancellation()
         let manager: SenseVoiceManager
         switch backend {
         case .whisper(let engine):
-            guard let hypothesis = try await engine.recognize(samples) else { return nil }
+            guard let hypothesis = try await engine.recognize(samples, dialogue: dialogue) else { return nil }
             return GroupUtterance(text: hypothesis.text, source: hypothesis.source, embedding: embedding, mixed: mixed)
         case .senseVoice(let senseVoice): manager = senseVoice
         }
@@ -23,11 +24,18 @@ actor MultilingualSpeech {
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, result.language != "nospeech" else { return nil }
         let scored = result.scores.language.first
+        if let dialogue {
+            let noSpeech = result.scores.language.first { $0.tag == "nospeech" }?.probability ?? 0
+            guard dialogue.acceptsSenseVoice(event: result.event?.tag, probability: Float(result.event?.probability ?? 0),
+                                             noSpeech: Float(noSpeech)) else { return nil }
+        }
         if scored?.tag == "nospeech", (scored?.probability ?? 0) >= 0.60 { return nil }
         if let event = result.event, event.probability >= 0.9,
            ["BGM", "Laughter", "Applause", "Cough", "Sneeze", "Breath"].contains(event.tag) { return nil }
         let tag = result.language == scored?.tag ? scored?.tag : nil
-        let language = SpokenLanguage.identify(tag: tag, probability: Float(scored?.probability ?? 0))
+        let probability = Float(scored?.probability ?? 0)
+        let language = dialogue?.acceptsLanguage(probability) == false ? nil :
+            SpokenLanguage.identify(tag: tag, probability: probability)
         return GroupUtterance(text: text, source: language, embedding: embedding, mixed: mixed)
     }
 

@@ -1,6 +1,6 @@
 # DuoWave 翻译工具与复测指南
 
-本指南适用于 DuoWave 0.1.23。耳机路由和不同设备上的界面表现需在真机验证。
+This guide covers DuoWave 0.1.24. Verify headset routing and layouts on a physical iPhone.
 
 ## 本地开发版的听译方向
 
@@ -32,6 +32,14 @@
 在「工具」点币种名称，按国家、地区或货币代码搜索。点中间箭头互换币种，金额保持不变。首次点「获取汇率」会下载 [Frankfurter 参考汇率表](https://frankfurter.dev/)，请求不携带选中的币种、金额或对话。换算优先使用有效的手动汇率，也可复用旅行包中的欧洲央行缓存。跨币种参考日期取较早的一天，超过七天不显示换算结果。实际结算以支付机构报价及手续费为准。
 
 「分账与小费」沿用上方输入金额及币种。时差换算可改任意一边的日期和时间，另一边同步，可用于核对跨日航班。单位换算包括温度、长度、重量及美制加仑。以上工具均在本机计算。
+
+### Face-to-face history
+
+Tap Start continuous conversation to begin directly. The previous transcript remains visible until the new microphone session is ready. A device switch or a follow-up reply continues the same conversation. After a nonempty conversation ends, the next one starts with a fresh question list.
+
+Find saved conversations under Tools → History → Face-to-face or in the face-to-face menu. Search original text, translations or speaker names. Swipe left to delete a conversation, or use the menu to remove all completed conversations. Clearing a filtered list removes all completed conversations, including those outside the search results. A confirmation shows the scope before deletion. Ordinary translations, favorites and manually saved minutes remain separate.
+
+The history preference also controls automatic face-to-face saving. The app stores text, speaker labels, timestamps and language codes on this device under file protection, excluded from backups. It never saves recordings, speaker embeddings, provider credentials or the question list in conversation files. Empty conversations create no records. Progress checkpoints can recover part of an interrupted conversation. Content since the last successful checkpoint may be missing. Live listening and meeting summaries still require manual saving or export.
 
 ### 价格和小票
 
@@ -88,7 +96,7 @@
 3. 点进度或重新打开面板，展开线索查看时间、原文与译文。面对面对话还会标注说话人，排除自己的回复、应用播出的追问和重叠发言。普通听译无法可靠区分佩戴者和所有发言者，请核对实际发言人。
 4. 线索以本机规则匹配，主要覆盖中英文，其他语种可借助已经生成的中英文译文。选中的是一段可核实的文字，不能保证对方确实回答了问题。用问题旁的菜单可修改、移除或忽略线索。忽略只影响清单，不删除字幕。
 5. 点「在线补查」会将未解问题和最近发言中的候选原句发往所示服务。模型只能选取已有原句。关闭在线服务后仍可本机检索。
-6. 问题仅留在本次会话内存中。暂停或切换页面后继续保留。结束并查看纪要时，快照会继续处理尚未核对的定稿。清空后不再保留问题。面对面替换前一次对话时可以选择沿用问题，旧的线索和改口记录不会沿用。
+6. 问题仅留在本次会话内存中。暂停或切换页面后继续保留。结束并查看纪要时，快照会继续处理尚未核对的定稿。清空后不再保留问题。
 
 ### 可能改口
 
@@ -191,7 +199,7 @@ DOCX 导入会排除直接标记和常见继承样式中的隐藏文字，无法
 
 「翻译 → 翻译偏好」可关闭上下文或历史。连续翻译最多参考相同方向的最近两句，每句最多 220 字。术语支持原词、固定译法和可选误听别名，语音定稿后才替换别名。图片识别也可参考原词。选择自定义服务后，普通翻译不再逐次确认。任务可发送待译文字、当前场景、命中术语和已启用的上下文。图片、视频、音频及声纹不交给文字服务。
 
-翻译历史默认开启，使用本机受文件保护的记录库。每条原文和译文各最多保存 4 万字，超过时请使用完整导出。未收藏历史最多 200 条且原译文合计不超过 4 MB，较早内容优先移除。收藏保留至用户主动删除。关闭历史不清除已有记录。现场会话和会议需手动收藏或导出。
+翻译历史默认开启，使用本机受文件保护的记录库。每条原文和译文各最多保存 4 万字，超过时请使用完整导出。未收藏历史最多 200 条且原译文合计不超过 4 MB，较早内容优先移除。收藏保留至用户主动删除。关闭历史不清除已有记录。
 
 新工程有两个扩展。重签时保留并分别签署 `AirLiveControls.appex` 和 `AirLiveShare.appex`，标识分别为主包加 `.control` 和 `.share`，随后签主程序。DOCX 读取使用 ZIPFoundation 0.9.21，许可随程序资源提供。
 

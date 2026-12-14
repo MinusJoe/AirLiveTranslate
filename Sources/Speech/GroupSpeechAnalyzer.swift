@@ -22,7 +22,7 @@ actor GroupSpeechAnalyzer {
         try Task.checkCancellation()
     }
 
-    func consume(_ fifo: BufferedMicrophoneAudio, enrollment: Bool, fast: Bool = false, farField: Bool = false,
+    func consume(_ fifo: BufferedMicrophoneAudio, enrollment: Bool, recognition: DialogueRecognitionControl, farField: Bool = false,
                  automaticLanguage: Bool = false,
                  receive: @escaping @MainActor (GroupUtterance) async throws -> Void,
                  register: @escaping @MainActor ([Float]) throws -> Void) async throws {
@@ -30,13 +30,13 @@ actor GroupSpeechAnalyzer {
         else { throw PipelineError.message("声纹模型尚未就绪。") }
         let converter = PCMConverter(to: fmt)
         var reader = fifo.makeReader()
-        var windows = UtteranceWindower(enrollment: enrollment, fast: fast && !enrollment, farField: farField)
+        var windows = UtteranceWindower(enrollment: enrollment, farField: farField, dialogue: recognition)
         let canSplit: @Sendable () -> Bool = { automaticLanguage && !enrollment && fifo.queuedSeconds <= 0.45 }
         var frames = 0
         func ingest(_ pcm: AVAudioPCMBuffer) async throws -> Bool {
             guard let data = pcm.floatChannelData?[0] else { throw PipelineError.message("无法读取对话音频。") }
             frames += Int(pcm.frameLength)
-            for clip in windows.append(Array(UnsafeBufferPointer(start: data, count: Int(pcm.frameLength)))) {
+            for clip in windows.appendTimed(Array(UnsafeBufferPointer(start: data, count: Int(pcm.frameLength)))) {
                 try Task.checkCancellation()
                 if try await analyze(clip, speakerModels: speakerModels, enrollment: enrollment,
                                      canSplit: canSplit, receive: receive, register: register) {
@@ -55,17 +55,23 @@ actor GroupSpeechAnalyzer {
         for pcm in try converter.finish() {
             if try await ingest(pcm) { return }
         }
-        if let last = windows.finish() {
+        if let last = windows.finishTimed() {
             _ = try await analyze(last, speakerModels: speakerModels, enrollment: enrollment,
                                   canSplit: canSplit, receive: receive, register: register)
         }
     }
 
-    private func analyze(_ audio: [Float], speakerModels: DiarizerModels, enrollment: Bool,
+    private func analyze(_ clip: TimedSpeechClip, speakerModels: DiarizerModels, enrollment: Bool,
                          canSplit: @Sendable () -> Bool,
                          receive: @MainActor (GroupUtterance) async throws -> Void,
                          register: @MainActor ([Float]) throws -> Void) async throws -> Bool {
-        let diarizer = DiarizerManager(config: DiarizerConfig(minSpeechDuration: 0.35))
+        let audio = clip.samples
+        var config = DiarizerConfig(minSpeechDuration: 0.35)
+        if !enrollment, let policy = clip.dialogue {
+            config.minSpeechDuration = policy.minimumSpeech
+            config.minActiveFramesCount = policy.minimumActiveFrames
+        }
+        let diarizer = DiarizerManager(config: config)
         diarizer.initialize(models: speakerModels)
         let intervals = try diarizer.performCompleteDiarization(audio).segments
             .filter { $0.startTimeSeconds.isFinite && $0.endTimeSeconds.isFinite && $0.endTimeSeconds > $0.startTimeSeconds }
@@ -81,15 +87,20 @@ actor GroupSpeechAnalyzer {
             try await register(embedding)
             return true
         }
+        // No speaker is not a single speaker. Do not decode a noise-only
+        // window or let it create a guest, switch languages, or reach a provider.
+        guard let policy = clip.dialogue, !intervals.isEmpty else { return false }
         // Preserve the whole utterance for a single speaker, including unaligned
         // leading/trailing words. Never assign overlapping words to a known voice.
         let overlap = DialogueSpeakerOverlap.detected(intervals.map {
             (speaker: $0.speakerId, start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds))
         })
-        if ids.count <= 1 || overlap {
+        if ids.count == 1 || overlap {
+            let spans = intervals.map { (start: Double($0.startTimeSeconds), end: Double($0.endTimeSeconds)) }
+            guard let evidence = policy.evidence(in: spans, sampleCount: audio.count) else { return false }
             let best = intervals.max { $0.durationSeconds < $1.durationSeconds }
             let vector = !overlap && (best?.durationSeconds ?? 0) >= 0.85 ? best?.embedding : nil
-            try await transcribe(audio, embedding: vector, mixed: overlap, canSplit: canSplit, receive: receive)
+            try await transcribe(audio, evidence: evidence, embedding: vector, mixed: overlap, canSplit: canSplit, receive: receive)
         } else {
             // Partition at speaker transitions. Pad to the midpoint of gaps so no
             // audio between two diarizer boundaries is lost or transcribed twice.
@@ -105,8 +116,11 @@ actor GroupSpeechAnalyzer {
                 runStart = index + 1
                 let end = index + 1 == intervals.count ? audio.count :
                     min(audio.count, max(start, Int((lastEnd + intervals[index + 1].startTimeSeconds) * 8000)))
-                if end - start >= 1600 {
-                    try await transcribe(Array(audio[start..<end]), embedding: best.durationSeconds >= 0.85 ? best.embedding : nil,
+                let offset = Double(start) / 16_000
+                let spans = run.map { (start: Double($0.startTimeSeconds) - offset, end: Double($0.endTimeSeconds) - offset) }
+                if let evidence = policy.evidence(in: spans, sampleCount: end - start) {
+                    try await transcribe(Array(audio[start..<end]), evidence: evidence,
+                                         embedding: best.durationSeconds >= 0.85 ? best.embedding : nil,
                                          mixed: false, canSplit: canSplit, receive: receive)
                 }
                 start = end
@@ -115,11 +129,12 @@ actor GroupSpeechAnalyzer {
         return false
     }
 
-    private func transcribe(_ audio: [Float], embedding: [Float]?, mixed: Bool,
+    private func transcribe(_ audio: [Float], evidence: DialogueSpeechEvidence, embedding: [Float]?, mixed: Bool,
                             canSplit: @Sendable () -> Bool,
                             receive: @MainActor (GroupUtterance) async throws -> Void) async throws {
         guard let asr else { throw PipelineError.message("多语种识别模型尚未就绪。") }
-        guard let line = try await asr.recognize(audio, embedding: embedding, mixed: mixed) else { return }
+        guard let line = try await asr.recognize(audio, embedding: embedding, mixed: mixed, dialogue: evidence),
+              evidence.acceptsText(line.text, language: line.source) else { return }
         try Task.checkCancellation()
         if !mixed, canSplit(), let change = SpeechLanguageSwitch.detect(line.text, acoustic: line.source) {
             for part in change.dialogueParts(of: line) {

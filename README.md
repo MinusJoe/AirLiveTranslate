@@ -1,5 +1,7 @@
 # DuoWave
 
+**DuoWave 0.1.24** — Face-to-face conversations start with one tap. Choose Fast, Balanced or Accurate recognition to adjust pause timing and background noise filtering. Tools → History → Face-to-face lists completed conversations with search, individual deletion and a separate clear-all action. The history preference controls automatic saving.
+
 0.1.23 测试版把常规听译和同传合并到「听译」，新增双向语种、首页面对面、出行工具、拍照 AI 分析及 DeepSeek 和 Kimi 预设。
 
 0.1.22 测试版采用居中的分组确认框，按钮左侧显示图标，保存成功在顶部短暂提示。主页、翻译、模型和设置页精简了文案，翻译页的朗读和停止共用同一个按钮。

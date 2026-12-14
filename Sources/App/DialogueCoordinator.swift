@@ -5,14 +5,6 @@ import Translation
 @MainActor
 final class DialogueCoordinator: ObservableObject {
     enum Phase { case idle, preparing, capturing, finishing, enrolling, externalPlayback, privatePlayback, editing }
-    struct StartRequest: Equatable {
-        let profile: TranslationProfile
-        let replacing: UUID?
-        var needsConfirmation: Bool { replacing != nil }
-    }
-    var startRequest: StartRequest {
-        StartRequest(profile: textProfile, replacing: entries.isEmpty && minutes.lines.isEmpty ? nil : minutes.id)
-    }
     struct SendApproval {
         let title: String
         let button: String
@@ -27,6 +19,8 @@ final class DialogueCoordinator: ObservableObject {
     let reply = ConversationReplyModel()
     @Published private(set) var language: AppLanguage
     @Published private(set) var automaticLanguage: Bool
+    @Published private(set) var recognitionSpeed: InterpretationSpeed
+    private let recognition: DialogueRecognitionControl
     private let defaults: UserDefaults
     private var initialReplyLanguage: AppLanguage
     @Published private(set) var device: DialogueDevice = .phone
@@ -71,9 +65,14 @@ final class DialogueCoordinator: ObservableObject {
     private var owner: [[Float]] = []
     private var history = DialogueTranscript(existing: [])
     let notebook = ListeningNotebook()
+    let archive: DialogueHistoryStore
+    private var forgotten: UUID?
     private var beganConversation = false
     private(set) var minutes = MeetingMinutes() {
-        didSet { notebook.observe(minutes) }
+        didSet {
+            notebook.observe(minutes)
+            archive.observe(minutes)
+        }
     }
     var minutesForReview: MeetingMinutes { notebook.snapshot(minutes) }
     private var epoch = UUID()
@@ -105,6 +104,10 @@ final class DialogueCoordinator: ObservableObject {
     init(listener: TranslationViewModel, defaults: UserDefaults = .standard) {
         self.listener = listener
         self.defaults = defaults
+        archive = DialogueHistoryStore(defaults: defaults)
+        let speed = defaults.string(forKey: DialogueRecognition.key).flatMap(InterpretationSpeed.init(rawValue:)) ?? .balanced
+        recognitionSpeed = speed
+        recognition = DialogueRecognitionControl(speed)
         let saved: AppLanguage? = defaults.string(forKey: "dialogue.replyLanguage")
             .flatMap(AppLanguage.init(rawValue:)).flatMap { $0 == listener.homeLanguage ? nil : $0 }
         automaticLanguage = defaults.object(forKey: "dialogue.automaticLanguage") as? Bool ?? (saved == nil)
@@ -155,6 +158,13 @@ final class DialogueCoordinator: ObservableObject {
         }
     }
 
+    func selectRecognitionSpeed(_ speed: InterpretationSpeed) {
+        guard canAct, speed != recognitionSpeed else { return }
+        recognition.speed = speed
+        recognitionSpeed = speed
+        defaults.set(speed.rawValue, forKey: DialogueRecognition.key)
+    }
+
     func selectDevice(_ choice: DialogueDevice?) {
         guard canAct, devicePreference != choice else { return }
         devicePreference = choice
@@ -165,11 +175,10 @@ final class DialogueCoordinator: ObservableObject {
         }
     }
 
-    func start(enrollment: Bool = false, additional: Bool = false, approved: TranslationProfile? = nil,
-               replacing: UUID? = nil, keepQuestions: Bool = false) {
+    func start(enrollment: Bool = false, additional: Bool = false, approved: TranslationProfile? = nil) {
         guard phase == .idle else { return }
-        if !enrollment, !textProfile.allowsStart(approved: approved) || startRequest.replacing != replacing {
-            message = "对话记录或翻译设置已变化，请重新确认后开始。"
+        if !enrollment, !textProfile.allowsStart(approved: approved) {
+            message = "翻译设置已变化，请重新确认后开始。"
             return
         }
         guard listener.reserveDialogueAudio() else { return }
@@ -179,12 +188,11 @@ final class DialogueCoordinator: ObservableObject {
         if automaticLanguage && !enrollment {
             language = listener.isBidirectional ? listener.target : initialReplyLanguage
         }
-        launch(enrollment: enrollment, newConversation: !enrollment, additional: additional,
-               keepQuestions: keepQuestions || replacing == nil)
+        launch(enrollment: enrollment, newConversation: !enrollment, additional: additional)
     }
 
     private func launch(enrollment: Bool = false, newConversation: Bool = false, additional: Bool = false,
-                        notice: String? = nil, keepQuestions: Bool = false) {
+                        notice: String? = nil) {
         switchingDevice = false
         preview = nil
         let token = UUID()
@@ -318,7 +326,9 @@ final class DialogueCoordinator: ObservableObject {
                 if newConversation {
                     focusedGuest = nil
                     let fresh = MeetingMinutes()
-                    notebook.observe(fresh, retainingQuestions: keepQuestions)
+                    notebook.observe(fresh, retainingQuestions: minutes.lines.isEmpty)
+                    archive.begin(fresh.id)
+                    forgotten = nil
                     history = DialogueTranscript(existing: []); minutes = fresh; entries = []
                     beganConversation = true
                 }
@@ -334,7 +344,7 @@ final class DialogueCoordinator: ObservableObject {
                     afterDrain = { [weak self] in self?.launch() }
                     message = "正在处理开头并切换音频设备…"
                 }
-                try await analyzer.consume(fifo, enrollment: enrollment, fast: automaticLanguage && listener.lowLatencyEnabled,
+                try await analyzer.consume(fifo, enrollment: enrollment, recognition: recognition,
                                            farField: useHeadsetGain, automaticLanguage: automaticLanguage, receive: { [weak self] line in
                     guard let self else { throw CancellationError() }
                     try self.receive(line, token: token)
@@ -387,7 +397,7 @@ final class DialogueCoordinator: ObservableObject {
         let heardAt = ProcessInfo.processInfo.systemUptime
         let line = GroupUtterance(text: TranslationPreferences.load().corrected(input.text, source: input.source),
                                   source: input.source, embedding: input.embedding, mixed: input.mixed)
-        let party: VoiceParty = line.mixed ? .unidentified : gallery.identify(
+        let party: VoiceParty = line.mixed || line.source == nil ? .unidentified : gallery.identify(
             line.embedding, owner: owner, language: line.source, pendingLabels: Array(pendingSpeakers.values), home: homeLanguage
         )
         guard let source = line.source, automaticLanguage || source == homeLanguage || source == language else {
@@ -940,6 +950,32 @@ final class DialogueCoordinator: ObservableObject {
         entries = history.entries
     }
 
+    func checkpointConversation() {
+        if beganConversation { archive.observe(minutes, force: true) }
+    }
+
+    @discardableResult
+    func removeConversations(_ ids: Set<UUID>) async -> Bool {
+        let removed = await archive.remove(ids)
+        if removed.contains(minutes.id) {
+            forgotten = minutes.id
+            clearDeletedConversationIfIdle()
+        }
+        return !ids.isEmpty && removed == ids
+    }
+
+    private func clearDeletedConversationIfIdle() {
+        guard phase == .idle, forgotten == minutes.id, !beganConversation else { return }
+        cancelTranslations()
+        pendingSend = nil
+        typingFallback = nil
+        history = DialogueTranscript(existing: [])
+        entries = []
+        minutes = MeetingMinutes()
+        forgotten = nil
+        message = ""
+    }
+
     private func publishLine() {
         if let last = history.entries.last { minutes.recordDialogue(last) }
         entries = history.entries
@@ -972,11 +1008,15 @@ final class DialogueCoordinator: ObservableObject {
         gallery = VoiceGallery(); owner = []
         resumeAfterAction = false; isEditingPlayback = false; typingFallback = nil
         models = nil
-        if beganConversation && entries.isEmpty && minutes.lines.isEmpty { minutes = MeetingMinutes() }
+        if beganConversation {
+            archive.finish(minutes)
+            if entries.isEmpty && minutes.lines.isEmpty { minutes = MeetingMinutes() }
+        }
         beganConversation = false
         phase = .idle
         listener.releaseDialogueAudio()
         message = note
+        clearDeletedConversationIfIdle()
     }
 }
 

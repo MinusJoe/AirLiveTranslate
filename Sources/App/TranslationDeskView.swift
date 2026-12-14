@@ -479,10 +479,10 @@ struct TranslationPreferencesView: View {
                 Text("场景会影响常用语、回复建议和模型措辞。")
             }
             Section {
-                Toggle("保存翻译历史", isOn: $workspace.saveHistory)
+                Toggle("保存翻译与对话历史", isOn: $workspace.saveHistory)
                 Toggle("翻译页只用本机翻译", isOn: $workspace.preferLocal)
             } footer: {
-                Text("关闭历史只保留主动收藏。仅用本机时不发送文字。")
+                Text("关闭后不再自动保存，已有记录和收藏保留。仅用本机时不发送文字。")
             }
         }.audioList().navigationTitle("翻译偏好").navigationBarTitleDisplayMode(.inline)
     }

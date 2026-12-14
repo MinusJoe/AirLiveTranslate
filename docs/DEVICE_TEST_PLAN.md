@@ -416,3 +416,19 @@ Retest build / result:
 - 选 DeepSeek、Kimi、Kimi 国际版和自定义，逐项检查地址、模型名和推理参数。切换预设应清空尚未保存的密钥，改模型时不清空同一服务的密钥。使用模拟请求检查协议和错误提示。
 - 设为默认后检查拍照分析、会议总结、问答、纠错、在线改写、例句、对话建议和在线补查。仅保存和指定其他单独用途时不应改变默认服务。
 - 离线模式不发模型请求，保留本机翻译和原句搜索。旧版本选择过精简播报的用户，升级后仍需单独开启在线精简。切换提供商后，旧授权不得套用。
+
+## Face-to-face recognition under background noise
+
+- Open Face-to-face and check the default Balanced setting. Change it mid-turn and confirm the current clip finishes with its original profile. The next turn must use the new profile without losing captions, speaker labels or the microphone route. Relaunch and verify that the selection persists independently of listening mode.
+- Repeat on the phone mic and the headset mic with automatic language detection and with a fixed pair. Include a pair that uses SenseVoice and another that requires Whisper. Test 60 seconds each of room tone, fan noise, keyboard taps, clattering dishes, coughing and music without vocals. Count spurious captions, unexpected language changes, guest allocations and playback. Rejected clips must not trigger model requests or appear in minutes.
+- Mix short affirmative and negative replies, prices, fast speech and accented speech with the same noise. Measure missed replies and time from end of speech to first caption in each profile. Verify that an actual switch between English and Japanese still works. Exercise overlapping speech and a change of guest.
+- Repeat with the same device and gain in a quiet room. Compare against 0.1.23. Check that switching profiles does not change simultaneous interpretation timings, media transcription or voice enrollment.
+- Test nearby speech from another person or a TV separately from non-speech noise. The detector is not a target-speaker isolator.
+
+## Face-to-face history and one-tap restart
+
+- End one session, then start another immediately. Test both local translation and a configured model. There should be no replacement prompt. A failed microphone or model setup must leave the previous transcript available.
+- Speak in two languages, reassign one speaker, correct a line and use a typed reply. End, reopen and search from Tools → History → Face-to-face. Verify timestamps, speaker labels, final text and the translated direction for each turn.
+- Switch audio routes, navigate to another tab, play a reply and return. A single session should produce one record. End an empty session and verify there is no empty record.
+- Delete the latest conversation while its final translation is pending, then relaunch. Verify it stays deleted. Confirm that clearing history while a new conversation is active keeps the live session, saved translations, favorites and meeting entries.
+- Turn history off before starting and during a conversation. Re-enable it and start a fresh session. Check the old sessions remain private. Test a locked device, retry on unlock and verify that a damaged file does not hide other conversations.

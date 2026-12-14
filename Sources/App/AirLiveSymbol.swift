@@ -12,7 +12,6 @@ enum AirLiveSymbol: String, CaseIterable {
     case skip = "forward.end.fill"
     case reset = "arrow.counterclockwise.circle"
     case key = "key"
-    case newConversation = "plus.bubble"
     case cloud = "cloud"
     case viewfinder = "viewfinder"
     case options = "slider.horizontal.3"

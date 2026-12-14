@@ -4,7 +4,19 @@ import NaturalLanguage
 struct TranslationHistoryView: View {
     @ObservedObject var workspace: TranslationWorkspace
     @State private var search = ""
-    @State private var favorites = false
+    enum HistorySection: Hashable { case translation, dialogues, favorites }
+    @State private var section: HistorySection
+    @ObservedObject private var archive: DialogueHistoryStore
+    @State private var deleting: ConversationRemoval?
+    private var favorites: Bool { section == .favorites }
+    private var coordinator: DialogueCoordinator { workspace.listener.dialogue }
+
+    init(workspace: TranslationWorkspace, initialSection: HistorySection = .translation) {
+        self.workspace = workspace
+        _section = State(initialValue: initialSection)
+        archive = workspace.listener.dialogue.archive
+    }
+
     @State private var clearing = false
     @State private var review = false
     @State private var meetingsOnly = false
@@ -17,64 +29,86 @@ struct TranslationHistoryView: View {
     }
     var body: some View {
         List {
-            Picker("类型", selection: $favorites) {
-                Text("全部").tag(false)
-                Text("收藏").tag(true)
+            Picker("类型", selection: $section) {
+                Text("翻译").tag(HistorySection.translation)
+                Text("面对面").tag(HistorySection.dialogues)
+                Text("收藏").tag(HistorySection.favorites)
             }.pickerStyle(.segmented).listRowBackground(Color.clear)
-            if meetingsOnly {
-                Button("仅搜索会议记录 · 显示全部") { meetingsOnly = false }
-                    .font(.footnote).listRowBackground(Color.clear)
-            }
-            if items.isEmpty {
-                ContentUnavailableView(search.isEmpty ? (favorites ? "还没有收藏" : "还没有翻译记录") : "没有匹配结果",
-                                       systemImage: favorites ? "star" : "clock",
-                                       description: Text("长按听译字幕可收藏。翻译记录仅保存在本机。"))
-                    .listRowBackground(Color.clear)
-            }
-            ForEach(items) { record in
-                NavigationLink {
-                    TranslationRecordDetail(workspace: workspace, id: record.id)
-                } label: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            if record.starred { Image(systemName: "star.fill").foregroundStyle(.orange) }
-                            Text(record.kind.title)
-                            Spacer()
-                            Text(record.created, format: .dateTime.month().day().hour().minute())
-                        }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-                        Text(record.translated).captionLine().lineLimit(2)
-                        Text(record.original).captionLine().lineLimit(1).foregroundStyle(AudioTheme.secondary)
-                    }.padding(.vertical, 4)
-                }.surfaceRow()
-                .swipeActions(allowsFullSwipe: false) {
-                    Button("删除", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) { workspace.remove(record.id) }
-                    Button(record.starred ? "取消收藏" : "收藏") {
-                        var updated = record
-                        updated.starred.toggle()
-                        if workspace.update(updated) { workspace.saveFeedback.show(updated.starred ? "已加入收藏" : "已取消收藏") }
-                    }.tint(.orange)
-                }
+            if section == .dialogues {
+                DialogueHistoryRows(store: archive, coordinator: coordinator, search: search,
+                                    enabled: workspace.saveHistory, deleting: $deleting)
+            } else {
+                translationRows
             }
         }.audioList().navigationTitle("记录").navigationBarTitleDisplayMode(.inline)
-            .searchable(text: $search, prompt: "搜索原文、译文或例句")
+            .searchable(text: $search, prompt: section == .dialogues ? "搜索原文、译文或说话人" : "搜索原文、译文或例句")
+            .onChange(of: section) { _, _ in search = ""; meetingsOnly = false }
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { review = true } label: { Label("复习收藏", systemImage: "rectangle.stack") }
-                        .disabled(deck.isEmpty)
+                if section != .dialogues {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { review = true } label: { Label("复习收藏", systemImage: "rectangle.stack") }
+                            .disabled(deck.isEmpty)
+                    }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Toggle("保存历史", isOn: $workspace.saveHistory)
-                        Toggle("仅搜索会议记录", isOn: $meetingsOnly)
-                        Button("清空未收藏的记录", role: .destructive) { clearing = true }
-                    } label: { Image(airLive: .more) }
+                        Toggle("保存翻译与对话历史", isOn: $workspace.saveHistory)
+                        if section == .dialogues {
+                            Button("清空全部对话", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) {
+                                deleting = ConversationRemoval(ids: archive.ids, all: true)
+                            }.disabled(archive.ids.isEmpty || archive.loading || archive.deleting)
+                        } else {
+                            Toggle("仅搜索会议记录", isOn: $meetingsOnly)
+                            Button("清空未收藏的记录", role: .destructive) { clearing = true }
+                        }
+                    } label: { Image(airLive: .more) }.accessibilityLabel("记录选项")
                 }
             }
-            .actionPrompt("清空记录？", isPresented: $clearing, message: "保留收藏，其余记录无法恢复。",
+            .actionPrompt(item: $deleting) { request in
+                request.prompt(coordinator: coordinator, feedback: workspace.saveFeedback)
+            }
+            .actionPrompt("清空记录？", isPresented: $clearing, message: "仅清空未收藏的翻译，保留对话和收藏。",
                           action: "清空", icon: .trash, destructive: true) { workspace.remove() }
             .audioSheet(isPresented: $review) {
                 VocabularyReview(workspace: workspace, deck: deck)
             }
+    }
+
+    @ViewBuilder private var translationRows: some View {
+        if meetingsOnly {
+            Button("仅搜索会议记录 · 显示全部") { meetingsOnly = false }
+                .font(.footnote).listRowBackground(Color.clear)
+        }
+        if items.isEmpty {
+            ContentUnavailableView(search.isEmpty ? (favorites ? "还没有收藏" : "还没有翻译记录") : "没有匹配结果",
+                                   systemImage: favorites ? "star" : "clock",
+                                   description: Text("长按听译字幕可收藏。翻译记录仅保存在本机。"))
+                .listRowBackground(Color.clear)
+        }
+        ForEach(items) { record in
+            NavigationLink {
+                TranslationRecordDetail(workspace: workspace, id: record.id)
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        if record.starred { Image(systemName: "star.fill").foregroundStyle(.orange) }
+                        Text(record.kind.title)
+                        Spacer()
+                        Text(record.created, format: .dateTime.month().day().hour().minute())
+                    }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                    Text(record.translated).captionLine().lineLimit(2)
+                    Text(record.original).captionLine().lineLimit(1).foregroundStyle(AudioTheme.secondary)
+                }.padding(.vertical, 4)
+            }.surfaceRow()
+            .swipeActions(allowsFullSwipe: false) {
+                Button("删除", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) { workspace.remove(record.id) }
+                Button(record.starred ? "取消收藏" : "收藏") {
+                    var updated = record
+                    updated.starred.toggle()
+                    if workspace.update(updated) { workspace.saveFeedback.show(updated.starred ? "已加入收藏" : "已取消收藏") }
+                }.tint(.orange)
+            }
+        }
     }
 }
 

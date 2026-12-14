@@ -166,6 +166,10 @@ struct ContentView: View {
             guard !Task.isCancelled, canOfferUpdate, updates.takeAutomaticOffer() else { return }
             showUpdate = true
         }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { model.dialogue.checkpointConversation() }
+            if phase == .active { model.dialogue.archive.retry() }
+        }
         .onChange(of: model.resourcesReady) { _, ready in
             if ready { continueAfterPreparationIfReady() }
         }
