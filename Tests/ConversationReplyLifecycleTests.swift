@@ -30,7 +30,7 @@ final class ConversationReplyLifecycleTests: XCTestCase {
     func testCancellingEditedReplyBeforeTranslationCannotCommitOrListen() async {
         let reply = ConversationReplyModel()
         var completed = false
-        reply.speakCorrection("我订的是两晚。", language: .japanese, rate: 0.5,
+        reply.speakCorrection("我订的是两晚。", from: .chinese, language: .japanese, rate: 0.5,
                               onStopped: {}, onPlayed: { completed = true })
         XCTAssertEqual(reply.language, .japanese)
         XCTAssertTrue(reply.phase == .translating)

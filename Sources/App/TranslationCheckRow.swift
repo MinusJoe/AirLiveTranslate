@@ -9,6 +9,7 @@ struct TranslationCheckRow: View {
         let translated: String
         let source: AppLanguage?
         let target: AppLanguage?
+        let home: AppLanguage
     }
     private let input: Input?
     private let conversionText: String?
@@ -20,9 +21,9 @@ struct TranslationCheckRow: View {
     @State private var copied = false
 
     init(original: String, translated: String, source: AppLanguage?, target: AppLanguage?,
-         warningsOnly: Bool = false, originalOnly: Bool = false, replayOriginal: (() -> Void)? = nil) {
+         home: AppLanguage = .chinese, warningsOnly: Bool = false, originalOnly: Bool = false, replayOriginal: (() -> Void)? = nil) {
         input = original.isEmpty || translated.isEmpty || original == translated ? nil :
-            Input(original: original, translated: translated, source: source, target: target)
+            Input(original: original, translated: translated, source: source, target: target, home: home)
         conversionText = !original.isEmpty && (!translated.isEmpty || originalOnly) ? original : nil
         self.replayOriginal = replayOriginal
         self.warningsOnly = warningsOnly
@@ -31,7 +32,7 @@ struct TranslationCheckRow: View {
     init(entry: DialogueEntry, warningsOnly: Bool = false) {
         let eligible = !entry.isProvisional && !entry.translationPending && entry.supersededBy == nil
         self.init(original: entry.original, translated: eligible ? entry.translated : "",
-                  source: entry.sourceLanguage, target: entry.translatedLanguage, warningsOnly: warningsOnly,
+                  source: entry.sourceLanguage, target: entry.translatedLanguage, home: entry.homeLanguage, warningsOnly: warningsOnly,
                   originalOnly: eligible)
     }
 
@@ -42,7 +43,7 @@ struct TranslationCheckRow: View {
             play = { [weak model] in model?.requestListeningReplay(caption.id, mode: .original) }
         } else { play = nil }
         self.init(original: caption.original, translated: eligible ? caption.translated : "",
-                  source: caption.detectedLanguage ?? caption.sourceLanguage, target: caption.targetLanguage,
+                  source: caption.detectedLanguage ?? caption.sourceLanguage, target: caption.targetLanguage, home: model.homeLanguage,
                   warningsOnly: warningsOnly, originalOnly: eligible && caption.status == .originalOnly, replayOriginal: play)
     }
 
@@ -135,7 +136,7 @@ struct TranslationCheckRow: View {
 
     private func followUp(_ check: TranslationCheck, input: Input) -> String? {
         guard let language = input.source else { return nil }
-        let other = language == .chinese ? input.target : language
+        let other = language == input.home ? input.target : language
         guard let other else { return nil }
         let question: DialogueQuestion
         if check.concerns.contains(.negative) || check.concerns.contains(.timing) ||
@@ -143,7 +144,7 @@ struct TranslationCheckRow: View {
             question = .repeatLast
         } else if check.original.count == 1, let value = check.original.first,
                   value.kind == .number || value.kind == .amount, value.raw.count <= 32,
-                  language != .chinese, check.concerns.isEmpty {
+                  language != input.home, check.concerns.isEmpty {
             question = .confirm(value.raw)
         } else { question = .writeNumber }
         return question.phrase(in: other) ?? DialogueQuestion.repeatLast.phrase(in: other)

@@ -35,11 +35,11 @@ struct CaptionRepairView: View {
         services = settings
         let localOnly = Self.restrictsRemote(selection.tool, workspace)
         let initial = settings.catalog.profile(for: selection.tool, localOnly: localOnly)
-        _connection = State(initialValue: initial.connection)
+        let chosen = initial.connection ?? (localOnly ? nil : settings.assistant)
+        _connection = State(initialValue: chosen)
         _edited = State(initialValue: selection.line.original)
         _includeContext = State(initialValue: workspace.preferences.usesContext)
-        let canCorrect = initial.connection != nil ||
-            CaptionRepairService.supportsLocalCorrection(source: selection.line.source, target: selection.line.target)
+        let canCorrect = chosen != nil
         _mode = State(initialValue: canCorrect && selection.tool != .text ? .correct : .retranslate)
     }
 
@@ -51,12 +51,11 @@ struct CaptionRepairView: View {
     private var localOnly: Bool { Self.restrictsRemote(selection.tool, workspace) }
     private var running: Bool { operation != nil }
     private var supportsCorrection: Bool {
-        connection != nil || CaptionRepairService.supportsLocalCorrection(source: selection.line.source,
-                                                                          target: selection.line.target)
+        connection != nil
     }
     private var hasContext: Bool { selection.previous != nil || selection.next != nil }
     private var providerName: String {
-        guard let connection else { return mode == .correct ? "Apple 智能" : "Apple 本机翻译" }
+        guard let connection else { return mode == .correct ? "选择 AI 模型" : "Apple 本机翻译" }
         return ComparisonTarget.candidates(in: services.catalog).first(where: { $0.connection == connection })?.name ?? "请重新选择"
     }
 
@@ -97,7 +96,7 @@ struct CaptionRepairView: View {
                     providerMenu
                 } footer: {
                     if mode == .correct && !supportsCorrection {
-                        Text("本机 Apple 智能暂不可用。可用本机翻译包重译，或手动改字。")
+                        Text("AI 纠错需选择提供商。也可手动改字后本机重译。")
                     } else if localOnly {
                         Text("当前设置仅限本机。")
                     } else {

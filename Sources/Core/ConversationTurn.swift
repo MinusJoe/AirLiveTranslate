@@ -5,9 +5,10 @@ struct ConversationTurn {
     private(set) var confirmed = ""
     private(set) var partial = ""
 
-    static func partnerLanguage(source: AppLanguage, target: AppLanguage) -> AppLanguage {
-        if target != .chinese { return target }
-        return source == .chinese ? .english : source
+    static func partnerLanguage(source: AppLanguage, target: AppLanguage, home: AppLanguage = .chinese) -> AppLanguage {
+        if target != home { return target }
+        if source != home { return source }
+        return home == .english ? .chinese : .english
     }
 
     mutating func receive(_ update: RecognitionUpdate) throws {

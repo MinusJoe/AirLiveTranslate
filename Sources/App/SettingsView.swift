@@ -12,7 +12,9 @@ struct SettingsView: View {
         List {
             Section {
                 NavigationLink { LiveDirectionSettings(model: model) } label: {
-                    LabeledContent("翻译方向", value: model.sourceLabel + " → " + model.target.name)
+                    LabeledContent("翻译方向", value: model.isBidirectional
+                                   ? model.homeLanguage.localizedName + " ⇄ " + model.target.localizedName
+                                   : model.sourceLabel + " → " + model.target.localizedName)
                 }.disabled(!model.canConfigure)
                 if LiveAudioInput.supportsAppPlayback {
                     Picker("听译来源", selection: $model.liveInput) {
@@ -33,7 +35,7 @@ struct SettingsView: View {
             } header: { AudioSectionTitle("字幕") }
             .surfaceRow()
             Section {
-                NavigationLink("同传与回听") { ListeningReplaySettings(model: model) }
+                NavigationLink("听译与回听") { ListeningReplaySettings(model: model) }
                 if model.liveInput == .microphone && (model.inputActive || model.captureSource == .headset) {
                     NavigationLink { ListeningDeviceStatus(model: model) } label: {
                         LabeledContent("收音状态", value: model.inputActive ? model.snapshot.inputModeLabel : "检查设备")
@@ -62,10 +64,10 @@ private struct ListeningReplaySettings: View {
         case .complete: return "逐句播报。积压超过约 90 秒后可补听。"
         case .catchUp: return "积压时略过填充词和重复句，可跟随语速加快。"
         case .concise:
-            if !LivePlaybackBriefing.supports(model.target) {
-                return "当前本机 AI 或目标语言不可用，将播放完整译文。"
+            if model.briefingService == nil {
+                return "同传未启用在线翻译，将播放完整译文。"
             }
-            return "本机 AI 播重点。金额、时间和否定句优先完整播报。字幕和回听保留全文。"
+            return "开启后将译文发给当前同传模型精简，可能额外计费。超时或涉及关键信息时播全文。"
         }
     }
 
@@ -79,16 +81,12 @@ private struct ListeningReplaySettings: View {
     var body: some View {
         List {
             Section {
-                Picker("同传模式", selection: Binding(get: { model.interpretationSpeed }, set: model.selectInterpretationSpeed)) {
-                    ForEach(InterpretationSpeed.allCases) { speed in Text(speed.title).tag(speed) }
-                }.pickerStyle(.segmented).disabled(!model.canConfigure)
-            } header: { AudioSectionTitle("同传模式") } footer: {
-                switch model.interpretationSpeed {
-                case .fast: Text("更早出字幕和播报，后续可能修订。")
-                case .balanced: Text("兼顾速度和完整度。")
-                case .accurate: Text("多听一些再翻译，适合会议。")
-                }
-                if !model.canConfigure { Text("暂停后可切换，仅影响同声传译。") }
+                Picker("听译方式", selection: Binding(get: { model.listeningStyle }, set: model.selectListeningStyle)) {
+                    ForEach(ListeningStyle.allCases) { style in Text(style.title).tag(style) }
+                }.disabled(!model.canConfigure)
+            } footer: {
+                Text(model.listeningStyle.hint)
+                if !model.canConfigure { Text("暂停后可切换。") }
             }.surfaceRow()
             InterpretationTranslationSettings(model: model, services: model.modelPreferences)
             Section {
@@ -97,6 +95,12 @@ private struct ListeningReplaySettings: View {
                         Text(strategy.rawValue).tag(strategy)
                     }
                 }.disabled(!model.canConfigure)
+                if model.playbackStrategy == .concise, let service = model.briefingService {
+                    Toggle("在线精简 · " + service.model, isOn: Binding(
+                        get: { model.permittedBriefingService == service },
+                        set: model.permitCurrentBriefing
+                    )).disabled(!model.canConfigure)
+                }
                 if model.playbackStrategy != .complete {
                     Toggle("播报跟随语速", isOn: $model.adaptiveRateEnabled).disabled(!model.canConfigure)
                 }
@@ -122,7 +126,7 @@ private struct ListeningReplaySettings: View {
             }.surfaceRow()
         }
         .settingsList()
-        .navigationTitle("同传与回听").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("听译与回听").navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
         .actionPrompt("缓存原声？", isPresented: $askCapture,
                       message: "请先征得在场人同意。仅本次手动听译，锁屏后继续。最近 3 分钟留在内存，不写入文件或上传。",

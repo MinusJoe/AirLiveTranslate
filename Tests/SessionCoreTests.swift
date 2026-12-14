@@ -2,6 +2,106 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class SessionCoreTests: XCTestCase {
+    func testAutomaticDirectionUsesEitherSideOfEverySupportedCombination() {
+        for home in AppLanguage.allCases {
+            for other in AppLanguage.allCases where other != home {
+                let direction = LiveDirection.automatic(other, home: home)
+                XCTAssertEqual(direction.destination(for: home), other)
+                XCTAssertEqual(direction.destination(for: other), home)
+                XCTAssertEqual(direction.storedPair(previous: .standard), .init(source: home, target: other))
+                XCTAssertEqual(direction.suggestedPacks, [.init(source: home, target: other),
+                                                          .init(source: other, target: home)])
+            }
+        }
+        let inbound = LiveDirection.automatic(.japanese, home: .japanese)
+        XCTAssertEqual(inbound.destination(for: .korean), .japanese)
+        XCTAssertTrue(inbound.suggestedPacks.isEmpty)
+        XCTAssertEqual(LiveDirection.automatic(.korean, home: .japanese).destination(for: .english), .korean)
+    }
+
+    func testAutomaticDirectionReturnsForeignRepliesInChinese() throws {
+        for language in AppLanguage.allCases where language != .chinese {
+            let choice = LiveDirection.automatic(language)
+            XCTAssertEqual(choice.destination(for: .chinese), language)
+            XCTAssertEqual(choice.destination(for: language), .chinese)
+            XCTAssertEqual(choice.suggestedPacks, [LiveLanguagePair(source: .chinese, target: language),
+                                                    LiveLanguagePair(source: language, target: .chinese)])
+            let third: AppLanguage = language == .japanese ? .korean : .japanese
+            XCTAssertEqual(choice.destination(for: third), language)
+            XCTAssertNotEqual(choice.storedPair(previous: .standard).source, language)
+            XCTAssertNotNil(SpokenLanguage.originalOnlyReason(source: nil, target: choice.destination(for: nil)))
+        }
+        let chinese = LiveDirection.automatic(.chinese)
+        XCTAssertTrue(chinese.suggestedPacks.isEmpty)
+        XCTAssertEqual(chinese.destination(for: .english), .chinese)
+        XCTAssertEqual(chinese.destination(for: .japanese), .chinese)
+        XCTAssertNotNil(SpokenLanguage.originalOnlyReason(source: .chinese, target: chinese.destination(for: .chinese)))
+        let fixed = LiveDirection.fixed(LiveLanguagePair(source: .chinese, target: .english))
+        XCTAssertTrue(fixed.suggestedPacks.isEmpty)
+        XCTAssertEqual(fixed.destination(for: .english), .english)
+    }
+
+    func testFreshDirectionDefaultsToAutomaticButRespectsOldFixedSettings() throws {
+        let suite = "live-directions-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(LiveDirection.restored(from: defaults), .automatic(.chinese))
+        defaults.set(["zh-Hans", "en"], forKey: "live.languagePair")
+        XCTAssertEqual(LiveDirection.restored(from: defaults), .fixed(.init(source: .chinese, target: .english)))
+        defaults.set(true, forKey: "live.automaticSource")
+        XCTAssertEqual(LiveDirection.restored(from: defaults), .automatic(.english))
+        defaults.set(false, forKey: "live.automaticSource")
+        XCTAssertEqual(LiveDirection.restored(from: defaults), .fixed(.init(source: .chinese, target: .english)))
+    }
+
+    func testAlternatingSpeechPreservesEachDestinationInMinutesPlaybackReplayAndLockScreen() throws {
+        let direction = LiveDirection.automatic(.english)
+        let rows: [(AppLanguage, String, String, AppLanguage)] = [
+            (.chinese, "几点退房？", "What time is check-out?", .english),
+            (.english, "Before noon.", "中午之前。", .chinese),
+            (.japanese, "ありがとう。", "Thank you.", .english)
+        ]
+        var queue = SegmentQueue()
+        var speech = SpeechPlaybackQueue()
+        var captions: [Caption] = []
+        var minutes = MeetingMinutes()
+        var stream = AutomaticInterpretationStream()
+        let origin = Date(timeIntervalSince1970: 500)
+        for (i, row) in rows.enumerated() {
+            let target = direction.destination(for: row.0)
+            let start = Double(i)
+            let update = RecognitionUpdate(text: row.1, isFinal: true, start: start, end: start + 1)
+            let batch = stream.process(update, source: row.0, target: target, now: start + 1)
+            minutes.ingest(batch, audioOrigin: origin, source: row.0, target: target)
+            var segment = try XCTUnwrap(batch.segments.first?.segment)
+            segment.sourceLanguage = row.0
+            segment.targetLanguage = target
+            try queue.append(segment)
+        }
+        for row in rows {
+            let segment = try XCTUnwrap(queue.pop())
+            let target = try XCTUnwrap(segment.targetLanguage)
+            XCTAssertEqual(target, row.3)
+            var caption = Caption(id: segment.id, original: segment.text, targetLanguage: target, sourceLanguage: row.0)
+            caption.detectedLanguage = row.0
+            caption.translated = row.2
+            caption.status = .unspoken
+            captions.append(caption)
+            minutes.setTranslation(row.2, for: segment.id)
+            let job = SpeechJob(id: UUID(), captionID: segment.id, language: target, text: row.2,
+                                committedAtUptime: 1, queuedAtUptime: 1, estimatedSeconds: 1)
+            XCTAssertTrue(speech.append(job).isEmpty)
+            let lock = try XCTUnwrap(LockScreenCaptions.bilingual.preview(
+                in: captions, expiresByID: [segment.id: origin.addingTimeInterval(45)], now: origin))
+            XCTAssertEqual(lock.source, row.0)
+            XCTAssertEqual(lock.target, row.3)
+        }
+        let destinations: [AppLanguage] = [.english, .chinese, .english]
+        XCTAssertEqual(minutes.lines.compactMap(\.targetLanguage), destinations)
+        XCTAssertEqual(speech.items.map(\.language), destinations)
+        XCTAssertEqual(ReplayPlan.make(from: captions).items.map(\.language), destinations)
+    }
+
     func testWhisperBaseLanguagesHaveStableUniqueIDsAndRestoreSupportedPairs() throws {
         XCTAssertEqual(Set(AppLanguage.allCases.map(\.rawValue)).count, 99)
         for language in AppLanguage.allCases where language != .chinese {

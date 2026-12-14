@@ -32,12 +32,7 @@ struct TravelCardView: View {
     @State private var token = UUID()
     @Environment(\.scenePhase) private var phase
 
-    private var location: URL {
-        let safeCode = TravelDestination.places.first { $0.id == code }?.id ?? "trip"
-        return FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("DuoWave/TravelCards", isDirectory: true)
-            .appendingPathComponent(safeCode + ".json")
-    }
+    private var location: URL { PrivateTravelFiles.itinerary(code) }
     var body: some View {
         List {
             Section {
@@ -117,13 +112,7 @@ struct TravelCardView: View {
     private func save() {
         guard readable, draft.valid, !draft.isEmpty else { return }
         do {
-            var folder = location.deletingLastPathComponent()
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try folder.setResourceValues(values)
-            let data = try JSONEncoder().encode(draft)
-            try data.write(to: location, options: [.atomic, .completeFileProtection])
+            try PrivateTravelFiles.write(draft, at: location, limit: 40_000)
             saved = draft
             notice = ""
             saveFeedback.show("行程卡已保存")

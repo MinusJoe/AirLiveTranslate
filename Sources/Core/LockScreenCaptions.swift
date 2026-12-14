@@ -28,7 +28,7 @@ enum LockScreenCaptions: String, CaseIterable, Identifiable, Sendable {
               }), let expires = expiresByID[row.id], expires > now else { return nil }
         let translated = Self.clip(row.translated)
         guard !translated.isEmpty else { return nil }
-        return LockCaptionPreview(id: row.id, source: row.detectedLanguage ?? row.sourceLanguage,
+        return LockCaptionPreview(id: row.id, source: row.detectedLanguage ?? row.sourceLanguage, target: row.targetLanguage,
                                   original: self == .bilingual ? Self.clip(row.original) : nil,
                                   translated: translated, expires: expires)
     }
@@ -53,6 +53,7 @@ enum LockScreenCaptions: String, CaseIterable, Identifiable, Sendable {
 struct LockCaptionPreview: Equatable, Sendable {
     let id: UUID
     let source: AppLanguage?
+    let target: AppLanguage
     let original: String?
     let translated: String
     let expires: Date

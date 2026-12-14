@@ -6,8 +6,7 @@ import SwiftUI
 struct MeetingQAView: View {
     private enum Mode: String, CaseIterable, Identifiable {
         case search = "找原句"
-        case apple = "Apple 智能"
-        case online = "总结模型"
+        case online = "AI 助手"
         var id: Self { self }
     }
 
@@ -32,7 +31,6 @@ struct MeetingQAView: View {
     @State private var approval: Submission?
     @State private var operation: Task<Void, Never>?
     @State private var generation = UUID()
-    @State private var appleProblem = MeetingSummary.unavailableReason
     @FocusState private var editing: Bool
 
     init(minutes: MeetingMinutes, listening: Bool) {
@@ -86,7 +84,6 @@ struct MeetingQAView: View {
         .onChange(of: snapshot.version) { _, _ in resetSearch(); mode = .search }
         .onChange(of: scenePhase) { _, state in
             if state == .background { cancel() }
-            if state == .active { appleProblem = MeetingSummary.unavailableReason }
         }
         .onDisappear { cancel() }
         .audioSheet(item: $approval) { job in
@@ -136,39 +133,31 @@ struct MeetingQAView: View {
 
     private var generationOptions: some View {
         Section {
-            if !listening {
+            if !listening, let remote {
                 Picker("回答方式", selection: $mode) {
-                    ForEach(Mode.allCases.filter { $0 != .online || remote != nil }) { option in
+                    ForEach(Mode.allCases) { option in
                         Text(option.rawValue).tag(option)
                     }
                 }.pickerStyle(.segmented).disabled(working)
-                if mode == .apple, let appleProblem {
-                    Text(appleProblem).font(.footnote).foregroundStyle(.secondary)
-                } else if mode != .search {
-                    if mode == .online, let remote {
-                        LabeledContent("会议总结模型", value: remote.model).font(.footnote)
-                    }
+                if mode == .online {
+                    LabeledContent("AI 助手", value: remote.model).font(.footnote)
                     Button {
                         do {
                             let request = try MeetingQARequest(question: normalized, references: selectedSources)
-                            if mode == .apple { generate(request, destination: nil) }
-                            else if mode == .online, let remote {
-                                approval = Submission(version: snapshot.version, request: request, destination: remote)
-                            }
+                            approval = Submission(version: snapshot.version, request: request, destination: remote)
                         } catch { notice = error.localizedDescription }
                     } label: {
-                        Label(mode == .online ? "预览发送内容（\(selected.count)）" : "用所选原句回答（\(selected.count)）",
-                              systemImage: mode == .online ? "doc.text.magnifyingglass" : "sparkles")
+                        Label("预览发送内容（\(selected.count)）", systemImage: "doc.text.magnifyingglass")
                     }.buttonStyle(.borderless).disabled(working || selected.isEmpty)
                 }
-            } else {
+            } else if listening {
                 Text("听译期间可检索原句。暂停后重新打开纪要即可生成 AI 回答。").font(.footnote)
             }
         } footer: {
             if !listening {
                 if snapshot.archived { Text("收藏仅使用本机处理。") }
                 else if preferences.travelLocalOnly { Text("离线模式下仅使用本机。") }
-                else if remote == nil { Text("可在模型中心为会议总结指定在线模型。") }
+                else if remote == nil { Text("可在模型中心为 AI 助手指定在线模型。") }
                 else { Text("本机检索不会联网。只有你确认后才会发送所选原句。") }
             }
         }.surfaceRow()
@@ -237,7 +226,7 @@ struct MeetingQAView: View {
         }
     }
 
-    private func generate(_ request: MeetingQARequest, destination: MeetingConnection?) {
+    private func generate(_ request: MeetingQARequest, destination: MeetingConnection) {
         guard !listening, !working, request.question == query, request.references == selectedSources else { return }
         cancel()
         let token = generation
@@ -248,17 +237,11 @@ struct MeetingQAView: View {
             do {
                 try Task.checkCancellation()
                 guard generation == token, request.question == normalized, request.references == selectedSources else { return }
-                let verified: [MeetingQAAnswer]
-                if let destination {
-                    guard mode == .online, remote == destination else { return }
-                    verified = try await MeetingQAService.online(request, confirmed: destination, preferences: preferences)
-                } else {
-                    guard mode == .apple else { return }
-                    verified = try await MeetingQAService.apple(request)
-                }
+                guard mode == .online, remote == destination else { return }
+                let verified = try await MeetingQAService.online(request, confirmed: destination, preferences: preferences)
                 try Task.checkCancellation()
                 guard generation == token, request.question == normalized,
-                      request.references == selectedSources, destination == nil || destination == remote else { return }
+                      request.references == selectedSources, destination == remote else { return }
                 answers = verified
                 if verified.isEmpty { notice = "没有可核对的回答，请直接查看原句或更换引用。" }
             } catch {

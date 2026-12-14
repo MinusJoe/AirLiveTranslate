@@ -16,7 +16,7 @@ final class TravelKitTests: XCTestCase {
     }
 
     func testBundledPhrasesAreCompleteAndReadableOffline() {
-        for language in [AppLanguage.english,.japanese,.korean] {
+        for language in [AppLanguage.english,.japanese,.korean,.chinese] {
             let translated = TravelPhrase.bundled(for: language)
             XCTAssertEqual(translated.map(\.chinese), TravelPhrase.sources)
             XCTAssertTrue(translated.allSatisfy { !$0.foreign.isEmpty })
@@ -90,6 +90,9 @@ final class TravelKitTests: XCTestCase {
         XCTAssertEqual(resources.count, Set(resources).count)
         XCTAssertTrue(resources.contains(.worldSpeech))
         XCTAssertFalse(resources.contains(.multilingual))
+        let direct = TravelPreparation.requirements(language: .korean, variant: nil, preset: .base,
+                                                    dialogue: true, home: french)
+        XCTAssertEqual(Set(direct), Set([.translation(french, .korean), .translation(.korean, french), .speakers, .worldSpeech]))
     }
 
     @MainActor

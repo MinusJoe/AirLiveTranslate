@@ -6,6 +6,39 @@ import FoundationNetworking
 enum MeetingAPI: String, Codable, CaseIterable, Sendable { case responses = "Responses", chat = "Chat Completions" }
 enum ReasoningEffort: String, Codable, CaseIterable, Sendable { case automatic, none, minimal, low, medium, high, xhigh, max }
 
+enum ModelServicePreset: String, CaseIterable, Identifiable {
+    case deepSeek = "DeepSeek"
+    case kimi = "Kimi"
+    case international = "Kimi 国际版"
+    case custom = "自定义"
+    var id: String { rawValue }
+
+    var configuration: MeetingConnection {
+        switch self {
+        case .deepSeek:
+            return MeetingConnection(baseURL: "https://api.deepseek.com", model: "deepseek-flash", api: .chat, effort: .none)
+        case .kimi, .international:
+            let url = self == .kimi ? "https://api.moonshot.cn/v1" : "https://api.moonshot.ai/v1"
+            return MeetingConnection(baseURL: url, model: "kimi-k3.1-pro", api: .chat, effort: .low)
+        case .custom: return MeetingConnection()
+        }
+    }
+
+    var suggestedModels: [String] {
+        switch self {
+        case .deepSeek: ["deepseek-flash", "deepseek-v4-pro"]
+        case .kimi, .international: ["kimi-k3.1-pro", "kimi-k3.1-pro-highspeed", "kimi-k3", "kimi-k2.6"]
+        case .custom: []
+        }
+    }
+
+    static func matching(_ connection: MeetingConnection) -> Self {
+        guard connection.api == .chat, let endpoint = try? connection.endpoint() else { return .custom }
+        if endpoint.absoluteString == "https://api.deepseek.com/v1" { return .deepSeek }
+        return allCases.first { $0 != .custom && (try? $0.configuration.endpoint()) == endpoint } ?? .custom
+    }
+}
+
 struct MeetingConnection: Codable, Hashable, Sendable {
     var baseURL = ""
     var model = ""
@@ -13,6 +46,25 @@ struct MeetingConnection: Codable, Hashable, Sendable {
     var effort = ReasoningEffort.automatic
     // A reference to the iPhone keychain entry. The wire protocol builds its payload explicitly.
     var credentialSlot: ModelCredentialSlot?
+
+    fileprivate var reasoningLevel: String {
+        switch effort {
+        case .automatic, .none, .minimal, .low: "low"
+        case .medium, .high: "high"
+        case .xhigh, .max: "max"
+        }
+    }
+
+    var supportedEfforts: [ReasoningEffort] {
+        switch ModelServicePreset.matching(self) {
+        case .deepSeek: [.automatic, .none, .low, .high, .max]
+        case .kimi, .international:
+            if model.hasPrefix("kimi-k3") { [.automatic, .low, .high, .max] }
+            else if model == "kimi-k2.6" || model == "kimi-k2.5" { [.automatic, .none, .high] }
+            else { [.automatic] }
+        case .custom: ReasoningEffort.allCases
+        }
+    }
 
     static func validModelID(_ value: String) -> Bool {
         let id = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -30,7 +82,7 @@ struct MeetingConnection: Codable, Hashable, Sendable {
         parts.host = host.lowercased()
         if parts.port == 443 { parts.port = nil }
         while parts.percentEncodedPath.hasSuffix("/") { parts.percentEncodedPath.removeLast() }
-        if parts.percentEncodedPath.isEmpty { parts.percentEncodedPath = "/v1" }
+        if parts.percentEncodedPath.isEmpty && parts.host != "api.deepseek.com" { parts.percentEncodedPath = "/v1" }
         guard let url = parts.url else { throw PipelineError.message("服务地址无效。") }
         return url
     }
@@ -68,6 +120,9 @@ struct CustomMeetingModel: Sendable {
     }
 
     private func request(_ path: String, body: [String: Any]? = nil, streaming: Bool = false) throws -> URLRequest {
+        if ModelServicePreset.matching(connection) != .custom, key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            throw TranslationEndpointFailure(code: 401, hint: "请先在模型中心填写这个提供商的 API Key。")
+        }
         var request = URLRequest(url: try connection.endpoint().appendingPathComponent(path))
         request.httpMethod = body == nil ? "GET" : "POST"
         request.setValue(streaming ? "text/event-stream, application/json" : "application/json", forHTTPHeaderField: "Accept")
@@ -85,6 +140,7 @@ struct CustomMeetingModel: Sendable {
             let hint: String
             switch status {
             case 300..<400: hint = "请填写服务的最终地址。"
+            case 402: hint = "请检查提供商的 API 余额或额度。"
             case 401, 403: hint = "请检查该服务的 API Key 和模型权限。"
             case 404: hint = "请核对 Base URL、模型名和 API 类型。"
             case 400, 422: hint = "请检查模型名、协议，或把推理强度设为默认。"
@@ -147,7 +203,22 @@ struct CustomMeetingModel: Sendable {
             if effort != .automatic { body["reasoning"] = ["effort": effort.rawValue] }
         case .chat:
             body["messages"] = [["role": "system", "content": instructions], ["role": "user", "content": input]]
-            if effort != .automatic { body["reasoning_effort"] = effort.rawValue }
+            switch ModelServicePreset.matching(connection) {
+            case .deepSeek:
+                if effort == .none { body["thinking"] = ["type": "disabled"] }
+                else if effort != .automatic {
+                    body["thinking"] = ["type": "enabled"]
+                    body["reasoning_effort"] = connection.reasoningLevel
+                }
+            case .kimi, .international:
+                if model.hasPrefix("kimi-k3") {
+                    if effort != .automatic { body["reasoning_effort"] = connection.reasoningLevel }
+                } else if model == "kimi-k2.6" || model == "kimi-k2.5" {
+                    if effort != .automatic { body["thinking"] = ["type": effort == .none ? "disabled" : "enabled"] }
+                }
+            case .custom:
+                if effort != .automatic { body["reasoning_effort"] = effort.rawValue }
+            }
         }
         return body
     }

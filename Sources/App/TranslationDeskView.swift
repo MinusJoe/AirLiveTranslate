@@ -210,17 +210,18 @@ struct TranslationDeskView: View {
                     }
                 }
             }
-            TranslationCheckRow(original: workspace.input, translated: workspace.result, source: workspace.detected, target: workspace.target)
+            TranslationCheckRow(original: workspace.input, translated: workspace.result, source: workspace.detected, target: workspace.target, home: workspace.listener.homeLanguage)
             if !workspace.alternative.isEmpty {
                 Divider()
                 Text("AI 场景表达 · 请核对金额和条件").font(AudioTheme.meta).foregroundStyle(AudioTheme.accent)
                 Text(workspace.alternative).captionLine().textSelection(.enabled)
                 Button("使用这个表达") { workspace.acceptAlternative() }.disabled(workspace.working)
-            } else if workspace.preferences.scene != .automatic && workspace.connection == nil {
-                Button { workspace.offerSceneWording() } label: {
-                    Label("本机 AI · " + workspace.preferences.scene.title + "表达", systemImage: "sparkles")
+            } else if workspace.preferences.scene != .automatic, let service = workspace.writingModel {
+                Button { workspace.offerSceneWording(using: service) } label: {
+                    Label("在线改写 · " + service.model, systemImage: "sparkles")
                         .font(.footnote.weight(.medium))
                 }.disabled(workspace.working)
+                Text("发送原文和译文到 " + service.baseURL).font(.caption).foregroundStyle(.secondary)
             }
             if !workspace.back.isEmpty {
                 Divider()
@@ -479,7 +480,7 @@ struct TranslationPreferencesView: View {
             }
             Section {
                 Toggle("保存翻译历史", isOn: $workspace.saveHistory)
-                Toggle("工具页只用本机翻译", isOn: $workspace.preferLocal)
+                Toggle("翻译页只用本机翻译", isOn: $workspace.preferLocal)
             } footer: {
                 Text("关闭历史只保留主动收藏。仅用本机时不发送文字。")
             }

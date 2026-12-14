@@ -40,7 +40,7 @@ struct DialogueEntryEditor: View {
         return readerText("Please type here", "こちらに入力してください", "여기에 입력해 주세요")
     }
     private var hint: String {
-        guard partner else { return "修改中文后，将用 \(editor.language.name) 播出更正。" }
+        guard partner else { return "修改原文后，将用 \(editor.language.name) 播出更正。" }
         return readerText("Amount, time, name or address", "金額、時刻、名前、住所など", "금액, 시간, 이름 또는 주소")
     }
     private var confirmLabel: String {

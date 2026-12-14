@@ -20,7 +20,7 @@ struct CounterDisplayView: View {
 
     private struct Supplement {
         let key: SupplementKey
-        var chinese: String?
+        var homeText: String?
         var foreign: String?
         var finished = false
     }
@@ -99,8 +99,8 @@ struct CounterDisplayView: View {
                 .glassSurface(in: AudioTheme.cardShape, role: .panel)
                 .padding(.horizontal, AudioTheme.pageInset)
                 .layoutPriority(1)
-                panel(language: .chinese, value: key?.chinese ?? extra?.chinese, key: key,
-                      draft: coordinator.preview?.counterText(for: row, language: .chinese),
+                panel(language: key?.home ?? coordinator.homeLanguage, value: key?.homeText ?? extra?.homeText, key: key,
+                      draft: coordinator.preview?.counterText(for: row, language: key?.home ?? coordinator.homeLanguage),
                       finished: !allowed || extra?.finished == true)
             }
         }
@@ -119,15 +119,15 @@ struct CounterDisplayView: View {
         .task(id: SupplementRequest(key: selection, allowed: allowed)) {
             guard allowed, let key, key.needsSupplement, let source = key.source else { return }
             var result = Supplement(key: selection)
-            for dest in [AppLanguage.chinese, key.partner] {
-                let existing = dest == .chinese ? key.chinese : key.foreign
+            for dest in [key.home, key.partner] {
+                let existing = dest == key.home ? key.homeText : key.foreign
                 if existing != nil { continue }
                 // A same-language reply can lack the other reader's language.
                 // This supplemental translation is for display only.
                 guard !Task.isCancelled, coordinator.textProfile == selection.profile else { return }
                 let text = try? await DialogueTextTranslation.translate(key.original, from: source, to: dest, profile: selection.profile)
                 guard !Task.isCancelled else { return }
-                if dest == .chinese { result.chinese = text } else { result.foreign = text }
+                if dest == key.home { result.homeText = text } else { result.foreign = text }
             }
             result.finished = true
             supplement = result

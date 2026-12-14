@@ -142,7 +142,7 @@ struct LiveCameraTranslationView: View {
 }
 
 @MainActor
-private struct CameraPreview: UIViewControllerRepresentable {
+struct CameraPreview: UIViewControllerRepresentable {
     let scanner: DataScannerViewController
     func makeUIViewController(context: Context) -> DataScannerViewController { scanner }
     func updateUIViewController(_ viewController: DataScannerViewController, context: Context) {}

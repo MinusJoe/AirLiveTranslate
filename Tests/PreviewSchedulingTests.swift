@@ -193,7 +193,7 @@ final class PreviewSchedulingTests: XCTestCase {
                                 translationPending: true)
         let counter = CounterText(row, fallbackPartner: .english)
         XCTAssertEqual(counter.foreign, "Hello")
-        XCTAssertNil(counter.chinese)
+        XCTAssertNil(counter.homeText)
         XCTAssertFalse(counter.needsSupplement)
         XCTAssertEqual(ReadingLine(entry: row, time: nil)?.note, "翻译中")
         row.translationPending = false
@@ -201,7 +201,7 @@ final class PreviewSchedulingTests: XCTestCase {
         XCTAssertFalse(CounterText(row, fallbackPartner: .english).needsSupplement)
         row.translationNotice = nil
         row.translated = "你好"
-        XCTAssertEqual(CounterText(row, fallbackPartner: .english).chinese, "你好")
+        XCTAssertEqual(CounterText(row, fallbackPartner: .english).homeText, "你好")
         XCTAssertEqual(ReadingLine(entry: row, time: nil)?.text, "你好")
         XCTAssertFalse(CounterText(row, fallbackPartner: .english).needsSupplement)
     }

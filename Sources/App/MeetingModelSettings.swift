@@ -88,9 +88,13 @@ final class MeetingModelPreferences: ObservableObject {
         defaults.set(try JSONEncoder().encode(next), forKey: Self.storage)
         catalog = next
     }
-    func provider(for use: ModelUse) -> SummaryProvider { remote(for: use) == nil ? .apple : .custom }
-    var provider: SummaryProvider { provider(for: .summary) }
-    var connection: MeetingConnection { remote(for: .summary) ?? MeetingConnection() }
+    /// Extra AI actions follow the former minutes assignment, including an explicit opt-out.
+    var assistant: MeetingConnection? { remote(for: .summary) }
+
+    var assistantHint: String {
+        if travelLocalOnly { return "旅行离线模式下 AI 已停用。" }
+        return "请在模型中心添加提供商并设为默认，或为 AI 助手单独选模型。"
+    }
 
     func saveService(_ draft: SavedModelService, key: String, useForAll: Bool = false,
                      makeDefault: Bool = false, tested: Bool = false) throws {
@@ -107,6 +111,11 @@ final class MeetingModelPreferences: ObservableObject {
         let old = index.map { catalog.services[$0] }
         let sameEndpoint = (try old?.config.endpoint()) == endpoint
         let slot = (sameEndpoint ? old?.config.credentialSlot : nil) ?? .profile(UUID())
+        if ModelServicePreset.matching(service.config) != .custom, key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            guard sameEndpoint, !(try MeetingKeychain.read(endpoint, slot: slot)).isEmpty else {
+                throw PipelineError.message("请先填写此站点的 API Key。")
+            }
+        }
         service.config.credentialSlot = slot
         if sameEndpoint {
             service.manualModels = old?.manualModels

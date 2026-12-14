@@ -3,9 +3,17 @@ import Combine
 
 /// The request has no parameters. No transcript, selected currency, amount,
 /// location, application credentials or cookie goes to the reference service.
-private final class ECBRateClient: NSObject, URLSessionTaskDelegate {
-    static func load() async throws -> Data {
-        guard let url = URL(string: "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml") else {
+private final class ReferenceRateClient: NSObject, URLSessionTaskDelegate {
+    static func ecb() async throws -> Data {
+        try await load("https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml")
+    }
+
+    static func worldwide() async throws -> Data {
+        try await load("https://api.frankfurter.dev/v2/rates")
+    }
+
+    private static func load(_ endpoint: String) async throws -> Data {
+        guard let url = URL(string: endpoint) else {
             throw URLError(.badURL)
         }
         let configuration = URLSessionConfiguration.ephemeral
@@ -15,7 +23,7 @@ private final class ECBRateClient: NSObject, URLSessionTaskDelegate {
         configuration.urlCredentialStorage = nil
         configuration.timeoutIntervalForRequest = 12
         configuration.timeoutIntervalForResource = 20
-        let session = URLSession(configuration: configuration, delegate: ECBRateClient(), delegateQueue: nil)
+        let session = URLSession(configuration: configuration, delegate: ReferenceRateClient(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
         let (bytes, response) = try await session.bytes(from: url)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200,
@@ -53,7 +61,7 @@ final class ConversionStore: ObservableObject {
     @Published private(set) var notice = ""
 
     init(defaults: UserDefaults = .standard,
-         request: @escaping @Sendable () async throws -> Data = { try await ECBRateClient.load() }) {
+         request: @escaping @Sendable () async throws -> Data = { try await ReferenceRateClient.ecb() }) {
         self.defaults = defaults
         self.request = request
         if let data = defaults.data(forKey: Self.storage),
@@ -119,6 +127,47 @@ final class ConversionStore: ObservableObject {
                 let offline = (error as? URLError)?.code == .notConnectedToInternet
                 notice = (offline ? "当前离线。" : "汇率下载失败。") + offlineStatus
             }
+        }
+    }
+}
+
+/// Independent of the selected caption currency. No automatic network request on tab changes.
+@MainActor
+final class TravelRateStore: ObservableObject {
+    private static let key = "travel.rates.frankfurter.v1"
+    private let defaults: UserDefaults
+    private let request: @Sendable () async throws -> Data
+    @Published private(set) var table: TravelRates
+    @Published private(set) var loading = false
+    @Published private(set) var notice = ""
+
+    init(defaults: UserDefaults = .standard,
+         request: @escaping @Sendable () async throws -> Data = { try await ReferenceRateClient.worldwide() }) {
+        self.defaults = defaults
+        self.request = request
+        table = defaults.data(forKey: Self.key).flatMap { try? TravelRates.read($0) } ?? TravelRates()
+    }
+
+    func refresh(allowed: @MainActor () -> Bool) async {
+        guard allowed(), !loading else { return }
+        loading = true
+        notice = ""
+        defer { loading = false }
+        do {
+            try Task.checkCancellation()
+            let data = try await request()
+            try Task.checkCancellation()
+            let next = try TravelRates.read(data)
+            guard allowed(), !Task.isCancelled else { return }
+            guard next.canReplace(table) else {
+                notice = "汇率表过期或不完整，保留原表。"
+                return
+            }
+            defaults.set(data, forKey: Self.key)
+            table = next
+        } catch {
+            guard !Task.isCancelled, allowed() else { return }
+            notice = "更新失败，请检查网络后重试。"
         }
     }
 }

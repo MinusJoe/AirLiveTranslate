@@ -8,6 +8,7 @@ struct TranslationRouteMenu: View {
     let tool: TranslationTool
     var enabled = true
     var showTitle = false
+    var iconOnly = false
     var localOnly = false
     var changed: (() -> Void)? = nil
     @State private var editWording = false
@@ -38,7 +39,7 @@ struct TranslationRouteMenu: View {
             } else if localOnly {
                 Section("当前仅限本机") {
                     Text("预设 · " + preset)
-                    Text(tool == .simultaneous ? "在模型服务的「当前同传」可更改翻译模式。" : "可在翻译偏好中关闭「工具页只用本机翻译」。")
+                    Text(tool == .simultaneous ? "在模型服务的「当前同传」可更改翻译模式。" : "可在翻译偏好中关闭「翻译页只用本机翻译」。")
                 }
             }
             Section(restricted ? "更改预设" : tool.title) {
@@ -87,7 +88,10 @@ struct TranslationRouteMenu: View {
                 }
             }
         } label: {
-            if showTitle {
+            if iconOnly {
+                Image(systemName: restricted ? "lock" : (connection == nil ? "iphone" : "cloud"))
+                    .frame(minWidth: 44, minHeight: 44)
+            } else if showTitle {
                 HStack {
                     Text(tool.title).foregroundStyle(AudioTheme.text).fixedSize(horizontal: true, vertical: false)
                     Spacer()

@@ -153,8 +153,8 @@ final class ListeningNotebook: ObservableObject, Identifiable {
         return minutes.including(ListeningSnapshot(index: index, pending: stillNeeded))
     }
 
-    func findMore() {
-        guard !checking, !matching else { return }
+    func findMore(using connection: MeetingConnection, preferences: MeetingModelPreferences) {
+        guard !checking, !matching, connection == preferences.assistant else { return }
         let questions = report.items.filter { $0.line == nil }.map(\.question)
         let lines = index.rows.suffix(24).filter { $0.isIncoming && !$0.replacedInReading }
         guard !questions.isEmpty, !lines.isEmpty else { notice = "暂无可补查的新内容。"; return }
@@ -163,12 +163,15 @@ final class ListeningNotebook: ObservableObject, Identifiable {
         let ignored = index.dismissedHits
         checking = true
         lookup = Task { [weak self] in
-            let matches = try? await QuestionEvidenceService.supplement(questions: questions, lines: lines, excluding: ignored)
+            guard preferences.assistant == connection else { self?.cancelLookup(); return }
+            let matches = try? await QuestionEvidenceService.supplement(questions: questions, lines: lines, excluding: ignored, connection: connection)
             guard let self, self.queryID == token, !Task.isCancelled else { return }
             self.checking = false
             self.lookup = nil
             let before = self.report.answered
-            for match in matches ?? [] {
+            guard preferences.assistant == connection else { return }
+            guard let matches else { self.notice = "在线补查未完成，已保留本机线索。"; return }
+            for match in matches {
                 guard let line = lines.first(where: { $0.id == match.lineID }) else { continue }
                 self.index.accept(match, from: line, byModel: true)
             }

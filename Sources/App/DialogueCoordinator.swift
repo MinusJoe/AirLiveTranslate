@@ -106,9 +106,9 @@ final class DialogueCoordinator: ObservableObject {
         self.listener = listener
         self.defaults = defaults
         let saved: AppLanguage? = defaults.string(forKey: "dialogue.replyLanguage")
-            .flatMap(AppLanguage.init(rawValue:)).flatMap { $0 == .chinese ? nil : $0 }
+            .flatMap(AppLanguage.init(rawValue:)).flatMap { $0 == listener.homeLanguage ? nil : $0 }
         automaticLanguage = defaults.object(forKey: "dialogue.automaticLanguage") as? Bool ?? (saved == nil)
-        let initial = saved ?? ConversationTurn.partnerLanguage(source: listener.source, target: listener.target)
+        let initial = saved ?? ConversationTurn.partnerLanguage(source: listener.source, target: listener.target, home: listener.homeLanguage)
         initialReplyLanguage = initial
         language = initial
         notebook.observe(minutes)
@@ -134,8 +134,18 @@ final class DialogueCoordinator: ObservableObject {
         catch { message = error.localizedDescription }
     }
 
+    var homeLanguage: AppLanguage { listener.homeLanguage }
+
+    func homeChanged(from previous: AppLanguage) {
+        if initialReplyLanguage == homeLanguage {
+            initialReplyLanguage = previous
+            defaults.set(previous.rawValue, forKey: "dialogue.replyLanguage")
+        }
+        if language == homeLanguage { language = initialReplyLanguage }
+    }
+
     func selectLanguage(_ choice: AppLanguage?) {
-        guard canConfigureDialogue, choice != .chinese else { return }
+        guard canConfigureDialogue, choice != homeLanguage else { return }
         automaticLanguage = choice == nil
         defaults.set(automaticLanguage, forKey: "dialogue.automaticLanguage")
         if let choice {
@@ -166,7 +176,9 @@ final class DialogueCoordinator: ObservableObject {
         pendingSend = nil
         if !enrollment { cancelTranslations() }
         gallery = VoiceGallery()
-        if automaticLanguage && !enrollment { language = initialReplyLanguage }
+        if automaticLanguage && !enrollment {
+            language = listener.isBidirectional ? listener.target : initialReplyLanguage
+        }
         launch(enrollment: enrollment, newConversation: !enrollment, additional: additional,
                keepQuestions: keepQuestions || replacing == nil)
     }
@@ -183,7 +195,7 @@ final class DialogueCoordinator: ObservableObject {
         if !restoring { sessionProfile = enrollment ? Self.localProfile : textProfile }
         let remote = sessionConnection
         typingFallback = nil
-        let required = ModelResource.dialogue(partner: language, enrollment: enrollment, localTranslation: remote == nil, automatic: automaticLanguage)
+        let required = ModelResource.dialogue(partner: language, enrollment: enrollment, localTranslation: remote == nil, automatic: automaticLanguage, home: homeLanguage)
         preparationResources = restoring ? [] : required
         attempted.removeAll()
         phase = .preparing
@@ -205,7 +217,7 @@ final class DialogueCoordinator: ObservableObject {
                     enrolled = !owner.isEmpty
                 }
                 if !enrollment && !restoring {
-                    for pair in (automaticLanguage || remote != nil ? [] : LiveLanguagePair.dialoguePairs(partner: language)) {
+                    for pair in (automaticLanguage || remote != nil ? [] : LiveLanguagePair.dialoguePairs(partner: language, home: homeLanguage)) {
                         let from = pair.source, to = pair.target
                         let status = listener.modelLibrary.states[.translation(from, to)]
                         if status != .installed {
@@ -234,7 +246,7 @@ final class DialogueCoordinator: ObservableObject {
                 }.count
                 let order = DialogueStartup(enrollment: enrollment, restoring: restoring,
                                             required: required.count, onDevice: localCount)
-                let wide = automaticLanguage || !AppLanguage.eastAsianModelLanguages.contains(language)
+                let wide = ModelResource.dialogueSpeech(partner: language, home: homeLanguage, automatic: automaticLanguage) == .worldSpeech
                 if order == .prepareThenCapture {
                     message = enrollment ? "正在准备声纹模型，尚未收音。" : "正在准备本机资源，完成后开始收音。"
                     try await analyzer.prepare(enrollment: enrollment, wide: wide, library: listener.modelLibrary)
@@ -376,16 +388,16 @@ final class DialogueCoordinator: ObservableObject {
         let line = GroupUtterance(text: TranslationPreferences.load().corrected(input.text, source: input.source),
                                   source: input.source, embedding: input.embedding, mixed: input.mixed)
         let party: VoiceParty = line.mixed ? .unidentified : gallery.identify(
-            line.embedding, owner: owner, language: line.source, pendingLabels: Array(pendingSpeakers.values)
+            line.embedding, owner: owner, language: line.source, pendingLabels: Array(pendingSpeakers.values), home: homeLanguage
         )
-        guard let source = line.source, automaticLanguage || source == .chinese || source == language else {
-            history.addSpoken(line, translation: "", party: party, direction: nil, partner: language, heardAt: heardAt)
+        guard let source = line.source, automaticLanguage || source == homeLanguage || source == language else {
+            history.addSpoken(line, translation: "", party: party, direction: nil, partner: language, heardAt: heardAt, home: homeLanguage)
             publishLine()
             message = automaticLanguage ? "这句语种未确定，已保留原文。" : "这句语言未确认或不在当前语言组合，已保留原文。"
             return
         }
         let direction = GroupDirection(source: source, partner: language, party: party, enrolled: !owner.isEmpty,
-                                       mixed: line.mixed, device: device, automatic: automaticLanguage)
+                                       mixed: line.mixed, device: device, automatic: automaticLanguage, home: homeLanguage)
         let partner = direction.partnerLanguage
         if language != direction.nextReplyLanguage { language = direction.nextReplyLanguage }
         if source == direction.target {
@@ -687,7 +699,7 @@ final class DialogueCoordinator: ObservableObject {
     var replyCandidate: DialogueEntry? {
         guard let last = entries.last, last.speaker == .partner, last.kind == .heard,
               !last.overlapping, !last.isProvisional, last.supersededBy == nil, !last.translationPending,
-              pendingSpeakers[last.id] == nil, last.sourceLanguage != nil, last.sourceLanguage != .chinese else { return nil }
+              pendingSpeakers[last.id] == nil, last.sourceLanguage != nil, last.sourceLanguage != last.homeLanguage else { return nil }
         return last
     }
 
@@ -706,10 +718,11 @@ final class DialogueCoordinator: ObservableObject {
             self.message = "正在翻译回复…"
             self.task = Task {
                 do {
-                    let text = try await DialogueTextTranslation.translate(value, from: .chinese, to: destination,
+                    let text = try await DialogueTextTranslation.translate(value, from: row.homeLanguage, to: destination,
                                                                           profile: self.sessionProfile)
                     try self.validate(token)
-                    self.history.addReply(original: value, translated: text, kind: .reply(destination), language: destination)
+                    self.history.addReply(original: value, translated: text, kind: .reply(destination), language: destination,
+                                          home: row.homeLanguage)
                     self.publishLine()
                     guard AVSpeechSynthesisVoice(language: destination.speechLocale) != nil else {
                         self.completeAction(notice: "本机没有对应朗读声音，回复已显示为文字。")
@@ -727,8 +740,11 @@ final class DialogueCoordinator: ObservableObject {
 
     func ask(_ question: DialogueQuestion, approved: Bool = false) {
         if case .confirm = question, amountQuestion != question { return }
+        let local = question.phrase(in: homeLanguage)
+        let source = local == nil ? AppLanguage.chinese : homeLanguage
+        let prompt = local ?? question.prompt
         if !approved, phase == .idle, textConnection != nil, question.phrase(in: language) == nil {
-            askToSend(question.prompt, title: "在线翻译并外放？", button: "播放") { [weak self] in
+            askToSend(prompt, title: "在线翻译并外放？", button: "播放") { [weak self] in
                 self?.ask(question, approved: true)
             }
             return
@@ -742,7 +758,7 @@ final class DialogueCoordinator: ObservableObject {
             if case .confirm = question { destination = selectedLanguage }
             else { destination = self.language }
             if let canned = question.phrase(in: destination) {
-                self.publicSpeech(original: question.label, text: canned, language: destination, question: question)
+                self.publicSpeech(original: prompt, text: canned, language: destination, question: question)
                 return
             }
             let token = self.epoch
@@ -751,10 +767,10 @@ final class DialogueCoordinator: ObservableObject {
             self.message = "正在翻译追问…"
             self.task = Task {
                 do {
-                    let text = try await DialogueTextTranslation.translate(question.prompt, from: .chinese, to: destination,
+                    let text = try await DialogueTextTranslation.translate(prompt, from: source, to: destination,
                                                                           profile: self.sessionProfile)
                     try self.validate(token)
-                    self.publicSpeech(original: question.label, text: text, language: destination, question: question)
+                    self.publicSpeech(original: prompt, text: text, language: destination, question: question)
                 } catch {
                     guard self.epoch == token, !Task.isCancelled else { return }
                     self.completeAction(notice: "追问翻译失败。\(error.localizedDescription)")
@@ -765,9 +781,11 @@ final class DialogueCoordinator: ObservableObject {
 
     private func publicSpeech(original: String, text: String, language: AppLanguage, question: DialogueQuestion?, entryID: UUID? = nil) {
         var playbackID = entryID
-        let input = question == .writeNumber ? DialogueEditor(purpose: .partnerInput, language: language, partnerPrompt: text) : nil
+        let input = question == .writeNumber ? DialogueEditor(purpose: .partnerInput, language: language, partnerPrompt: text, homeLanguage: homeLanguage) : nil
         if question != nil {
-            history.addReply(original: original, translated: text, kind: .prompt, language: language)
+            let local = question?.phrase(in: homeLanguage)
+            history.addReply(original: local ?? original, translated: text, kind: .prompt, language: language,
+                             home: homeLanguage, source: local == nil ? .chinese : homeLanguage)
             publishLine()
             playbackID = history.entries.last?.id
             if AVSpeechSynthesisVoice(language: language.speechLocale) == nil {
@@ -812,7 +830,7 @@ final class DialogueCoordinator: ObservableObject {
             }
             isEditingPlayback = true
             let token = epoch
-            reply.speakCorrection(text, language: draft.language, rate: Float(listener.speakingRate), profile: sessionProfile, onStopped: { [weak self] in
+            reply.speakCorrection(text, from: draft.homeLanguage, language: draft.language, rate: Float(listener.speakingRate), profile: sessionProfile, onStopped: { [weak self] in
                 guard let self, self.epoch == token else { return }
                 self.isEditingPlayback = false
             }, onPlayed: { [weak self] in
@@ -862,10 +880,10 @@ final class DialogueCoordinator: ObservableObject {
         guard canAct, VoiceParty.assignable.contains(party),
               let row = history.entries.first(where: { $0.id == entryID }), row.canAssignSpeaker,
               let partner = row.partnerLanguage,
-              row.sourceLanguage.map({ $0 == source }) ?? (source == .chinese || source == partner) else { return }
+              row.sourceLanguage.map({ $0 == source }) ?? (source == row.homeLanguage || source == partner) else { return }
         if pendingSpeakers[entryID] == party && assignments[entryID]?.source == source { return }
         if row.party == party && row.sourceLanguage == source && !row.overlapping && pendingSpeakers[entryID] == nil { return }
-        let target: AppLanguage = party == .wearer ? partner : .chinese
+        let target: AppLanguage = party == .wearer ? partner : row.homeLanguage
         if !approved, phase == .idle, textConnection != nil, source != target {
             askToSend(row.original, title: "改为\(party.label)并重译？", button: "重译") { [weak self] in
                 self?.assignSpeaker(entryID, to: party, source: source, approved: true)

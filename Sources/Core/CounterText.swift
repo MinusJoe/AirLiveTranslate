@@ -6,23 +6,25 @@ struct CounterText: Equatable {
     let partner: AppLanguage
     let source: AppLanguage?
     let original: String
-    let chinese: String?
+    let home: AppLanguage
+    let homeText: String?
     let foreign: String?
     let translationPending: Bool
     let translationUnavailable: Bool
     var needsSupplement: Bool {
-        !translationPending && !translationUnavailable && source != nil && (chinese == nil || foreign == nil)
+        !translationPending && !translationUnavailable && source != nil && (homeText == nil || foreign == nil)
     }
 
     init(_ row: DialogueEntry, fallbackPartner: AppLanguage) {
         id = row.id
+        home = row.homeLanguage
         translationPending = row.translationPending
         // A successful personal-memory translation can also carry a source label.
         translationUnavailable = row.translated.isEmpty && (row.translationNotice != nil || row.missingPack != nil)
         let other = row.counterPartner ?? fallbackPartner
         partner = other
         original = row.original
-        let from = row.sourceLanguage ?? (row.party == nil && row.speaker == .me ? .chinese : nil)
+        let from = row.sourceLanguage ?? (row.party == nil && row.speaker == .me ? row.homeLanguage : nil)
         let to = row.translatedLanguage ?? row.correctionLanguage
         source = from
         func side(_ language: AppLanguage) -> String? {
@@ -30,7 +32,7 @@ struct CounterText: Equatable {
             if language == to && !row.translated.isEmpty { return row.translated }
             return nil
         }
-        chinese = side(.chinese)
+        homeText = side(row.homeLanguage)
         foreign = side(other)
     }
 }

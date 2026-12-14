@@ -47,6 +47,7 @@ struct ListeningNotebookView: View {
     @ObservedObject var notebook: ListeningNotebook
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
+    @EnvironmentObject private var services: MeetingModelPreferences
     @State private var question = ""
     @State private var editID: UUID?
     @State private var message = ""
@@ -75,20 +76,24 @@ struct ListeningNotebookView: View {
                         typing = true
                     })
                     if notebook.checking || notebook.matching || !notebook.notice.isEmpty ||
-                        (notebook.report.answered < notebook.report.items.count && QuestionEvidenceService.intelligenceAvailable) {
+                        (notebook.report.answered < notebook.report.items.count && services.assistant != nil) {
                         Section {
                             if notebook.checking {
                                 HStack {
-                                    ProgressView("正在本机补查").font(.subheadline)
+                                    ProgressView("正在在线补查").font(.subheadline)
                                     Spacer()
                                     Button("取消") { notebook.cancelLookup() }.buttonStyle(.borderless)
                                 }
                             } else if notebook.matching {
                                 ProgressView("核对定稿发言").font(.footnote)
                             } else if notebook.report.answered < notebook.report.items.count &&
-                                        QuestionEvidenceService.intelligenceAvailable {
-                                Button { notebook.findMore() } label: {
-                                    Label("用 Apple 智能补查近几句", systemImage: "sparkles")
+                                        services.assistant != nil {
+                                if let service = services.assistant {
+                                    Button { notebook.findMore(using: service, preferences: services) } label: {
+                                        Label("在线补查 · " + service.model, systemImage: "sparkles")
+                                    }
+                                    Text("发送未解问题及最近最多 24 句到 " + service.baseURL)
+                                        .font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                             if !notebook.notice.isEmpty { Text(notebook.notice).font(.footnote).foregroundStyle(.secondary) }
@@ -106,6 +111,7 @@ struct ListeningNotebookView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("完成", systemImage: AirLiveSymbol.confirm.rawValue) { dismiss() } }
             }
         }
+        .onChange(of: services.assistant) { _, _ in notebook.cancelLookup() }
         .onDisappear { notebook.cancelLookup() }
         .onChange(of: scenePhase) { _, phase in if phase == .background { notebook.cancelLookup() } }
         .onChange(of: notebook.report.session) { _, _ in clearInput() }
@@ -218,7 +224,7 @@ private struct ListeningAnswers: View {
                                         .captionLine().lineLimit(3)
                                     if let change = item.change { RevisionValues(change: change) }
                                     HStack(spacing: 6) {
-                                        if item.byModel { Text("本机 AI 找到") }
+                                        if item.byModel { Text("AI 找到") }
                                         if let person = line.participant { Text(person) }
                                         Text(line.time, format: .dateTime.hour().minute().second())
                                     }.font(.caption).foregroundStyle(.secondary)
@@ -339,6 +345,7 @@ private struct Citation: View {
 }
 
 private struct RevisionEvidence: View {
+    @EnvironmentObject private var services: MeetingModelPreferences
     let change: ListeningReport.Change
     @State private var token: UUID?
     @State private var verdict: String?
@@ -350,27 +357,29 @@ private struct RevisionEvidence: View {
             }
             Citation(line: change.current)
             if let verdict { Text(verdict).font(.footnote).foregroundStyle(.secondary) }
-            if QuestionEvidenceService.intelligenceAvailable {
+            if let service = services.assistant {
+                Text("发送相关原句到 " + service.baseURL).font(.caption).foregroundStyle(.secondary)
                 Button {
                     if token != nil { token = nil }
                     else { verdict = nil; token = UUID() }
                 } label: {
-                    Label(token == nil ? "用 Apple 智能核对" : "取消核对",
+                    Label(token == nil ? "在线核对 · " + service.model : "取消核对",
                           systemImage: token == nil ? "sparkles" : "xmark")
                 }.font(.footnote.weight(.medium)).buttonStyle(.borderless).frame(minHeight: 44)
             }
         }
+        .onChange(of: services.assistant) { _, _ in token = nil; verdict = nil }
         .onChange(of: change.sourceSnapshot) { _, _ in token = nil; verdict = nil }
         .onDisappear { token = nil }
         .task(id: token) {
-            guard let request = token else { return }
-            let check = await SpokenRevisionVerifier.verify(change.revision, previous: change.earlier, current: change.current)
-            guard !Task.isCancelled, request == token else { return }
+            guard let request = token, let service = services.assistant else { return }
+            let check = await SpokenRevisionVerifier.verify(change.revision, previous: change.earlier, current: change.current, connection: service)
+            guard !Task.isCancelled, request == token, service == services.assistant else { return }
             token = nil
             switch check {
-            case true?: verdict = "本机 AI 也找到了明确改口的表达。"
-            case false?: verdict = "本机 AI 判断两处可能是不同信息，请核对原话。"
-            case nil: verdict = "本机 AI 暂时无法判断，请核对原话。"
+            case true?: verdict = "AI 也找到了明确改口的表达。"
+            case false?: verdict = "AI 判断两处可能是不同信息，请核对原话。"
+            case nil: verdict = "AI 暂时无法判断，请核对原话。"
             }
         }
     }

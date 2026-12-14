@@ -105,13 +105,13 @@ struct ModelCenterView: View {
     }
 
     private var defaultChoiceMessage: String {
-        guard let service = confirmedDestination else { return "切回本机，保留单独设置。" }
+        guard let service = confirmedDestination else { return "默认改用本机翻译并停用默认 AI，保留单独设置。" }
         return "\(service.model) · \(service.baseURL)\n单独设置不变。"
     }
 
     private var resetMessage: String {
         guard let choice = selectedDefault, let service = catalog.resolve(choice) else {
-            return "翻译和总结将全部切回本机。"
+            return "翻译切回本机，AI 功能停用。"
         }
         return "所有用途改用 \(service.model) · \(service.baseURL)\n仅限本机开关仍有效。"
     }
@@ -128,7 +128,25 @@ struct ModelCenterView: View {
         revision += 1
     }
 
+    private var featuredPairs: [LiveLanguagePair] {
+        var pairs = live.direction.suggestedPacks
+        if !group.automaticLanguage {
+            for pair in LiveLanguagePair.dialoguePairs(partner: group.language, home: live.homeLanguage)
+                where !pairs.contains(pair) { pairs.append(pair) }
+        }
+        return pairs
+    }
+
     @ViewBuilder private var localSections: some View {
+        let pairs = featuredPairs
+        if !pairs.isEmpty {
+            Section {
+                ForEach(pairs, id: \.self) { pair in
+                    ModelAssetRow(library: library, kind: .translation(pair.source, pair.target),
+                                  name: pair.label, revision: revision)
+                }
+            } header: { AudioSectionTitle("双向语言包") }.surfaceRow()
+        }
         Section {
             NavigationLink {
                 LanguageChooser(title: "译文语言", languages: supported, selected: target) { if let value = $0 { target = value } }
@@ -160,12 +178,14 @@ struct ModelCenterView: View {
                 ModelAssetLabel(name: "按语种识别", purpose: "固定语种听译，按地区选择 Apple 语音包。")
             }
         } header: { AudioSectionTitle("本机识别") }.surfaceRow()
-        Section { NavigationLink("系统模型与声音") { SystemModelStatus() } }.surfaceRow()
+        Section { NavigationLink("系统朗读声音") { SystemModelStatus() } }.surfaceRow()
     }
 
     private var suggestedSources: [AppLanguage] {
         var result: [AppLanguage] = []
+        let featured = Set(featuredPairs)
         for language in [live.source, group.language] + AppLanguage.common where language != target && supported.contains(language) {
+            guard !featured.contains(.init(source: language, target: target)) else { continue }
             if !result.contains(language) { result.append(language) }
             if result.count == 5 { break }
         }
@@ -192,7 +212,7 @@ struct ModelCenterView: View {
                     Label("添加提供商", systemImage: AirLiveSymbol.addService.rawValue)
                 }
             } footer: {
-                Text("默认用本机。添加后，翻译和总结可共用。")
+                Text("选择 DeepSeek 或 Kimi，填入 Key 即可。")
             }.surfaceRow()
         } else {
             defaultSection
@@ -236,9 +256,9 @@ struct ModelCenterView: View {
                 HStack(spacing: AudioTheme.itemGap) {
                     VStack(alignment: .leading, spacing: 4) {
                         AudioSectionTitle("默认模型")
-                        Text(verbatim: selectedDefault?.model ?? defaultProvider?.config.model ?? "本机模型")
+                        Text(verbatim: selectedDefault?.model ?? defaultProvider?.config.model ?? "本机翻译")
                             .font(AudioTheme.headline).lineLimit(2).truncationMode(.middle)
-                        Text(verbatim: defaultProvider?.title ?? "Apple 翻译 · Apple 智能")
+                        Text(verbatim: defaultProvider?.title ?? "未设置默认服务")
                             .font(.footnote).foregroundStyle(AudioTheme.secondary)
                     }
                     Spacer(minLength: 2)
@@ -281,7 +301,7 @@ struct ModelCenterView: View {
 
     private var defaultMenu: some View {
         Menu {
-            Button("本机模型") { propose(nil) }
+            Button("本机翻译 · 默认 AI 关闭") { propose(nil) }
             ForEach(catalog.services) { provider in
                 Section(provider.title) {
                     Button("默认 · " + provider.config.model) {
@@ -342,7 +362,7 @@ struct ModelCenterView: View {
                 NavigationLink { ModelUseSelection(use: .summary) } label: {
                     let saved = catalog.choices[.summary].map { catalog.label(for: $0) } ?? ModelUse.summary.localLabel
                     let label = (catalog.followsDefault(.summary) ? "默认 · " : "") + saved
-                    LabeledContent("会议总结", value: preferences.travelLocalOnly ? "仅 Apple 智能" : label)
+                    LabeledContent("AI 助手与会议总结", value: preferences.travelLocalOnly ? "离线停用" : label)
                 }.disabled(preferences.travelLocalOnly)
                 if catalog.overrideCount > 0 {
                     Button("恢复默认") { confirmReset = true }.disabled(!mayChange)
@@ -351,7 +371,7 @@ struct ModelCenterView: View {
                 LabeledContent("按用途设置", value: catalog.overrideCount == 0 ? "全部跟随" : "\(catalog.overrideCount) 项例外")
             }
         } header: { AudioSectionTitle("使用范围") } footer: {
-            if deskLocalOnly { Text("工具仅用本机，可在翻译偏好中修改。") }
+            if deskLocalOnly { Text("翻译页仅用本机，可在翻译偏好中修改。") }
             else if !showAssignments { Text("切换默认模型不影响单独设置。") }
         }.surfaceRow()
     }
@@ -452,12 +472,10 @@ private struct SystemModelStatus: View {
     @State private var voices: [AppLanguage] = []
     @State private var search = ""
     @Environment(\.scenePhase) private var scene
-    @State private var intelligence = ""
     var body: some View {
         let query = LanguageSearch(search)
         let matches = query.languages(in: voices)
         List {
-            if query.isEmpty { Section { LabeledContent("Apple 智能", value: intelligence) }.surfaceRow() }
             if !matches.isEmpty {
                 Section {
                     ForEach(matches) { lang in
@@ -469,7 +487,6 @@ private struct SystemModelStatus: View {
         .languageSearchField($search)
         .task(id: scene) {
             guard scene == .active else { return }
-            intelligence = MeetingSummary.unavailableReason ?? "可用"
             let codes = AVSpeechSynthesisVoice.speechVoices().compactMap { Locale(identifier: $0.language).language.languageCode?.identifier }
             let installed = Set(codes.compactMap(AppLanguage.init(rawValue:)))
             voices = AppLanguage.allCases.filter { installed.contains($0) }

@@ -11,12 +11,17 @@ enum DialoguePlayback: Equatable {
 }
 
 enum VoiceParty: Equatable, Sendable {
-    case wearer, chineseSide, guest(Int), unidentified
+    case wearer, languageSide(AppLanguage), guest(Int), unidentified
+
+    var isLanguageSide: Bool {
+        if case .languageSide = self { return true }
+        return false
+    }
 
     var label: String {
         switch self {
         case .wearer: return "我"
-        case .chineseSide: return "中文发言"
+        case .languageSide(let language): return language.localizedName + "发言"
         case .guest(let index): return "对方 " + String(UnicodeScalar(65 + index)!)
         case .unidentified: return "说话人待确认"
         }
@@ -52,9 +57,9 @@ struct VoiceGallery {
     }
 
     mutating func identify(_ embedding: [Float]?, owner: [[Float]], language: AppLanguage?,
-                           pendingLabels: [VoiceParty] = []) -> VoiceParty {
-        // Without enrollment, Chinese selects the translation direction, not an identity.
-        if owner.isEmpty, language == .chinese { return .chineseSide }
+                           pendingLabels: [VoiceParty] = [], home: AppLanguage = .chinese) -> VoiceParty {
+        // Without enrollment the selected language only determines direction.
+        if owner.isEmpty, language == home { return .languageSide(home) }
         guard let embedding, let vector = Self.unit(embedding) else { return .unidentified }
         let rankings = guests.map { ($0.key, Self.similarity(vector, $0.value)) }.sorted { $0.1 > $1.1 }
         let best = rankings.first?.1 ?? -1
@@ -120,6 +125,7 @@ struct TimedSpeechClip: Sendable {
 }
 
 struct GroupDirection {
+    let home: AppLanguage
     let target: AppLanguage
     let partnerLanguage: AppLanguage
     let nextReplyLanguage: AppLanguage
@@ -127,12 +133,13 @@ struct GroupDirection {
     let automaticHeadphones: Bool
 
     init(source: AppLanguage, partner: AppLanguage, party: VoiceParty, enrolled: Bool, mixed: Bool,
-         device: DialogueDevice = .headphones, automatic: Bool = false) {
-        let outgoing = party == .wearer || party == .chineseSide || (party == .unidentified && source == .chinese)
-        let foreignGuest = automatic && !outgoing && source != .chinese
+         device: DialogueDevice = .headphones, automatic: Bool = false, home: AppLanguage = .chinese) {
+        self.home = home
+        let outgoing = party == .wearer || party.isLanguageSide || (party == .unidentified && source == home)
+        let foreignGuest = automatic && !outgoing && source != home
         partnerLanguage = foreignGuest ? source : partner
         nextReplyLanguage = foreignGuest && !mixed && (!enrolled || party != .unidentified) ? source : partner
-        target = outgoing ? partnerLanguage : .chinese
+        target = outgoing ? partnerLanguage : home
         isOutgoingReply = outgoing && !mixed
         // A poor embedding in an enrolled conversation might actually be the wearer.
         automaticHeadphones = device == .headphones && !outgoing && source == partnerLanguage && !mixed

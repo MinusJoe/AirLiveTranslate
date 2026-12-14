@@ -17,10 +17,13 @@ enum TranslationKind: String, Codable, CaseIterable, Sendable {
 }
 
 enum TranslationScene: String, Codable, CaseIterable, Sendable {
-    case automatic, hotel, dining, rental, airport, shopping, business
+    case automatic, meeting, classroom, transit, hotel, dining, rental, airport, shopping, business
     var title: String {
         switch self {
         case .automatic: "自动"
+        case .meeting: "会议"
+        case .classroom: "课堂"
+        case .transit: "公共交通"
         case .hotel: "酒店"
         case .dining: "餐厅"
         case .rental: "租车"
@@ -32,6 +35,9 @@ enum TranslationScene: String, Codable, CaseIterable, Sendable {
     var symbol: String {
         switch self {
         case .automatic: "wand.and.stars"
+        case .meeting: "person.3"
+        case .classroom: "graduationcap"
+        case .transit: "tram"
         case .hotel: "bed.double"
         case .dining: "fork.knife"
         case .rental: "car"
@@ -47,6 +53,9 @@ enum TranslationScene: String, Codable, CaseIterable, Sendable {
         let pairs: [(String, String)]
         switch self {
         case .automatic: return nil
+        case .meeting: pairs = [("谁负责跟进", "Who will follow up?"), ("截止日期是哪天", "When is the deadline?"), ("请分享会议纪要", "Please share the meeting notes.")]
+        case .classroom: pairs = [("可以再讲一遍吗", "Could you explain that again?"), ("作业什么时候交", "When is the assignment due?"), ("可以举个例子吗", "Could you give an example?")]
+        case .transit: pairs = [("在哪一站换乘", "Which station should I transfer at?"), ("这趟车到机场吗", "Does this go to the airport?"), ("末班车几点发车", "What time is the last departure?")]
         case .hotel: pairs = [("我想办理入住", "I'd like to check in, please."), ("可以延迟退房吗", "Could I have a late checkout?"), ("包含早餐吗", "Is breakfast included?")]
         case .dining: pairs = [("请买单", "Could we have the bill, please?"), ("可以打包吗", "Could I get this to go?"), ("有英文菜单吗", "Do you have a menu in English?")]
         case .rental: pairs = [("我来取车", "I'm here to pick up my rental car."), ("包含保险吗", "Is insurance included?"), ("在哪里还车", "Where should I return the car?")]

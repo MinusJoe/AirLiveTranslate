@@ -95,6 +95,8 @@ final class InterfaceAppearanceTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = TranslationViewModel(defaults: defaults)
+        XCTAssertEqual(model.listeningStyle, .balanced)
+        model.selectListeningStyle(.regular)
         XCTAssertEqual(model.interpretationMode, .live)
         model.lowLatencyEnabled = false
         model.selectInterpretationMode(.simultaneous)
@@ -115,15 +117,40 @@ final class InterfaceAppearanceTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let live = TranslationViewModel(defaults: defaults)
-        XCTAssertFalse(live.automaticSource)
-        live.selectDirection(.automatic(.chinese))
+        XCTAssertTrue(live.automaticSource)
+        live.selectDirection(.automatic(.english))
+        XCTAssertEqual(live.target, .english)
+        XCTAssertEqual(live.direction.destination(for: .english), .chinese)
+        XCTAssertEqual(live.direction.destination(for: .chinese), .english)
         live.dialogue.selectLanguage(nil)
         let restored = TranslationViewModel(defaults: defaults)
-        XCTAssertEqual(restored.direction, .automatic(.chinese))
+        XCTAssertEqual(restored.direction, .automatic(.english))
         XCTAssertTrue(restored.dialogue.automaticLanguage)
         restored.selectLanguagePair(.standard)
         XCTAssertEqual(restored.direction, .fixed(.standard))
         XCTAssertEqual(restored.state, .idle)
+    }
+
+    func testAllListeningStylesShareTheDirectionButKeepSeparateSpeedPreferences() throws {
+        let suite = "DuoWave.styles." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let live = TranslationViewModel(defaults: defaults)
+        live.selectDirection(.automatic(.japanese))
+        for style in [ListeningStyle.fast, .balanced, .accurate, .regular] {
+            live.selectListeningStyle(style)
+            let restored = TranslationViewModel(defaults: defaults)
+            XCTAssertEqual(restored.listeningStyle, style)
+            XCTAssertEqual(restored.direction, .automatic(.japanese))
+            XCTAssertEqual(restored.state, .idle)
+        }
+        XCTAssertEqual(live.interpretationSpeed, .accurate)
+        XCTAssertTrue(live.reserveDialogueAudio())
+        live.selectListeningStyle(.fast)
+        live.selectDirection(.automatic(.english))
+        XCTAssertEqual(live.listeningStyle, .regular)
+        XCTAssertEqual(live.direction, .automatic(.japanese))
+        live.releaseDialogueAudio()
     }
 
     func testSettingsRelaunchRestoresPreferencesWithoutStartingAudio() throws {
@@ -172,6 +199,31 @@ final class InterfaceAppearanceTests: XCTestCase {
         let restored = TranslationViewModel(defaults: defaults)
         XCTAssertTrue(restored.dialogue.automaticLanguage)
         XCTAssertEqual(restored.dialogue.phase, .idle)
+    }
+
+    func testDirectionsShareHomeLanguageWithoutStartingAudio() throws {
+        let suite = "DuoWave.languages." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let live = TranslationViewModel(defaults: defaults)
+        live.dialogue.selectLanguage(.japanese)
+        live.selectHomeLanguage(.japanese)
+        XCTAssertEqual(live.direction, .automatic(.japanese, home: .japanese))
+        XCTAssertEqual(live.dialogue.language, .chinese)
+        let french = try XCTUnwrap(AppLanguage(rawValue: "fr"))
+        live.selectDirection(.automatic(french, home: .japanese))
+        live.dialogue.selectLanguage(.chinese)
+        let next = TranslationViewModel(defaults: defaults)
+        XCTAssertEqual(next.direction.destination(for: french), .japanese)
+        XCTAssertEqual(next.dialogue.homeLanguage, .japanese)
+        XCTAssertEqual(next.dialogue.language, .chinese)
+        XCTAssertEqual(next.state, .idle)
+        XCTAssertFalse(next.dialogueOwnsAudio)
+        let resources = ModelResource.dialogue(partner: .korean, enrollment: false, localTranslation: true, home: french)
+        XCTAssertTrue(resources.contains(.worldSpeech))
+        XCTAssertTrue(resources.contains(.translation(.korean, french)))
+        XCTAssertTrue(resources.contains(.translation(french, .korean)))
+        XCTAssertFalse(resources.contains(.multilingual))
     }
 
     func testFaceToFaceShortcutsAndPrimaryControlFitOneRow() {

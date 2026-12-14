@@ -43,10 +43,9 @@ struct ReadingLine {
     let separate: Bool
 
     init?(original: String, translated: String, speaker: String?, source: AppLanguage?, target: AppLanguage?,
-          time: Date?, note: String? = nil, separate: Bool = false) {
+          time: Date?, note: String? = nil, separate: Bool = false, home: AppLanguage = .chinese) {
         let translation = translated.trimmingCharacters(in: .whitespacesAndNewlines)
-        // In dialogue both sides can be read in Chinese when a Chinese rendering is available.
-        let useOriginal = translation.isEmpty || (speaker != nil && source == .chinese)
+        let useOriginal = translation.isEmpty || (speaker != nil && source == home)
         text = useOriginal ? original.trimmingCharacters(in: .whitespacesAndNewlines) : translation
         guard !text.isEmpty else { return nil }
         self.speaker = speaker
@@ -80,14 +79,14 @@ struct ReadingLine {
         self.init(original: entry.original, translated: entry.translated, speaker: entry.readingSpeaker,
                   source: entry.sourceLanguage, target: entry.translatedLanguage, time: time,
                   note: entry.translationPending ? "翻译中" : nil,
-                  separate: entry.translationPending || entry.separateReadingTurn)
+                  separate: entry.translationPending || entry.separateReadingTurn, home: entry.homeLanguage)
     }
 
     init?(record: MeetingLine) {
         guard !record.replacedInReading else { return nil }
         self.init(original: record.original, translated: record.translated, speaker: record.participant,
                   source: record.sourceLanguage, target: record.targetLanguage, time: record.time,
-                  separate: record.separateReadingTurn)
+                  separate: record.separateReadingTurn, home: record.homeLanguage)
     }
 
     fileprivate func flowsInto(_ next: Self) -> Bool {
@@ -117,7 +116,7 @@ extension DialogueEntry {
     }
 
     var separateReadingTurn: Bool {
-        if isProvisional || (overlapping && !manuallyAssigned) || party == .unidentified || party == .chineseSide { return true }
+        if isProvisional || (overlapping && !manuallyAssigned) || party == .unidentified || party?.isLanguageSide == true { return true }
         switch kind {
         case .heard: return party == nil
         case .typed, .correction: return true

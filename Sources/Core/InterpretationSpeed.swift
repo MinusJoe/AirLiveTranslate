@@ -81,3 +81,38 @@ enum InterpretationSpeed: String, CaseIterable, Identifiable, Sendable {
         }
     }
 }
+
+/// One picker on the listening page. The original translation profiles stay
+/// separate so changing the UI never overwrites a user's selected provider.
+enum ListeningStyle: String, CaseIterable, Identifiable {
+    case regular, fast, balanced, accurate
+    var id: Self { self }
+
+    init(mode: InterpretationMode, speed: InterpretationSpeed) {
+        guard mode == .simultaneous else { self = .regular; return }
+        switch speed {
+        case .fast: self = .fast
+        case .balanced: self = .balanced
+        case .accurate: self = .accurate
+        }
+    }
+
+    var speed: InterpretationSpeed? {
+        switch self {
+        case .regular: nil
+        case .fast: .fast
+        case .balanced: .balanced
+        case .accurate: .accurate
+        }
+    }
+
+    var title: String { speed.map { $0.title + "同传" } ?? "常规听译" }
+    var hint: String {
+        switch self {
+        case .regular: "常规分句，可单独设置快速响应。"
+        case .fast: "更早出字幕和播报，后续可能修订。"
+        case .balanced: "边听边译，兼顾速度和完整度。"
+        case .accurate: "多听一些再翻译，适合会议。"
+        }
+    }
+}

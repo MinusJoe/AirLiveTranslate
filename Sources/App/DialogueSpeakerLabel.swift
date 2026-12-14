@@ -39,7 +39,7 @@ struct DialogueSpeakerLabel: View {
             }
         } else if let partner = entry.partnerLanguage {
             Menu(choice.label) {
-                ForEach([AppLanguage.chinese, partner]) { lang in
+                ForEach([entry.homeLanguage, partner]) { lang in
                     Button("原文是\(lang.name)") { coordinator.assignSpeaker(entry.id, to: choice, source: lang) }
                 }
             }

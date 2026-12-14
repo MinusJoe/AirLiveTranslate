@@ -95,36 +95,104 @@ struct SpeechRegionChooser: View {
 
 struct LiveDirectionSettings: View {
     @ObservedObject var model: TranslationViewModel
+    @EnvironmentObject private var workspace: TranslationWorkspace
+    @Environment(\.dismiss) private var dismiss
     @State private var inputs: [AppLanguage] = []
     @State private var targets: [AppLanguage] = []
+    @State private var search = ""
+    @State private var loading = true
+
+    private var choices: [AppLanguage] {
+        let allowed = Set(targets.filter {
+            model.automaticSource || $0 != model.source || inputs.contains(model.target)
+        })
+        var seen = Set<AppLanguage>()
+        return ([model.target, .chinese, .english] + AppLanguage.common + targets)
+            .filter { allowed.contains($0) && seen.insert($0).inserted }
+    }
 
     var body: some View {
+        let query = LanguageSearch(search)
+        let matches = query.languages(in: choices)
         List {
-            NavigationLink {
-                LanguageChooser(title: "原文语言", languages: inputs.filter { $0 != model.target || targets.contains(model.source) }, selected: model.automaticSource ? nil : model.source,
-                                allowsAutomatic: true) { language in
-                    if let language {
-                        model.selectLanguagePair(LiveLanguagePair(source: language, target: language == model.target ? model.source : model.target))
-                    } else { model.selectDirection(.automatic(model.target)) }
+            if query.isEmpty {
+                Section {
+                    NavigationLink {
+                        LanguageChooser(title: "原文语言", languages: inputs.filter {
+                            $0 != model.target || targets.contains(model.source)
+                        }, selected: model.automaticSource ? nil : model.source, allowsAutomatic: true) { selected in
+                            if let selected {
+                                let target = selected == model.target ? model.source : model.target
+                                model.selectLanguagePair(.init(source: selected, target: target))
+                            } else { model.selectDirection(.automatic(model.target, home: model.homeLanguage)) }
+                        }
+                    } label: {
+                        LabeledContent("原文", value: model.automaticSource ? "自动识别" : model.source.localizedName)
+                    }
+                    if model.automaticSource {
+                        NavigationLink {
+                            LanguageChooser(title: "我的语言", languages: targets, selected: model.homeLanguage) {
+                                if let language = $0 { model.selectHomeLanguage(language) }
+                            }
+                        } label: {
+                            LabeledContent("我的语言", value: model.homeLanguage.localizedName)
+                        }
+                    }
+                    Picker("场景", selection: $workspace.preferences.scene) {
+                        ForEach(TranslationScene.allCases, id: \.self) { option in
+                            Label(option.title, systemImage: option.symbol).tag(option)
+                        }
+                    }
+                } footer: {
+                    Text(model.direction.descriptionText)
+                }.surfaceRow()
+            }
+            Section {
+                if loading && matches.isEmpty {
+                    ProgressView("正在读取语种")
+                } else if matches.isEmpty {
+                    NoLanguageMatches()
                 }
-            } label: { LabeledContent("原文", value: model.automaticSource ? "自动识别" : model.source.localizedName) }
-            NavigationLink {
-                LanguageChooser(title: "译文语言", languages: targets.filter { model.automaticSource || $0 != model.source || inputs.contains(model.target) },
-                                selected: model.target) { language in
-                    guard let language else { return }
-                    let source = model.source == language ? model.target : model.source
-                    model.selectDirection(model.automaticSource ? .automatic(language) : .fixed(LiveLanguagePair(source: source, target: language)))
+                ForEach(matches) { language in
+                    Button {
+                        guard model.canConfigure, choices.contains(language) else { return }
+                        if model.automaticSource { model.selectDirection(.automatic(language, home: model.homeLanguage)) }
+                        else {
+                            let source = model.source == language ? model.target : model.source
+                            model.selectLanguagePair(.init(source: source, target: language))
+                        }
+                        dismiss()
+                    } label: {
+                        HStack {
+                            Text(language.localizedName)
+                            Spacer()
+                            if language == model.target {
+                                Image(airLive: .confirm).foregroundStyle(AudioTheme.accent)
+                            }
+                        }
+                        .frame(minHeight: AudioTheme.touchTarget).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(language == model.target ? .isSelected : [])
                 }
-            } label: { LabeledContent("译成", value: model.target.localizedName) }
+            } header: { AudioSectionTitle("译成") }.surfaceRow()
         }
         .disabled(!model.canConfigure)
         .audioList().navigationTitle("翻译方向").navigationBarTitleDisplayMode(.inline)
-        .task {
-            let variants = await SpeechRecognizer.deviceVariants()
-            let fixed = Set(variants.map(\.language))
+        .languageSearchField($search, prompt: Text("搜索目标语言"))
+        .task(id: model.liveConnection != nil) {
+            loading = true
+            let online = model.liveConnection != nil
+            async let variants = SpeechRecognizer.deviceVariants()
+            let offered: [AppLanguage]
+            if online { offered = AppLanguage.allCases }
+            else { offered = await ModelLibrary.translationLanguages() }
+            let regions = await variants
+            guard !Task.isCancelled, online == (model.liveConnection != nil) else { return }
+            let fixed = Set(regions.map(\.language))
+            targets = offered
             inputs = AppLanguage.allCases.filter { fixed.contains($0) }
-            if model.liveConnection != nil { targets = AppLanguage.allCases }
-            else { targets = await ModelLibrary.translationLanguages() }
+            loading = false
         }
     }
 }

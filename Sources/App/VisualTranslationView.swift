@@ -480,7 +480,7 @@ private struct VisualBlockEditor: View {
     }
 }
 
-private struct VisualStillCamera: UIViewControllerRepresentable {
+struct VisualStillCamera: UIViewControllerRepresentable {
     let result: (Result<Data, Error>) -> Void
 
     func makeUIViewController(context: Context) -> UIImagePickerController {

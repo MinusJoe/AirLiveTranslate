@@ -138,7 +138,7 @@ final class StreamingAdversarialTests: XCTestCase {
     func testPlaybackOmissionsAreReturnedAndRevisionRemovesOnlyItsOwnQueuedSpeech() {
         let firstID = UUID(), secondID = UUID(), thirdID = UUID()
         func job(_ captionID: UUID, _ text: String) -> SpeechJob {
-            SpeechJob(id: UUID(), captionID: captionID, text: text, committedAtUptime: 0,
+            SpeechJob(id: UUID(), captionID: captionID, language: .english, text: text, committedAtUptime: 0,
                       queuedAtUptime: 0, estimatedSeconds: 1)
         }
         var queue = SpeechPlaybackQueue(capacity: 2, durationLimit: 10)
@@ -159,11 +159,11 @@ final class StreamingAdversarialTests: XCTestCase {
 
     func testCongestionCannotSilentlyEvictTheOnlyCorrectionNotice() {
         var queue = SpeechPlaybackQueue(capacity: 2, durationLimit: 10)
-        let notice = SpeechJob(id: UUID(), captionID: nil, text: "An earlier transcript was corrected.",
+        let notice = SpeechJob(id: UUID(), captionID: nil, language: .english, text: "An earlier transcript was corrected.",
                                committedAtUptime: 0, queuedAtUptime: 0, estimatedSeconds: 2)
         _ = queue.append(notice)
         for index in 0..<5 {
-            let ordinary = SpeechJob(id: UUID(), captionID: UUID(), text: "sentence \(index)",
+            let ordinary = SpeechJob(id: UUID(), captionID: UUID(), language: .english, text: "sentence \(index)",
                                      committedAtUptime: Double(index), queuedAtUptime: Double(index),
                                      estimatedSeconds: 1)
             _ = queue.append(ordinary)

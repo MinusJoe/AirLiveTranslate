@@ -2,6 +2,40 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class GroupSpeechTests: XCTestCase {
+    func testTwoNonChineseLanguagesKeepTheirSidesAcrossCorrectionsAndGuestChanges() throws {
+        let french = try XCTUnwrap(AppLanguage(rawValue: "fr"))
+        var gallery = VoiceGallery()
+        let party = gallery.identify(nil, owner: [], language: .japanese, home: .japanese)
+        XCTAssertEqual(party, .languageSide(.japanese))
+        let outgoing = GroupDirection(source: .japanese, partner: french, party: party, enrolled: false,
+                                      mixed: false, home: .japanese)
+        XCTAssertEqual(outgoing.target, french)
+        XCTAssertFalse(outgoing.automaticHeadphones)
+        var transcript = DialogueTranscript(existing: [])
+        let id = transcript.addSpoken(.init(text: "一泊", source: .japanese, embedding: nil, mixed: false),
+                                      translation: "Une nuit", party: party, direction: outgoing, partner: french)
+        XCTAssertEqual(transcript.editorForCorrection(of: id)?.homeLanguage, .japanese)
+        XCTAssertTrue(transcript.recordCorrection(of: id, original: "二泊", translated: "Deux nuits"))
+        let edited = try XCTUnwrap(transcript.entries.last)
+        XCTAssertEqual(edited.sourceLanguage, .japanese)
+        XCTAssertEqual(ReadingLine(entry: edited, time: nil)?.text, "二泊")
+        let counter = CounterText(edited, fallbackPartner: .english)
+        XCTAssertEqual(counter.home, .japanese)
+        XCTAssertEqual(counter.homeText, "二泊")
+        XCTAssertEqual(counter.foreign, "Deux nuits")
+        let incoming = GroupDirection(source: .korean, partner: french, party: .guest(0), enrolled: false,
+                                      mixed: false, automatic: true, home: .japanese)
+        XCTAssertEqual(incoming.nextReplyLanguage, .korean)
+        XCTAssertTrue(incoming.automaticHeadphones)
+        let next = transcript.addSpoken(.init(text: "네", source: .korean, embedding: nil, mixed: false),
+                                        translation: "はい", party: .guest(0), direction: incoming, partner: .korean)
+        let reassigned = try XCTUnwrap(transcript.reassign(next, to: .guest(1), source: .korean, translation: "はい"))
+        XCTAssertEqual(reassigned.translatedLanguage, .japanese)
+        XCTAssertEqual(reassigned.playback(in: .headphones), .earpiece(.japanese))
+        XCTAssertTrue(reassigned.mayAutoPlayAfterAssignment(on: .headphones))
+        XCTAssertEqual(DialogueQuestion.slower.phrase(in: .chinese), "请慢一点")
+    }
+
     func testExtendedLanguageTagsUseTheDetectedTokenAndLogProbability() throws {
         for code in ["fr", "es", "de", "ar", "th", "vi", "sw"] {
             let lang = try XCTUnwrap(AppLanguage(rawValue: code))
@@ -90,7 +124,7 @@ final class GroupSpeechTests: XCTestCase {
         var gallery = VoiceGallery()
         XCTAssertNil(VoiceGallery.unit([.nan]))
         XCTAssertNil(VoiceGallery.unit([Float](repeating: 0, count: 256)))
-        XCTAssertEqual(gallery.identify(nil, owner: [], language: .chinese), .chineseSide)
+        XCTAssertEqual(gallery.identify(nil, owner: [], language: .chinese), .languageSide(.chinese))
         XCTAssertEqual(gallery.identify(nil, owner: [voice(0)], language: .chinese), .unidentified)
         _ = gallery.identify(voice(1), owner: [voice(0)], language: .english)
         var tied = voice(0)

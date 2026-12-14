@@ -8,7 +8,7 @@ struct ConversationView: View {
     @ObservedObject var coordinator: DialogueCoordinator
     @ObservedObject private var reply: ConversationReplyModel
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.dismiss) private var dismiss
+    @Binding var page: ListeningPage
     @State private var pendingStart: DialogueCoordinator.StartRequest?
     @State private var localPartnerLanguages: [AppLanguage] = []
     @State private var confirmEnroll = false
@@ -23,66 +23,32 @@ struct ConversationView: View {
     @State private var followsLive = true
     @AppStorage(TranscriptLayout.preferenceKey) private var readingLayout: TranscriptLayout = .article
 
-    init(model: TranslationViewModel) {
+    init(model: TranslationViewModel, page: Binding<ListeningPage>) {
+        _page = page
         listener = model
         coordinator = model.dialogue
         reply = model.dialogue.reply
     }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if let editor = coordinator.editor {
-                    DialogueEntryEditor(editor: editor, busy: reply.phase != .idle, message: reply.message,
-                                        submit: { coordinator.submitEditor(editor.id, text: $0) },
-                                        cancel: { coordinator.cancelEditor(editor.id) }).id(editor.id)
-                } else if showingCounter && !coordinator.realtimeBusy {
-                    CounterDisplayView(coordinator: coordinator, returnToList: { showingCounter = false },
-                                       toggleCapture: toggleCapture)
-                } else {
-                    VStack(spacing: 4) {
-                        if !typeSize.isAccessibilitySize { conversationOptions }
-                        if coordinator.realtimeBusy {
-                            liveTranscript
-                        } else {
-                            transcript
-                        }
-                    }
-                    .safeAreaInset(edge: .bottom, spacing: 0) { controls }
+        Group {
+            if let editor = coordinator.editor {
+                DialogueEntryEditor(editor: editor, busy: reply.phase != .idle, message: reply.message,
+                                    submit: { coordinator.submitEditor(editor.id, text: $0) },
+                                    cancel: { coordinator.cancelEditor(editor.id) }).id(editor.id)
+            } else if showingCounter && !coordinator.realtimeBusy {
+                CounterDisplayView(coordinator: coordinator, returnToList: { showingCounter = false },
+                                   toggleCapture: toggleCapture)
+            } else {
+                VStack(spacing: 0) {
+                    conversationHeader.padding(.horizontal, AudioTheme.pageInset).padding(.top, 2)
+                    if !typeSize.isAccessibilitySize { conversationOptions }
+                    if coordinator.realtimeBusy { liveTranscript } else { transcript }
                 }
+                .safeAreaInset(edge: .bottom, spacing: 0) { controls }
             }
-            .navigationTitle("面对面对话").navigationBarTitleDisplayMode(.inline)
-            .toolbar(showingCounter && !coordinator.realtimeBusy ? .hidden : .visible, for: .navigationBar)
-            .toolbar {
-                if coordinator.editor == nil {
-                    ToolbarItem(placement: .topBarLeading) {
-                        ListeningNotesMenu(notebook: coordinator.realtimeBusy ? listener.notebook : coordinator.notebook,
-                                           showQuestions: { openNotebook = coordinator.realtimeBusy ? listener.notebook : coordinator.notebook },
-                                           showMinutes: { notes = coordinator.realtimeBusy ? listener.minutesForReview : coordinator.minutesForReview }) {
-                            Image(airLive: .minutes)
-                        }
-                    }
-                    ToolbarItem(placement: .topBarLeading) {
-                        Menu {
-                            Toggle("回复建议", isOn: $suggestionsEnabled)
-                            Picker("场景", selection: $workspace.preferences.scene) {
-                                ForEach(TranslationScene.allCases, id: \.self) { scene in
-                                    Label(scene.title, systemImage: scene.symbol).tag(scene)
-                                }
-                            }
-                        } label: { Label("对话场景", systemImage: workspace.preferences.scene.symbol) }
-                    }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button { showingCounter = true } label: {
-                            Label("柜台展示", systemImage: AirLiveSymbol.counter.rawValue)
-                        }.labelStyle(.iconOnly).disabled(coordinator.realtimeBusy)
-                        .accessibilityLabel("柜台双向展示").accessibilityHint("手机平放，对面读外语，你读中文。")
-                    }
-                    ToolbarItem(placement: .confirmationAction) { Button("返回") { dismiss() } }
-                }
-            }
-            .audioPage()
         }
+        .audioPage()
         .onAppear { coordinator.open() }
         .task { localPartnerLanguages = await ModelLibrary.translationLanguages() }
         .audioSheet(item: $notes) { snapshot in
@@ -92,7 +58,6 @@ struct ConversationView: View {
             ListeningNotebookView(notebook: notebook, scene: workspace.preferences.scene)
         }
         .audioSheet(item: $repair) { item in CaptionRepairView(selection: item, workspace: workspace) }
-        .interactiveDismissDisabled(coordinator.editor != nil)
         .actionPrompt(item: $pendingStart) { request in
             let replace = PromptAction("新对话", .newConversation, destructive: true) {
                 coordinator.start(approved: request.profile, replacing: request.replacing)
@@ -123,56 +88,84 @@ struct ConversationView: View {
                       action: "删除", icon: .trash, destructive: true) { coordinator.removeVoiceprint() }
     }
 
-    private var conversationOptions: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            TranscriptToolsRow(layout: $readingLayout) {
-                NavigationLink {
-                    let languages = listener.modelPreferences.remote(for: .dialogue) == nil ? localPartnerLanguages : AppLanguage.allCases
-                    LanguageChooser(title: "对方的语言", languages: languages.filter { $0 != .chinese },
-                                    selected: coordinator.automaticLanguage ? nil : coordinator.language,
-                                    allowsAutomatic: true, choose: coordinator.selectLanguage)
-                } label: {
-                    Label(coordinator.automaticLanguage ? "自动识别" : coordinator.language.localizedName,
-                          systemImage: AirLiveSymbol.speakerChoice.rawValue)
-                        .transcriptToolFont()
-                        .frame(minHeight: 44)
-                }.disabled(!coordinator.canConfigureDialogue)
-            } tool: {
-                Menu {
-                    Button(coordinator.enrolled ? "重新登记我的声音" : "登记我的声音") { additionalSample = false; confirmEnroll = true }
-                        .disabled(!coordinator.canConfigureDialogue)
-                    if coordinator.enrolled {
-                        Button("补录另一种语言") { additionalSample = true; confirmEnroll = true }
-                            .disabled(!coordinator.canConfigureDialogue)
-                        Button("删除我的声纹", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) { confirmDelete = true }
-                            .disabled(coordinator.phase != .idle)
-                    }
-                } label: {
-                    Label(coordinator.enrolled ? "已登记声纹" : "我的声纹", systemImage: AirLiveSymbol.voiceprint.rawValue)
-                        .transcriptToolFont().frame(minHeight: 44)
-                }
+    private var conversationHeader: some View {
+        HStack(spacing: AudioTheme.itemGap) {
+            DialogueMark().frame(width: 28, height: 28)
+            if typeSize < .xxLarge {
+                Text(verbatim: "DuoWave").font(.title3.weight(.semibold)).lineLimit(1)
+            }
+            Spacer(minLength: 0)
+            ListeningNotesMenu(notebook: coordinator.realtimeBusy ? listener.notebook : coordinator.notebook,
+                               showQuestions: { openNotebook = coordinator.realtimeBusy ? listener.notebook : coordinator.notebook },
+                               showMinutes: { notes = coordinator.realtimeBusy ? listener.minutesForReview : coordinator.minutesForReview }) {
+                Image(airLive: .minutes).audioToolIcon()
             }
             if !coordinator.realtimeBusy {
-                AdaptiveRow {
-                    if coordinator.automaticLanguage {
-                        Text("中文回复译成 \(coordinator.language.name)").font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                Button { showingCounter = true } label: { Image(airLive: .counter).audioToolIcon() }
+                    .accessibilityLabel("柜台双向展示")
+                Menu {
+                    devicePicker.pickerStyle(.menu)
+                    Picker("场景", selection: $workspace.preferences.scene) {
+                        ForEach(TranslationScene.allCases, id: \.self) { scene in
+                            Label(scene.title, systemImage: scene.symbol).tag(scene)
+                        }
+                    }.pickerStyle(.menu)
+                    Toggle("回复建议", isOn: $suggestionsEnabled)
+                    Menu("我的声纹", systemImage: AirLiveSymbol.voiceprint.rawValue) {
+                        Button(coordinator.enrolled ? "重新登记" : "登记声音") { additionalSample = false; confirmEnroll = true }
+                        if coordinator.enrolled {
+                            Button("补录另一种语言") { additionalSample = true; confirmEnroll = true }
+                            Button("删除声纹", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) { confirmDelete = true }
+                        }
+                    }.disabled(!coordinator.canConfigureDialogue)
+                } label: { Image(airLive: .more).audioToolIcon() }
+                    .accessibilityLabel("对话选项")
+            }
+        }.foregroundStyle(AudioTheme.text).buttonStyle(.plain)
+    }
+
+    private var languages: [AppLanguage] {
+        listener.modelPreferences.remote(for: .dialogue) == nil ? localPartnerLanguages : AppLanguage.allCases
+    }
+
+    private var conversationOptions: some View {
+        VStack(spacing: 0) {
+            ListeningTabs(selection: $page)
+            if !coordinator.realtimeBusy {
+                TranscriptToolsRow(layout: $readingLayout) {
+                    HStack(spacing: 6) {
+                        NavigationLink {
+                            LanguageChooser(title: "我的语言", languages: languages, selected: listener.homeLanguage) {
+                                if let language = $0 { listener.selectHomeLanguage(language) }
+                            }.toolbar(.visible, for: .navigationBar)
+                        } label: {
+                            Text(listener.homeLanguage.localizedName).frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityLabel("我的语言，" + listener.homeLanguage.localizedName)
+                        Image(systemName: "arrow.left.arrow.right").foregroundStyle(AudioTheme.secondary)
+                        NavigationLink {
+                            LanguageChooser(title: "对方的语言", languages: languages.filter { $0 != listener.homeLanguage },
+                                            selected: coordinator.automaticLanguage ? nil : coordinator.language,
+                                            allowsAutomatic: true, choose: coordinator.selectLanguage)
+                                .toolbar(.visible, for: .navigationBar)
+                        } label: {
+                            Text(coordinator.automaticLanguage && coordinator.phase == .idle ? "自动识别" : coordinator.language.localizedName)
+                                .foregroundStyle(AudioTheme.accent).frame(minWidth: 44, minHeight: 44)
+                        }
+                        .accessibilityHint("选择对方语言或自动识别")
                     }
+                    .buttonStyle(.plain).transcriptToolFont(.semibold)
+                    .disabled(!coordinator.canConfigureDialogue)
+                } tool: {
                     if coordinator.phase == .idle {
                         TranslationRouteMenu(services: listener.modelPreferences, tool: .dialogue,
-                                             enabled: listener.canChangeSharedModel)
+                                             enabled: listener.canChangeSharedModel, iconOnly: true)
                     } else if coordinator.phase == .capturing, coordinator.device == .headphones, !coordinator.guestOptions.isEmpty {
                         speakerFocusMenu
                     }
                 }
-                if typeSize.isAccessibilitySize {
-                    devicePicker.pickerStyle(.menu)
-                } else {
-                    GlassChoiceBar("对话设备", selection: Binding(get: { coordinator.devicePreference },
-                                                               set: coordinator.selectDevice), choices: deviceChoices)
-                        .disabled(!coordinator.canAct)
-                }
             }
-        }.padding(.horizontal, typeSize.isAccessibilitySize ? 0 : 20)
+        }.padding(.horizontal, typeSize.isAccessibilitySize ? 0 : AudioTheme.pageInset)
     }
 
     private var speakerFocusMenu: some View {
@@ -217,10 +210,10 @@ struct ConversationView: View {
                     if coordinator.entries.isEmpty {
                         VStack(spacing: 12) {
                             Image(airLive: .participants).font(.title2).foregroundStyle(AudioTheme.accent)
-                            Text(coordinator.automaticLanguage ? "自动识别对方语言" : "中文 ⇄ \(coordinator.language.name)").font(AudioTheme.headline)
+                            Text(coordinator.automaticLanguage ? "先说话，自动识别对方语言" : "轮流说话即可").font(AudioTheme.headline)
                             Text(coordinator.playbackDevice == .phone
-                                 ? "把手机放在你们之间。双方译文显示在这里，点喇叭就能用手机播放。"
-                                 : "你说的话点喇叭才会外放，对方的中文译音自动送到耳机。")
+                                 ? "手机放在中间，点喇叭播放译文。"
+                                 : "对方的译音送到耳机，你的译文点按外放。")
                                 .font(.subheadline).foregroundStyle(AudioTheme.secondary)
                         }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 34)
                     }

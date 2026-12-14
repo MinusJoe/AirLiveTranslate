@@ -45,6 +45,7 @@ struct TravelPhrase: Identifiable, Codable, Equatable, Sendable {
     static func bundled(for language: AppLanguage) -> [TravelPhrase] {
         let phrases: [String]
         switch language {
+        case .chinese: phrases = sources
         case .english:
             phrases = ["I'd like to check in.", "Is breakfast included in the rate?", "What time is check-out?",
                        "How much is the deposit?", "Please take me to this address.", "Where can I collect my luggage?",

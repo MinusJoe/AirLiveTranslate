@@ -1,30 +1,10 @@
 import Foundation
-import FoundationModels
 import Translation
-
-@Generable
-private struct OnDeviceCaptionRepair {
-    @Guide(description: "The one reviewed source line in its original language. Preserve all factual details. Copy the input verbatim when uncertain.")
-    let original: String
-    @Guide(description: "A faithful translation of just that source line, without extra context, alternatives or explanations.")
-    let translated: String
-}
 
 /// No recording, journal, speech queue or view-model access. The caller owns
 /// confirmation and may discard any candidate after checking its source revision.
 @MainActor
 enum CaptionRepairService {
-    static var localCorrectionAvailable: Bool {
-        if case .available = SystemLanguageModel.default.availability { return true }
-        return false
-    }
-
-    static func supportsLocalCorrection(source: AppLanguage, target: AppLanguage) -> Bool {
-        let model = SystemLanguageModel.default
-        return localCorrectionAvailable && model.supportsLocale(Locale(identifier: source.rawValue)) &&
-            model.supportsLocale(Locale(identifier: target.rawValue))
-    }
-
     static func propose(_ request: CaptionRepairRequest, profile: TranslationProfile,
                         use: ModelUse = .live) async throws -> CaptionRepairCandidate {
         try Task.checkCancellation()
@@ -39,14 +19,8 @@ enum CaptionRepairService {
             try Task.checkCancellation()
             return proposal
         }
-        if request.mode == .correct {
-            guard supportsLocalCorrection(source: request.source, target: request.target) else {
-                throw PipelineError.message("本机 Apple 智能暂不可用于这组语言。可选只重译、手动改字或其他模型。")
-            }
-            let model = LanguageModelSession(instructions: plan.instructions)
-            let answer = try await model.respond(to: plan.encodedInput(), generating: OnDeviceCaptionRepair.self)
-            try Task.checkCancellation()
-            return try plan.candidate(original: answer.content.original, translated: answer.content.translated)
+        guard request.mode != .correct else {
+            throw PipelineError.message("AI 纠错需要指定模型，也可用本机翻译包重译。")
         }
         return try await translateLocally(plan)
     }

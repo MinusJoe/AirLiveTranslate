@@ -18,6 +18,7 @@ final class TravelPreparation: ObservableObject {
     private var requestedPair: UUID?
     private var token = UUID()
     private var current: AppLanguage?
+    private var home: AppLanguage = .chinese
     private var currentPlace: String?
     private var needsDialogue = false
     private var selectedPreset: WhisperPreset = .base
@@ -25,18 +26,20 @@ final class TravelPreparation: ObservableObject {
 
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
 
-    func matches(place: TravelDestination, language: AppLanguage, dialogue: Bool, preset: WhisperPreset) -> Bool {
-        !checking && current == language && currentPlace == place.id && dialogue == needsDialogue &&
+    func matches(place: TravelDestination, language: AppLanguage, dialogue: Bool, preset: WhisperPreset, home: AppLanguage) -> Bool {
+        !checking && self.home == home && current == language && currentPlace == place.id && dialogue == needsDialogue &&
             selectedPreset == preset && !resources.isEmpty
     }
 
     static func requirements(language: AppLanguage, variant: SpeechVariant?, preset: WhisperPreset,
-                             dialogue: Bool) -> [ModelResource] {
-        var kinds: [ModelResource] = [.translation(language, .chinese), .translation(.chinese, language)]
+                             dialogue: Bool, home: AppLanguage = .chinese) -> [ModelResource] {
+        var kinds: [ModelResource] = LiveLanguagePair.dialoguePairs(partner: language, home: home).map {
+            .translation($0.source, $0.target)
+        }
         if let variant, variant.language == language { kinds.append(.speech(variant)) }
         else { kinds.append(.whisper(preset)) }
         if dialogue {
-            for next in ModelResource.dialogue(partner: language, enrollment: false, localTranslation: true)
+            for next in ModelResource.dialogue(partner: language, enrollment: false, localTranslation: true, home: home)
                 where !kinds.contains(next) { kinds.append(next) }
         }
         return kinds
@@ -50,6 +53,7 @@ final class TravelPreparation: ObservableObject {
         let id = token
         checking = true
         current = language
+        home = model.homeLanguage
         currentPlace = place.id
         needsDialogue = dialogue
         selectedPreset = model.speechPreset
@@ -64,7 +68,7 @@ final class TravelPreparation: ObservableObject {
         let variants = await SpeechRecognizer.availableVariants(for: language)
         guard !Task.isCancelled, token == id else { return }
         variant = place.variant(for: language, available: variants)
-        resources = Self.requirements(language: language, variant: variant, preset: selectedPreset, dialogue: dialogue)
+        resources = Self.requirements(language: language, variant: variant, preset: selectedPreset, dialogue: dialogue, home: home)
         await model.modelLibrary.refresh(resources)
     }
 
@@ -83,7 +87,7 @@ final class TravelPreparation: ObservableObject {
 
     func prepare(model: TranslationViewModel, rates: ConversionStore, currency: String, cacheRates: Bool) {
         guard !busy, !checking, !resources.isEmpty, model.canConfigure,
-              let language = current, selectedPreset == model.speechPreset else { return }
+              let language = current, home == model.homeLanguage, selectedPreset == model.speechPreset else { return }
         let id = UUID()
         token = id
         busy = true
@@ -209,22 +213,22 @@ struct TravelPackView: View {
         TravelDestination.places.first { $0.id == destination } ?? TravelDestination.places[0]
     }
     private var language: AppLanguage {
-        if let selected = AppLanguage(rawValue: languageCode), selected != .chinese { return selected }
-        return place.language
+        if let selected = AppLanguage(rawValue: languageCode), selected != listener.homeLanguage { return selected }
+        return place.language == listener.homeLanguage ? (listener.homeLanguage == .english ? .chinese : .english) : place.language
     }
     private var currency: String { ReferenceCurrency.codes.contains(currencyOverride) ? currencyOverride : place.currency }
     private var ready: Int { prep.resources.filter { library.states[$0] == .installed }.count }
     private var requestID: String {
-        [place.id, language.rawValue, String(withDialogue), listener.speechPreset.rawValue, String(revision)].joined(separator: "|")
+        [place.id, language.rawValue, listener.homeLanguage.rawValue, String(withDialogue), listener.speechPreset.rawValue, String(revision)].joined(separator: "|")
     }
     private var canPrepare: Bool {
         !prep.busy && listener.canConfigure && !workspace.working &&
-            prep.matches(place: place, language: language, dialogue: withDialogue, preset: listener.speechPreset)
+            prep.matches(place: place, language: language, dialogue: withDialogue, preset: listener.speechPreset, home: listener.homeLanguage)
     }
     private var canApply: Bool { canPrepare && ready == prep.resources.count }
 
     private var missingVoices: [AppLanguage] {
-        [language, .chinese].filter { AVSpeechSynthesisVoice(language: $0.speechLocale) == nil }
+        [language, listener.homeLanguage].filter { AVSpeechSynthesisVoice(language: $0.speechLocale) == nil }
     }
 
     var body: some View {
@@ -239,7 +243,7 @@ struct TravelPackView: View {
                     ForEach(TravelDestination.places) { value in Text(value.title).tag(value.id) }
                 }
                 NavigationLink {
-                    LanguageChooser(title: "当地语种", languages: AppLanguage.allCases.filter { $0 != .chinese },
+                    LanguageChooser(title: "当地语种", languages: AppLanguage.allCases.filter { $0 != listener.homeLanguage },
                                     selected: language) { choice in languageCode = choice?.rawValue ?? "" }
                 } label: { LabeledContent("当地语种", value: language.localizedName) }
                 Picker("当地货币", selection: Binding(get: { currency }, set: { currencyOverride = $0 })) {
@@ -285,7 +289,7 @@ struct TravelPackView: View {
             } header: {
                 Text(services.travelLocalOnly ? "仅限本机 · 已启用" : "旅行离线模式")
             } footer: {
-                Text("应用后，听译和文字翻译以中文为目标。\(withDialogue ? "面对面使用所选语种。" : "面对面语种保持不变。")翻译和会议模型只用本机，保留提供商配置。关闭后恢复模型分配，不改回语种。")
+                Text("听译和文字翻译将译成\(listener.homeLanguage.localizedName)。关闭离线模式后恢复模型分配。")
             }.surfaceRow()
             Section {
                 NavigationLink("行程卡 · 机票与住宿") { TravelCardView(destination: place.title, code: place.id) }
@@ -324,12 +328,12 @@ struct TravelPackView: View {
             workspace.resetContext()
             listener.liveInput = .microphone
             if let variant = prep.variant {
-                listener.selectDirection(.fixed(.init(source: language, target: .chinese)))
+                listener.selectDirection(.fixed(.init(source: language, target: listener.homeLanguage)))
                 listener.sourceVariant = variant
-            } else { listener.selectDirection(.automatic(.chinese)) }
+            } else { listener.selectDirection(.automatic(listener.homeLanguage, home: listener.homeLanguage)) }
             if withDialogue { listener.dialogue.selectLanguage(language) }
             workspace.source = language
-            workspace.target = .chinese
+            workspace.target = listener.homeLanguage
             notice = "已启用旅行离线模式。使用本机资源，不会自动打开麦克风。"
         } catch { notice = error.localizedDescription }
     }
@@ -341,10 +345,12 @@ private struct TravelPhraseList: View {
     let language: AppLanguage
     var body: some View {
         List {
-            if phrases.isEmpty { Text("请先准备双向翻译包和随身短语。").surfaceRow() }
+            if phrases.isEmpty { Text("此语种的短语需要中文到当地语种的翻译包。").surfaceRow() }
             ForEach(phrases) { phrase in
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(phrase.chinese).font(.footnote).foregroundStyle(.secondary)
+                    if phrase.chinese != phrase.foreign {
+                        Text(phrase.chinese).font(.footnote).foregroundStyle(.secondary)
+                    }
                     Text(phrase.foreign).captionLine().textSelection(.enabled)
                     PronunciationButton(workspace: workspace, text: phrase.foreign, language: language,
                                         label: "朗读", showTitle: true)

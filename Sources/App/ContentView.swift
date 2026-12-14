@@ -1,12 +1,23 @@
 import SwiftUI
 import Translation
 
-private enum ListeningPage: Hashable {
-    case live, simultaneous, conversation
+enum ListeningPage: Hashable {
+    case listening, conversation
+}
+
+struct ListeningTabs: View {
+    @Binding var selection: ListeningPage
+
+    var body: some View {
+        GlassChoiceBar("听译页面", selection: $selection, labelStyle: .subheadline, choices: [
+            GlassChoice(id: .listening, title: "听译"),
+            GlassChoice(id: .conversation, title: "面对面")
+        ])
+    }
 }
 
 private enum AirLiveSection: Hashable {
-    case listen, translate, records, models
+    case listen, translate, tools, models
 }
 
 /// A tap starts only the selected route, even when preparation takes time.
@@ -39,27 +50,37 @@ struct ContentView: View {
     @State private var pendingStart: ListeningStart?
     @State private var askSkip = false
     @State private var showConversation = false
-    @State private var pendingMode: InterpretationMode?
+    @State private var showDirection = false
     @State private var startAfterPreparation = false
     @State private var followsTranscript = true
     @AppStorage(TranscriptLayout.preferenceKey) private var readingLayout: TranscriptLayout = .article
 
+    private var listeningContent: some View {
+        VStack(spacing: 0) {
+            brandBar.padding(.horizontal, AudioTheme.pageInset).padding(.top, 2)
+            if !typeSize.isAccessibilitySize {
+                modeAndRoute.padding(.horizontal, AudioTheme.pageInset)
+                if model.isBusy || model.state == .failed { statusNotice }
+            }
+            if !typeSize.isAccessibilitySize && model.captions.isEmpty && model.draft.isEmpty {
+                ScrollView { emptyState }
+                    .defaultScrollAnchor(.center, for: .alignment)
+                    .frame(maxWidth: .infinity)
+            } else { transcript }
+        }
+        .audioPage()
+        .safeAreaInset(edge: .bottom, spacing: 0) { controls }
+    }
+
     private var listeningRoot: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                brandBar.padding(.horizontal, AudioTheme.pageInset).padding(.top, 2)
-                if !typeSize.isAccessibilitySize {
-                    modeAndRoute.padding(.horizontal, AudioTheme.pageInset)
-                    if model.isBusy || model.state == .failed { statusNotice }
+            Group {
+                if showConversation {
+                    ConversationView(model: model, page: listeningPage)
+                } else {
+                    listeningContent
                 }
-                if !typeSize.isAccessibilitySize && model.captions.isEmpty && model.draft.isEmpty {
-                    ScrollView { emptyState }
-                        .defaultScrollAnchor(.center, for: .alignment)
-                        .frame(maxWidth: .infinity)
-                } else { transcript }
             }
-            .audioPage()
-            .safeAreaInset(edge: .bottom, spacing: 0) { controls }
             .toolbar(.hidden, for: .navigationBar)
             .navigationDestination(isPresented: $showSettings) {
                 SettingsView(model: model, showOriginal: $showOriginal, highlightInformation: $highlightInformation)
@@ -77,17 +98,8 @@ struct ContentView: View {
             .audioSheet(item: $meetingSheet) { meeting in
                 MeetingMinutesView(minutes: meeting, listening: model.isRunning || model.isBusy || model.dialogueOwnsAudio, savedSummary: $savedSummary)
             }
-            .audioSheet(isPresented: $showConversation) {
-                ConversationView(model: model)
-            }
-            .actionPrompt(item: $pendingMode) { mode in
-                ActionPrompt("切换到\(mode.title)？", message: "当前听译会暂停。",
-                             primary: PromptAction("切换", .replace) {
-                    guard !model.dialogueOwnsAudio else { return }
-                    startAfterPreparation = false
-                    model.stop()
-                    model.selectInterpretationMode(mode)
-                })
+            .navigationDestination(isPresented: $showDirection) {
+                LiveDirectionSettings(model: model).toolbar(.visible, for: .navigationBar)
             }
             .audioSheet(isPresented: $showUpdate) {
                 NavigationStack {
@@ -115,8 +127,8 @@ struct ContentView: View {
             Tab("翻译", systemImage: AirLiveSymbol.translate.rawValue, value: AirLiveSection.translate) {
                 NavigationStack { TranslationDeskView(workspace: workspace) }
             }
-            Tab("记录", systemImage: AirLiveSymbol.records.rawValue, value: AirLiveSection.records) {
-                NavigationStack { TranslationHistoryView(workspace: workspace) }
+            Tab("工具", systemImage: AirLiveSymbol.tools.rawValue, value: AirLiveSection.tools) {
+                NavigationStack { TravelToolsView(workspace: workspace) }
             }
             Tab("模型", systemImage: AirLiveSymbol.models.rawValue, value: AirLiveSection.models) {
                 NavigationStack { ModelCenterDestination(showServices: true) }
@@ -168,7 +180,7 @@ struct ContentView: View {
     private var canOfferUpdate: Bool {
         scenePhase == .active && model.canConfigure && (model.state == .idle || model.state == .paused)
             && section == .listen && !showSettings && !showCatchUp && !showConversation && !showUpdate
-            && meetingSheet == nil && repair == nil && pendingMode == nil && !showNotebook
+            && meetingSheet == nil && repair == nil && !showDirection && !showNotebook
             && !askEnd && !askSkip && !startAfterPreparation
     }
 
@@ -201,17 +213,23 @@ struct ContentView: View {
 
     private var modeAndRoute: some View {
         VStack(spacing: 0) {
-            GlassChoiceBar("听译页面", selection: listeningPage, labelStyle: .subheadline, choices: [
-                GlassChoice(id: .live, title: "实时听译"),
-                GlassChoice(id: .simultaneous, title: "同声传译"),
-                GlassChoice(id: .conversation, title: "面对面对话")
-            ])
+            ListeningTabs(selection: listeningPage)
             TranscriptToolsRow(layout: $readingLayout) {
-                HStack(spacing: 6) {
-                    Text(model.sourceLabel)
-                    Image(airLive: .languageDirection).foregroundStyle(AudioTheme.secondary)
-                    Text(model.target.name)
-                }.transcriptToolFont(.semibold)
+                Button { showDirection = true } label: {
+                    HStack(spacing: 5) {
+                        Text(model.isBidirectional ? model.homeLanguage.localizedName : model.sourceLabel)
+                        Image(systemName: model.isBidirectional ? "arrow.left.arrow.right" : AirLiveSymbol.languageDirection.rawValue)
+                            .foregroundStyle(AudioTheme.secondary)
+                        Text(model.target.localizedName).foregroundStyle(AudioTheme.accent)
+                        if model.canConfigure { Image(systemName: "chevron.down").font(.caption2) }
+                    }
+                    .transcriptToolFont(.semibold)
+                    .frame(minHeight: AudioTheme.touchTarget).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).disabled(!model.canConfigure)
+                .accessibilityLabel("翻译方向")
+                .accessibilityValue(model.direction.descriptionText)
+                .accessibilityHint("暂停后可更换语种和场景")
             } tool: {
                 if model.liveInput == .appPlayback {
                     Label("App 音频", systemImage: AirLiveSymbol.appAudio.rawValue)
@@ -240,16 +258,8 @@ struct ContentView: View {
     }
 
     private var listeningPage: Binding<ListeningPage> {
-        Binding(get: {
-            if showConversation { return .conversation }
-            return model.interpretationMode == .simultaneous ? .simultaneous : .live
-        }, set: { page in
-            if page == .conversation { showConversation = true; return }
-            let mode: InterpretationMode = page == .simultaneous ? .simultaneous : .live
-            guard mode != model.interpretationMode else { return }
-            if model.dialogueOwnsAudio { showConversation = true }
-            else if model.canConfigure { model.selectInterpretationMode(mode) }
-            else { pendingMode = mode }
+        Binding(get: { showConversation ? .conversation : .listening }, set: { page in
+            showConversation = page == .conversation
         })
     }
 
@@ -343,8 +353,7 @@ struct ContentView: View {
             if readingLayout == .article && model.hasEarlierReading {
                 Button("完整记录") { meetingSheet = model.minutesForReview }
             }
-            if model.interpretationMode == .simultaneous { speedChoice }
-            else if readingLayout == .cards { Text(model.listeningWithoutHeadphones ? "连接耳机可补听" : "轻点译文重播") }
+            styleChoice
         }.font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
         if readingLayout == .article {
             ForEach(model.readingParagraphs) { paragraph in
@@ -394,14 +403,14 @@ struct ContentView: View {
         }
     }
 
-    private var speedChoice: some View {
+    private var styleChoice: some View {
         Menu {
-            Picker("同传速度", selection: Binding(get: { model.interpretationSpeed }, set: model.selectInterpretationSpeed)) {
-                ForEach(InterpretationSpeed.allCases) { speed in Text(speed.title).tag(speed) }
+            Picker("听译方式", selection: Binding(get: { model.listeningStyle }, set: model.selectListeningStyle)) {
+                ForEach(ListeningStyle.allCases) { style in Text(style.title).tag(style) }
             }
         } label: {
             HStack(spacing: 5) {
-                Text(model.interpretationSpeed.title + "模式")
+                Text(model.listeningStyle.title)
                 if model.canConfigure { Image(systemName: "chevron.down").font(.caption2) }
             }
             .font(.footnote.weight(.medium)).foregroundStyle(AudioTheme.accent)
@@ -410,7 +419,8 @@ struct ContentView: View {
             .frame(minHeight: AudioTheme.touchTarget).contentShape(Capsule())
         }
         .disabled(!model.canConfigure)
-        .accessibilityLabel("同传速度").accessibilityValue(model.interpretationSpeed.title)
+        .accessibilityLabel("听译方式").accessibilityValue(model.listeningStyle.title)
+        .accessibilityHint(model.listeningStyle.hint)
     }
 
     private var emptyTitle: String {
@@ -418,7 +428,7 @@ struct ContentView: View {
         if model.state == .paused { return "听译已暂停" }
         if model.isBusy { return model.state.rawValue }
         if model.state == .failed { return "请检查听译设置" }
-        return model.interpretationMode == .simultaneous ? "准备同传" : "准备听译"
+        return "准备听译"
     }
 
     private var emptyState: some View {
@@ -436,8 +446,8 @@ struct ContentView: View {
                     .lineLimit(1).truncationMode(.middle)
                     .accessibilityValue(remote.baseURL)
             }
-            if model.interpretationMode == .simultaneous && model.canConfigure {
-                speedChoice.padding(.top, 4)
+            if model.canConfigure {
+                styleChoice.padding(.top, 4)
             }
         }
         .multilineTextAlignment(.center)
@@ -451,7 +461,8 @@ struct ContentView: View {
                 ? "切到播放器。受限内容可能没有字幕。"
                 : "戴上耳机，确认共享后切到播放器。"
         }
-        return model.inputActive ? "等待对方说话…" : nil
+        if model.inputActive { return "等待对方说话…" }
+        return model.isBidirectional ? model.direction.descriptionText : nil
     }
 
     private func captionView(_ caption: Caption, latest: Bool, discloseOriginal: Bool = false) -> some View {
@@ -460,7 +471,7 @@ struct ContentView: View {
                 HStack(spacing: 6) {
                     AdaptiveRow {
                         if let detected = caption.detectedLanguage {
-                            Text(detected.name).foregroundStyle(AudioTheme.secondary)
+                            Text(detected == caption.targetLanguage ? detected.name : detected.name + " → " + caption.targetLanguage.name).foregroundStyle(AudioTheme.secondary)
                         }
                         HStack(spacing: 4) {
                             if latest { Image(airLive: .speaking).foregroundStyle(AudioTheme.accent) }
@@ -472,7 +483,7 @@ struct ContentView: View {
                     LiveReplayButton(model: model, caption: caption) { repair = model.reviewSelection(caption.id) }
                 }
             } else if let detected = caption.detectedLanguage {
-                Text(detected.name).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
+                Text(detected == caption.targetLanguage ? detected.name : detected.name + " → " + caption.targetLanguage.name).font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
             }
             if model.canReplay(caption) && !model.listeningWithoutHeadphones {
                 Button { requestReplay(caption.id) } label: {
@@ -579,7 +590,7 @@ struct ContentView: View {
             }
         } else if model.isRunning {
             HStack(spacing: 5) {
-                Text(model.interpretationMode == .simultaneous ? "正在同传" : "正在听译")
+                Text("正在听译")
                 Text("·").accessibilityHidden(true)
                 sessionTime
             }
@@ -704,7 +715,7 @@ struct ContentView: View {
     private var primaryTitle: String {
         if model.dialogueOwnsAudio { return "返回面对面对话" }
         if model.isReplaying && !model.isRunning { return "停止重播" }
-        let action = model.interpretationMode == .simultaneous ? "同传" : "听译"
+        let action = "听译"
         if model.switchingLiveRoute { return "暂停" + action }
         if model.state == .buffering { return "暂停收音" }
         if model.isBusy { return "取消准备" }

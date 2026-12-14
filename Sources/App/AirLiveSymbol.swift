@@ -3,6 +3,7 @@ import SwiftUI
 enum AirLiveSymbol: String, CaseIterable {
     case listen = "waveform"
     case translate = "character.bubble"
+    case tools = "square.grid.2x2"
     case records = "clock"
     case close = "xmark"
     case trash = "trash"

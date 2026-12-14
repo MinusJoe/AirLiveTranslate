@@ -37,10 +37,17 @@ enum ModelResource: Hashable, Sendable {
         return [.speech(variant)] + (localTranslation ? [.translation(variant.language, target)] : [])
     }
 
-    static func dialogue(partner: AppLanguage, enrollment: Bool, localTranslation: Bool, automatic: Bool = false) -> [Self] {
+    static func dialogueSpeech(partner: AppLanguage, home: AppLanguage, automatic: Bool) -> Self {
+        let supported = AppLanguage.eastAsianModelLanguages
+        return automatic || !supported.contains(home) || !supported.contains(partner) ? .worldSpeech : .multilingual
+    }
+
+    static func dialogue(partner: AppLanguage, enrollment: Bool, localTranslation: Bool, automatic: Bool = false,
+                         home: AppLanguage = .chinese) -> [Self] {
         if enrollment { return [.speakers] }
-        let pairs: [Self] = localTranslation && !automatic ? [.translation(.chinese, partner), .translation(partner, .chinese)] : []
-        let engine: Self = automatic || !AppLanguage.eastAsianModelLanguages.contains(partner) ? .worldSpeech : .multilingual
+        let pairs: [Self] = localTranslation && !automatic
+            ? LiveLanguagePair.dialoguePairs(partner: partner, home: home).map { .translation($0.source, $0.target) } : []
+        let engine = dialogueSpeech(partner: partner, home: home, automatic: automatic)
         return pairs + [.speakers, engine]
     }
 }

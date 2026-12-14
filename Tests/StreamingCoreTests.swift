@@ -43,7 +43,7 @@ final class StreamingCoreTests: XCTestCase {
     }
 
     private func job(_ seconds: Double, text: String = "translation") -> SpeechJob {
-        SpeechJob(id: UUID(), captionID: UUID(), text: text, committedAtUptime: 0,
+        SpeechJob(id: UUID(), captionID: UUID(), language: .english, text: text, committedAtUptime: 0,
                   queuedAtUptime: 1, estimatedSeconds: seconds)
     }
 
@@ -82,7 +82,7 @@ final class StreamingCoreTests: XCTestCase {
         try translation.append(first)
         try translation.append(second)
         let translated = try XCTUnwrap(translation.pop())
-        XCTAssertTrue(playback.append(SpeechJob(id: UUID(), captionID: translated.id, text: "第一句",
+        XCTAssertTrue(playback.append(SpeechJob(id: UUID(), captionID: translated.id, language: .chinese, text: "第一句",
                                                committedAtUptime: 0, queuedAtUptime: 1, estimatedSeconds: 2)).isEmpty)
         XCTAssertEqual(try translation.pop()?.id, second.id)
         XCTAssertEqual(playback.items.count, 1, "The translation lane must not require speech completion to dequeue its next item.")

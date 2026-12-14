@@ -3,6 +3,53 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class ModelCenterTests: XCTestCase {
+    @MainActor
+    func testAssistantUsesSavedDefaultButHonorsOfflineAndExplicitOptOut() throws {
+        let suite = "DuoWave.assistant." + UUID().uuidString
+        let storage = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { storage.removePersistentDomain(forName: suite) }
+        let prefs = MeetingModelPreferences(defaults: storage)
+        let service = SavedModelService(id: UUID(), name: "Mock",
+            config: MeetingConnection(baseURL: "https://fixture.invalid/v1", model: "standard", api: .chat),
+            models: ["standard", "small"])
+        try prefs.saveService(service, key: "")
+        XCTAssertNil(prefs.assistant)
+        XCTAssertNil(prefs.translationConnection(.image))
+        let choice = ModelChoice(serviceID: service.id, model: nil)
+        try prefs.changeDefault(choice)
+        XCTAssertEqual(prefs.assistant?.model, "standard")
+        XCTAssertEqual(prefs.assistant?.credentialSlot, prefs.translationConnection(.image)?.credentialSlot)
+        try prefs.setTravelLocalOnly(true)
+        XCTAssertNil(prefs.assistant)
+        XCTAssertNil(prefs.translationConnection(.image))
+        XCTAssertThrowsError(try prefs.changeDefault(choice))
+        try prefs.setTravelLocalOnly(false)
+        XCTAssertEqual(prefs.assistant?.model, "standard")
+        try prefs.select(nil, for: ModelUse.summary)
+        try prefs.changeDefault(ModelChoice(serviceID: service.id, model: "small"))
+        let restored = MeetingModelPreferences(defaults: storage)
+        XCTAssertNil(restored.assistant)
+        XCTAssertEqual(restored.translationConnection(.image)?.model, "small")
+        try restored.followDefault(.summary)
+        XCTAssertEqual(restored.assistant?.model, "small")
+    }
+
+    @MainActor
+    func testNewPresetRequiresKeyAndLegacyConciseSettingDoesNotSendOnline() throws {
+        let suite = "DuoWave.preset." + UUID().uuidString
+        let storage = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { storage.removePersistentDomain(forName: suite) }
+        storage.set(SimultaneousPlayback.concise.rawValue, forKey: "live.simultaneousPlayback")
+        let model = TranslationViewModel(defaults: storage)
+        XCTAssertNil(model.permittedBriefingService)
+        for preset in [ModelServicePreset.deepSeek, .kimi, .international] {
+            let draft = SavedModelService(id: UUID(), name: preset.rawValue, config: preset.configuration,
+                                          models: preset.suggestedModels)
+            XCTAssertThrowsError(try model.modelPreferences.saveService(draft, key: "", makeDefault: true))
+        }
+        XCTAssertTrue(model.modelPreferences.catalog.services.isEmpty)
+    }
+
     func testStartupListsOnlyModelsUsedByEachMode() {
         XCTAssertEqual(ModelResource.live(variant: .englishUK, target: .chinese, localTranslation: true),
                        [.speech(.englishUK), .translation(.english, .chinese)])

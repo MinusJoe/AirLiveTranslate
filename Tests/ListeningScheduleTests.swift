@@ -31,7 +31,7 @@ final class ListeningScheduleTests: XCTestCase {
     }
 
     func testAdaptivePlaybackDoesNotChangeTheUsersFixedRate() {
-        let slow = SpeechJob(id: UUID(), captionID: UUID(), text: "译文", committedAtUptime: 0,
+        let slow = SpeechJob(id: UUID(), captionID: UUID(), language: .chinese, text: "译文", committedAtUptime: 0,
                              queuedAtUptime: 6, estimatedSeconds: 1)
         for strategy in SimultaneousPlayback.allCases {
             XCTAssertEqual(ListeningSchedule.voiceRate(job: slow, base: 0.5, following: 6,

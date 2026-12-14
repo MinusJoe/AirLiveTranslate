@@ -403,6 +403,7 @@ struct StreamingCommitter {
 struct SpeechJob: Identifiable, Sendable {
     let id: UUID
     let captionID: UUID?
+    let language: AppLanguage
     let text: String
     let committedAtUptime: TimeInterval
     let queuedAtUptime: TimeInterval

@@ -12,6 +12,9 @@ extension TranslationScene {
     var listeningPrompts: [String] {
         switch self {
         case .automatic: ["需要多少钱？", "什么时候开始？", "在哪里见面？"]
+        case .meeting: ["会议决定了什么？", "谁负责跟进？", "截止日期是哪天？"]
+        case .classroom: ["今天的重点是什么？", "作业是什么？", "作业什么时候交？"]
+        case .transit: ["在哪一站下车？", "在哪一站换乘？", "末班车几点发车？"]
         case .hotel: ["押金是多少？", "房费包含早餐吗？", "最晚几点退房？"]
         case .rental: ["押金是多少？", "租金包含保险吗？", "在哪里还车？"]
         case .dining: ["需要预约吗？", "有服务费吗？", "一共多少钱？"]

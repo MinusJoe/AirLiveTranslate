@@ -164,7 +164,7 @@ final class ListeningQuestionsTests: XCTestCase {
     func testExplicitRulesOnlyNeverRequiresIntelligence() async throws {
         let q = ListeningQuestion(text: "押金多少")
         let row = line("押金是 300 元。")
-        let result = try await QuestionEvidenceService.match(questions: [q], lines: [row], useIntelligence: false)
+        let result = try await QuestionEvidenceService.match(questions: [q], lines: [row], connection: nil)
         XCTAssertEqual(result, [QuestionEvidence(questionID: q.id, lineID: row.id, quote: row.original)])
     }
 

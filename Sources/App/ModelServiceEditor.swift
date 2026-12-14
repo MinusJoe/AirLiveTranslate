@@ -7,6 +7,7 @@ struct ModelServiceEditor: View {
     @EnvironmentObject private var live: TranslationViewModel
     @Environment(\.dismiss) private var dismiss
     @State private var draft: SavedModelService
+    @State private var preset: ModelServicePreset
     @State private var key = ""
     @State private var status = ""
     @State private var requestID: UUID?
@@ -22,7 +23,10 @@ struct ModelServiceEditor: View {
 
     init(service: SavedModelService?) {
         self.service = service
-        _draft = State(initialValue: service ?? SavedModelService(id: UUID(), name: "", config: MeetingConnection(), models: []))
+        let start = service.map { ModelServicePreset.matching($0.config) } ?? .deepSeek
+        _preset = State(initialValue: start)
+        _draft = State(initialValue: service ?? SavedModelService(id: UUID(), name: start.rawValue,
+                                                                  config: start.configuration, models: start.suggestedModels))
     }
 
     private var uses: [String] {
@@ -50,7 +54,8 @@ struct ModelServiceEditor: View {
     }
     private var hasModel: Bool { MeetingConnection.validModelID(draft.config.model) }
     private var requesting: Bool { requestID != nil }
-    private var canRequest: Bool { addressOK && sourceUnchanged && !preferences.travelLocalOnly && !requesting && !locked }
+    private var keyReady: Bool { preset == .custom || sameAddress || !key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var canRequest: Bool { keyReady && addressOK && sourceUnchanged && !preferences.travelLocalOnly && !requesting && !locked }
 
     var body: some View {
         List {
@@ -76,12 +81,10 @@ struct ModelServiceEditor: View {
                 draft.config.model = id
             }
         }
-        .onChange(of: draft.config.baseURL) { _, _ in
-            key = ""
-            draft.models = []
-            draft.manualModels = nil
-            draft.config.model = ""
-            invalidate()
+        .onChange(of: draft.config.model) { _, _ in
+            if !draft.config.supportedEfforts.contains(draft.config.effort) {
+                draft.config.effort = .automatic
+            }
         }
         .onChange(of: draft.config) { _, _ in invalidate() }
         .onChange(of: sourceUnchanged) { _, valid in if !valid { invalidate() } }
@@ -93,7 +96,7 @@ struct ModelServiceEditor: View {
             save(asDefault: makeDefault)
         }
         .actionPrompt("删除提供商？", isPresented: $deleteService,
-                      message: "同时删除密钥，相关用途切回本机。", action: "删除", icon: .trash, destructive: true) {
+                      message: "同时删除密钥，停止使用此服务。", action: "删除", icon: .trash, destructive: true) {
             guard !locked, sourceUnchanged, let service else { return }
             do { try preferences.deleteService(service); dismiss() } catch { status = error.localizedDescription }
         }
@@ -112,18 +115,49 @@ struct ModelServiceEditor: View {
         .onDisappear { requestID = nil }
     }
 
+    private func switchPreset(_ next: ModelServicePreset) {
+        guard next != preset, service == nil else { return }
+        invalidate()
+        key = ""
+        preset = next
+        draft = SavedModelService(id: draft.id, name: next == .custom ? "" : next.rawValue,
+                                  config: next.configuration, models: next.suggestedModels)
+    }
+
+    private var endpointText: Binding<String> {
+        Binding(get: { draft.config.baseURL }, set: { value in
+            guard value != draft.config.baseURL else { return }
+            invalidate()
+            key = ""
+            draft.models = []
+            draft.manualModels = nil
+            draft.config.model = ""
+            draft.config.baseURL = value
+        })
+    }
+
     private var connectionSection: some View {
         Section {
-            TextField("https://example.com/v1", text: $draft.config.baseURL)
-                .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
-                .accessibilityLabel("服务地址")
-            SecureField(sameAddress ? "API Key（留空沿用）" : "API Key（按需填写）", text: $key)
+            if service == nil {
+                Picker("提供商", selection: Binding(get: { preset }, set: switchPreset)) {
+                    ForEach(ModelServicePreset.allCases) { Text($0.rawValue).tag($0) }
+                }.disabled(requesting)
+            }
+            if preset == .custom {
+                TextField("https://example.com/v1", text: endpointText)
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                    .accessibilityLabel("服务地址")
+            } else {
+                LabeledContent("服务地址", value: draft.config.baseURL).font(.footnote)
+            }
+            SecureField(sameAddress ? "API Key（留空沿用）" : preset == .custom ? "API Key（按需填写）" : preset.rawValue + " API Key", text: $key)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
         } header: {
             AudioSectionTitle("连接")
         } footer: {
             if !draft.config.baseURL.isEmpty && !addressOK { Text("请填写 HTTPS 服务地址，不含账号、查询或片段。") }
             else if service != nil && !sameAddress { Text("换地址后请重选模型、重填密钥。") }
+            else if preset == .kimi || preset == .international { Text("请使用对应站点的 API Key，密钥仅存本机钥匙串。") }
             else { Text("密钥仅存本机钥匙串。") }
         }.surfaceRow()
     }
@@ -180,11 +214,13 @@ struct ModelServiceEditor: View {
         Section {
             DisclosureGroup(isExpanded: $showAdvanced) {
                 TextField("提供商名称（可选）", text: $draft.name)
-                Picker("接口协议", selection: $draft.config.api) {
-                    ForEach(MeetingAPI.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                if preset == .custom {
+                    Picker("接口协议", selection: $draft.config.api) {
+                        ForEach(MeetingAPI.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
                 }
                 Picker("推理强度", selection: $draft.config.effort) {
-                    ForEach(ReasoningEffort.allCases, id: \.self) { value in
+                    ForEach(draft.config.supportedEfforts, id: \.self) { value in
                         Text(value == .automatic ? "服务默认" : value.rawValue).tag(value)
                     }
                 }
@@ -222,7 +258,7 @@ struct ModelServiceEditor: View {
                         AudioActionLabel(title: "设为默认", symbol: .confirm)
                     }
                 }
-            }.buttonStyle(.plain).disabled(locked || requesting || !sourceUnchanged || !addressOK || !hasModel)
+            }.buttonStyle(.plain).disabled(locked || requesting || !sourceUnchanged || !addressOK || !hasModel || !keyReady)
         }.audioDock()
     }
 
@@ -231,7 +267,7 @@ struct ModelServiceEditor: View {
             let effect = uses.isEmpty ? "单独设置不变。" : "共用此服务的配置也会更新。"
             return "\(draft.config.model) · \(draft.config.baseURL)\n" + effect
         }
-        if !sameAddress { return "地址变化，相关用途将切回本机。" }
+        if !sameAddress { return "地址变化，原有用途将断开。" }
         return uses.count == 1 ? "将更新\(uses[0])的配置。" : "将更新 \(uses.count) 个用途的配置。"
     }
 
@@ -290,7 +326,7 @@ struct ModelServiceEditor: View {
     }
 
     private func save(asDefault: Bool) {
-        guard !locked, !requesting, sourceUnchanged, !asDefault || canDefault else { return }
+        guard keyReady, !locked, !requesting, sourceUnchanged, !asDefault || canDefault else { return }
         do {
             try preferences.saveService(draft, key: key.trimmingCharacters(in: .whitespacesAndNewlines),
                                         makeDefault: asDefault, tested: !trial.isEmpty)

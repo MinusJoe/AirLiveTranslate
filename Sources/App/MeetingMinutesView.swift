@@ -30,8 +30,6 @@ struct MeetingMinutesView: View {
     @EnvironmentObject private var preferences: MeetingModelPreferences
     @EnvironmentObject private var workspace: TranslationWorkspace
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var unavailable = MeetingSummary.unavailableReason
     @State private var request: UUID?
     @State private var progress = ""
     @State private var notice = ""
@@ -78,12 +76,12 @@ struct MeetingMinutesView: View {
                             Label("会议问答", systemImage: "text.bubble")
                         }.disabled(request != nil)
                         if linksToModelCenter {
-                            NavigationLink("模型中心 · " + (preferences.remote(for: .summary)?.model ?? "Apple 智能")) { ModelCenterDestination(showServices: true) }
+                            NavigationLink("模型中心 · " + (preferences.assistant?.model ?? "未启用 AI")) { ModelCenterDestination(showServices: true) }
                                 .disabled(request != nil)
                         } else {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("总结模型").font(AudioTheme.meta).foregroundStyle(AudioTheme.secondary)
-                                Text(verbatim: preferences.remote(for: .summary)?.model ?? "Apple 智能")
+                                Text(verbatim: preferences.assistant?.model ?? "未启用 AI")
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                         }
@@ -94,9 +92,8 @@ struct MeetingMinutesView: View {
                                 MeetingFollowUpView(minutes: minutes, summary: summary)
                             } label: { Label("跟进邮件与日历", systemImage: "calendar.badge.plus") }
                         }
-                        if preferences.provider == .apple, let unavailable {
-                            Text(unavailable).foregroundStyle(.secondary)
-                            Button("重新检查本机模型") { self.unavailable = MeetingSummary.unavailableReason }
+                        if preferences.assistant == nil {
+                            Text(preferences.assistantHint).font(.footnote).foregroundStyle(.secondary)
                         } else if listening {
                             Text("暂停或结束听译后可生成总结。").foregroundStyle(.secondary)
                         } else if request != nil {
@@ -107,8 +104,8 @@ struct MeetingMinutesView: View {
                         } else {
                             Button(summary == nil ? "生成 AI 总结" : "重新生成") {
                                 notice = ""
-                                selectedRemote = preferences.provider == .custom ? preferences.connection : nil
-                                if selectedRemote != nil { askSend = true } else { request = UUID() }
+                                selectedRemote = preferences.assistant
+                                askSend = selectedRemote != nil
                             }
                         }
                         if summary != nil { Text("方括号中的编号对应下方原文。请核对决定、负责人和日期。").font(.caption) }
@@ -186,7 +183,6 @@ struct MeetingMinutesView: View {
             case .failure(let error): notice = "导出未完成。\(error.localizedDescription)"
             }
         }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { unavailable = MeetingSummary.unavailableReason } }
         .onChange(of: preferences.remote(for: .summary)) { _, _ in
             if request != nil || askSend {
                 request = nil
@@ -197,7 +193,7 @@ struct MeetingMinutesView: View {
         }
         .task(id: request) {
             guard let token = request else { return }
-            let remote = selectedRemote
+            guard let remote = selectedRemote, preferences.assistant == remote else { request = nil; return }
             do {
                 let text = try await MeetingSummary.generate(minutes, remote: remote) { index, total in
                     guard request == token, preferences.remote(for: .summary) == remote else { throw CancellationError() }
@@ -206,10 +202,9 @@ struct MeetingMinutesView: View {
                 try Task.checkCancellation()
                 guard request == token, preferences.remote(for: .summary) == remote else { throw CancellationError() }
                 savedSummary = MeetingSummaryResult(meetingID: minutes.id, lineCount: minutes.lines.count, attributionRevision: minutes.attributionRevision,
-                                                   text: text, provider: remote?.model ?? "Apple 智能")
+                                                   text: text, provider: remote.model)
             } catch {
                 guard !Task.isCancelled, request == token else { return }
-                unavailable = MeetingSummary.unavailableReason
                 notice = "总结未完成，记录仍可导出。\(error.localizedDescription)"
             }
             if request == token { request = nil }

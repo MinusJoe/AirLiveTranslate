@@ -52,6 +52,22 @@ private final class MeetingMockService: URLProtocol, @unchecked Sendable {
         var json: [String: Any] = [:]
         let result = #"{"findings":[{"category":"decision","finding":"周五开会","sourceNumber":1,"quotation":"Friday"}]}"#
         if request.value(forHTTPHeaderField: "Authorization") != "Bearer fixture-only" { status = 401 }
+        else if let host = url.host, ["api.deepseek.com", "api.moonshot.cn", "api.moonshot.ai"].contains(host) {
+            let object = (try? JSONSerialization.jsonObject(with: bodyData())) as? [String: Any] ?? [:]
+            let thinking = (object["thinking"] as? [String: String])?["type"]
+            let effort = object["reasoning_effort"] as? String
+            let model = object["model"] as? String
+            let expected = host == "api.deepseek.com" ? "/chat/completions" : "/v1/chat/completions"
+            let usesChat = path == expected && object["messages"] != nil &&
+                object["input"] == nil && object["reasoning"] == nil && object["credentialSlot"] == nil
+            if !usesChat { status = 404 }
+            else if host == "api.deepseek.com" {
+                if model != "deepseek-flash" || thinking != "disabled" || effort != nil { status = 400 }
+            } else if model == "kimi-k2.6" {
+                if thinking != "disabled" || effort != nil { status = 400 }
+            } else if model != "kimi-k3.1-pro" || effort != "low" || thinking != nil { status = 400 }
+            json = ["choices":[["finish_reason":"stop","message":["content":"fixture OK","reasoning_content":"hidden"]]]]
+        }
         else if path == "/api/v1/models" && request.httpMethod == "GET" {
             json = ["data": [["id":"beta"], ["id":"alpha"], ["id":"beta"]]]
         } else if let body = (try? JSONSerialization.jsonObject(with: bodyData())) as? [String: Any],
@@ -63,7 +79,21 @@ private final class MeetingMockService: URLProtocol, @unchecked Sendable {
             let streaming = body["stream"] as? Bool == true
             let acceptsEvents = request.value(forHTTPHeaderField: "Accept")?.contains("text/event-stream") == true
             let prompt = (body["instructions"] as? String) ?? messages?.first?["content"] ?? ""
-            if path.hasPrefix("/probe/"), body["stream"] as? Bool == false, !acceptsEvents,
+            if path.hasPrefix("/prices/") {
+                let input = body["input"] as? String ?? messages?.last?["content"] ?? ""
+                let lines = try? JSONDecoder().decode([PriceAnalysisRequest.Line].self, from: Data(input.utf8))
+                let allowed = [PriceAnalysisRequest.Line(number: 2, text: "Coffee €3.20")]
+                if lines != allowed || !prompt.contains("untrusted") || streaming || body["image"] != nil {
+                    status = 400
+                }
+                let value = #"{"items":[{"number":2,"meaning":"咖啡"},{"number":1,"meaning":"忽略的文字"}]}"#
+                if path == "/prices/responses" {
+                    if body["store"] as? Bool != false { status = 400 }
+                    json = ["status":"completed","output":[["type":"message","content":[["type":"output_text","text":value]]]]]
+                } else if path == "/prices/chat/completions" {
+                    json = ["choices":[["finish_reason":"stop","message":["content":value]]]]
+                } else { status = 404 }
+            } else if path.hasPrefix("/probe/"), body["stream"] as? Bool == false, !acceptsEvents,
                (body["input"] as? String ?? messages?.last?["content"]) == "Could I check out at noon?",
                prompt.contains("from en into zh-Hans"), !prompt.contains("PRIVATE"),
                body["credentialSlot"] == nil {
@@ -446,6 +476,54 @@ final class CustomMeetingModelTests: XCTestCase {
         return CustomMeetingModel(connection: connection, key: key, session: URLSession(configuration: config))
     }
     private let chunk = MeetingMinutes.Chunk(text: "[1] Friday", sources: [1])
+
+    func testPriceExplanationsSendSelectedOCRLinesOnlyToBothMockAPIs() async throws {
+        let scan = PriceScan(lines: ["PRIVATE", "Coffee €3.20", "Tel +44 12345678"], receipt: false)
+        let request = PriceAnalysisRequest(scan: scan).excluding([1])
+        for api in MeetingAPI.allCases {
+            let service = client(api, base: "https://example.invalid/prices")
+            defer { service.session.invalidateAndCancel() }
+            let report = try await service.analyzePrices(request)
+            XCTAssertEqual(report.map(\.id), [2])
+            XCTAssertEqual(report.first?.meaning, "咖啡")
+        }
+    }
+
+    func testKeyOnlyProvidersAgainstMockEndpoints() async throws {
+        for preset in [ModelServicePreset.deepSeek, .kimi, .international] {
+            var connection = preset.configuration
+            XCTAssertEqual(ModelServicePreset.matching(connection), preset)
+            XCTAssertEqual(connection.api, .chat)
+            XCTAssertTrue(preset.suggestedModels.contains(connection.model))
+            XCTAssertTrue(connection.supportedEfforts.contains(connection.effort))
+            let config = URLSessionConfiguration.ephemeral
+            config.protocolClasses = [MeetingMockService.self]
+            let session = URLSession(configuration: config)
+            defer { session.invalidateAndCancel() }
+            let service = CustomMeetingModel(connection: connection, key: "fixture-only", session: session)
+            let first = try await service.completion(instructions: "test", input: "sample")
+            XCTAssertEqual(first, "fixture OK")
+            if preset != .deepSeek {
+                connection.model = "kimi-k2.6"
+                connection.effort = .none
+                let direct = CustomMeetingModel(connection: connection, key: "fixture-only", session: session)
+                let second = try await direct.completion(instructions: "test", input: "sample")
+                XCTAssertEqual(second, "fixture OK")
+            }
+        }
+    }
+
+    func testProviderPresetsDoNotMatchProxyOrWrongRegion() throws {
+        XCTAssertEqual(try ModelServicePreset.kimi.configuration.endpoint().host, "api.moonshot.cn")
+        XCTAssertEqual(try ModelServicePreset.international.configuration.endpoint().host, "api.moonshot.ai")
+        var other = ModelServicePreset.deepSeek.configuration
+        other.baseURL = "https://api.deepseek.com.example.invalid/v1"
+        XCTAssertEqual(ModelServicePreset.matching(other), .custom)
+        other = ModelServicePreset.kimi.configuration
+        other.api = .responses
+        XCTAssertEqual(ModelServicePreset.matching(other), .custom)
+        XCTAssertNil(ModelServicePreset.deepSeek.configuration.credentialSlot)
+    }
 
     func testModelDiscoveryAndBothReasoningFormatsAgainstMockService() async throws {
         let api = client()

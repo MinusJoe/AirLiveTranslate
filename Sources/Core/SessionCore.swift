@@ -89,20 +89,73 @@ struct LanguageSearch {
     }
 }
 
-enum LiveDirection: Hashable {
-    case automatic(AppLanguage)
+enum LiveDirection: Hashable, Sendable {
+    case automatic(AppLanguage, home: AppLanguage = .chinese)
     case fixed(LiveLanguagePair)
+
+    var primaryTarget: AppLanguage {
+        switch self {
+        case .automatic(let target, _): target
+        case .fixed(let pair): pair.target
+        }
+    }
+
+    /// The selected foreign language is both the outgoing target and the
+    /// incoming language for replies. Other detected languages use the target.
+    func destination(for detected: AppLanguage?) -> AppLanguage {
+        if case .automatic(let target, let home) = self, detected == target { return home }
+        return primaryTarget
+    }
+
+    var suggestedPacks: [LiveLanguagePair] {
+        guard case .automatic(let partner, let home) = self else { return [] }
+        return LiveLanguagePair.dialoguePairs(partner: partner, home: home)
+    }
+
+    var descriptionText: String {
+        switch self {
+        case .automatic(let target, let home) where home == target:
+            "其他语言译成\(home.localizedName)，\(home.localizedName)只显示原文。"
+        case .automatic(let target, let home):
+            "\(target.localizedName)译成\(home.localizedName)，其余译成\(target.localizedName)。"
+        case .fixed(let pair): "\(pair.source.localizedName) → \(pair.target.localizedName)"
+        }
+    }
+
+    /// A single fallback is kept for the fixed recognizer and older settings.
+    /// It must never decide the language of an auto-detected utterance.
+    func storedPair(previous: LiveLanguagePair) -> LiveLanguagePair {
+        switch self {
+        case .fixed(let pair): return pair
+        case .automatic(let to, let home):
+            if home != to { return .init(source: home, target: to) }
+            let other = previous.source == to ? previous.target : previous.source
+            return LiveLanguagePair(source: other == to ? (to == .chinese ? .english : .chinese) : other, target: to)
+        }
+    }
+
+    static func homeLanguage(from defaults: UserDefaults) -> AppLanguage {
+        defaults.string(forKey: "live.homeLanguage").flatMap(AppLanguage.init(rawValue:)) ?? .chinese
+    }
+
+    static func restored(from defaults: UserDefaults) -> Self {
+        let saved = defaults.stringArray(forKey: "live.languagePair")
+        let pair = LiveLanguagePair.restore(saved)
+        let automatic = defaults.object(forKey: "live.automaticSource") as? Bool ?? (saved == nil)
+        return automatic ? .automatic(pair.target, home: homeLanguage(from: defaults)) : .fixed(pair)
+    }
 }
 
-struct LiveLanguagePair: Hashable {
+struct LiveLanguagePair: Hashable, Sendable {
     let source: AppLanguage
     let target: AppLanguage
 
     static let standard = Self(source: .english, target: .chinese)
     var label: String { "\(source.name) → \(target.name)" }
 
-    static func dialoguePairs(partner: AppLanguage) -> [Self] {
-        [Self(source: .chinese, target: partner), Self(source: partner, target: .chinese)]
+    static func dialoguePairs(partner: AppLanguage, home: AppLanguage = .chinese) -> [Self] {
+        guard partner != home else { return [] }
+        return [Self(source: home, target: partner), Self(source: partner, target: home)]
     }
 
     static func restore(_ values: [String]?) -> Self {
@@ -184,6 +237,7 @@ struct SpeechSegment: Identifiable, Equatable, Sendable {
     var localTranslation: String?
 
     var sourceLanguage: AppLanguage?
+    var targetLanguage: AppLanguage?
 
     init(text: String, start: Double, end: Double, receivedAt: Date = Date(),
          committedAtUptime: TimeInterval = ProcessInfo.processInfo.systemUptime) {

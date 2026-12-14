@@ -3,6 +3,16 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class TranslationToolsTests: XCTestCase {
+    func testMeetingClassroomAndTransportHaveReversiblePhrasesAndQuestions() throws {
+        for (scene, text) in [(TranslationScene.meeting, "请分享会议纪要"),
+                              (.classroom, "作业什么时候交"), (.transit, "在哪一站换乘")] {
+            let en = try XCTUnwrap(scene.expression(text, from: .chinese, to: .english))
+            XCTAssertEqual(scene.expression(en, from: .english, to: .chinese), text)
+            XCTAssertNil(scene.expression("不要" + text, from: .chinese, to: .english))
+            XCTAssertEqual(scene.listeningPrompts.count, 3)
+        }
+    }
+
     private let phrase = VocabularyTerm(from: .english, to: .chinese, term: "AirLive", equivalent: "听译", alias: "air life")
 
     func testAliasMatchesOriginalOnceAndRequiresTheSourceLanguage() {

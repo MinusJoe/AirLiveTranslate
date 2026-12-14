@@ -8,6 +8,7 @@ struct MeetingLine: Identifiable, Equatable, Sendable {
     var participant: String?
     var sourceLanguage: AppLanguage?
     var targetLanguage: AppLanguage?
+    var homeLanguage: AppLanguage = .chinese
     var separateReadingTurn = false
     var replacedInReading = false
     // An outgoing prompt should never answer a question about the other party.
@@ -144,7 +145,8 @@ struct MeetingMinutes: Identifiable, Sendable {
 
     mutating func recordDialogue(_ row: DialogueEntry, at date: Date = Date()) {
         confirm(MeetingLine(id: row.id, time: date, original: row.original, translated: row.translated, participant: row.readingSpeaker,
-                            sourceLanguage: row.sourceLanguage, targetLanguage: row.translatedLanguage, separateReadingTurn: row.separateReadingTurn,
+                            sourceLanguage: row.sourceLanguage, targetLanguage: row.translatedLanguage, homeLanguage: row.homeLanguage,
+                            separateReadingTurn: row.separateReadingTurn,
                             isIncoming: row.speaker == .partner && !row.overlapping))
         if case .correction(_, let oldID) = row.kind, positions[row.id] != nil, let old = positions[oldID] {
             lines[old].replacedInReading = true
@@ -160,6 +162,7 @@ struct MeetingMinutes: Identifiable, Sendable {
         lines[index].participant = row.readingSpeaker
         lines[index].sourceLanguage = row.sourceLanguage
         lines[index].targetLanguage = row.translatedLanguage
+        lines[index].homeLanguage = row.homeLanguage
         lines[index].separateReadingTurn = row.separateReadingTurn
         lines[index].isIncoming = row.speaker == .partner && !row.overlapping
         lines[index].translated = row.translated

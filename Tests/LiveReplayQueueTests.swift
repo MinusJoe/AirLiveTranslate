@@ -5,7 +5,7 @@ import XCTest
 final class LiveReplayQueueTests: XCTestCase {
     private func job(_ at: Double, duration: Double = 0.7, caption: UUID? = UUID(),
                      queued: Double? = nil) -> SpeechJob {
-        SpeechJob(id: UUID(), captionID: caption, text: "A short sentence", committedAtUptime: at,
+        SpeechJob(id: UUID(), captionID: caption, language: .english, text: "A short sentence", committedAtUptime: at,
                   queuedAtUptime: queued ?? at, estimatedSeconds: duration)
     }
 

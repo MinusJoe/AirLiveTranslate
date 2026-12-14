@@ -45,6 +45,7 @@ struct DialogueEntry: Identifiable, Equatable {
     var translatedLanguage: AppLanguage?
     var missingPack: LiveLanguagePair?
     var partnerLanguage: AppLanguage?
+    var homeLanguage: AppLanguage = .chinese
     var overlapping = false
     var manuallyAssigned = false
     var audioStarted = false
@@ -59,12 +60,12 @@ struct DialogueEntry: Identifiable, Equatable {
         if let partnerLanguage { return partnerLanguage }
         switch kind {
         case .reply(let lang), .correction(let lang, _): return lang
-        default: return [sourceLanguage, translatedLanguage].compactMap { $0 }.first { $0 != .chinese }
+        default: return [sourceLanguage, translatedLanguage].compactMap { $0 }.first { $0 != homeLanguage }
         }
     }
 
     var speaker: Speaker {
-        if party == .wearer || party == .chineseSide { return .me }
+        if party == .wearer || party?.isLanguageSide == true { return .me }
         switch kind {
         case .heard, .typed: return .partner
         case .reply, .prompt, .correction: return .me
@@ -75,7 +76,7 @@ struct DialogueEntry: Identifiable, Equatable {
         guard speaker == .me, supersededBy == nil else { return nil }
         switch kind {
         case .reply(let language), .correction(let language, _):
-            return sourceLanguage == nil || sourceLanguage == .chinese ? language : nil
+            return sourceLanguage == nil || sourceLanguage == homeLanguage ? language : nil
         default: return nil
         }
     }
@@ -83,7 +84,7 @@ struct DialogueEntry: Identifiable, Equatable {
     func mayAutoPlayAfterAssignment(on device: DialogueDevice) -> Bool {
         guard manuallyAssigned, !audioStarted, !overlapping, let party, case .guest = party,
               let sourceLanguage, let partnerLanguage else { return false }
-        return device == .headphones && sourceLanguage == partnerLanguage && translatedLanguage == .chinese
+        return device == .headphones && sourceLanguage == partnerLanguage && translatedLanguage == homeLanguage
     }
 
     func playback(in device: DialogueDevice) -> DialoguePlayback? {
@@ -152,6 +153,7 @@ struct DialogueEditor: Identifiable {
     let language: AppLanguage
     var initialText = ""
     var partnerPrompt: String? = nil
+    var homeLanguage: AppLanguage = .chinese
 
     func accepts(_ text: String) -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -186,22 +188,25 @@ struct DialogueTranscript {
         trim()
     }
 
-    mutating func addReply(original: String, translated: String, kind: DialogueEntry.Kind, language: AppLanguage? = nil) {
+    mutating func addReply(original: String, translated: String, kind: DialogueEntry.Kind, language: AppLanguage? = nil,
+                           home: AppLanguage = .chinese, source: AppLanguage? = nil) {
         entries.append(DialogueEntry(id: UUID(), original: original, translated: translated, kind: kind,
-                                     sourceLanguage: .chinese, translatedLanguage: language, partnerLanguage: language))
+                                     sourceLanguage: source ?? home, translatedLanguage: language, partnerLanguage: language,
+                                     homeLanguage: home))
         trim()
     }
 
     @discardableResult
     mutating func addSpoken(_ line: GroupUtterance, translation: String, party: VoiceParty, direction: GroupDirection?,
                             partner: AppLanguage, missingPack: LiveLanguagePair? = nil, pending: Bool = false,
-                            heardAt: TimeInterval = ProcessInfo.processInfo.systemUptime) -> UUID {
+                            heardAt: TimeInterval = ProcessInfo.processInfo.systemUptime, home: AppLanguage = .chinese) -> UUID {
         let kind: DialogueEntry.Kind = direction.flatMap { $0.isOutgoingReply ? .reply($0.target) : nil } ?? .heard
         let id = UUID()
         entries.append(DialogueEntry(id: id, original: line.text, translated: translation,
                                      kind: kind, party: party, sourceLanguage: line.source,
                                      translatedLanguage: direction?.target, missingPack: missingPack,
-                                     partnerLanguage: partner, overlapping: line.mixed, translationPending: pending,
+                                     partnerLanguage: partner, homeLanguage: direction?.home ?? home,
+                                     overlapping: line.mixed, translationPending: pending,
                                      heardAtUptime: heardAt))
         trim()
         return id
@@ -245,14 +250,15 @@ struct DialogueTranscript {
     mutating func addPartnerInput(_ text: String, editor: DialogueEditor) -> Bool {
         guard case .partnerInput = editor.purpose, editor.accepts(text),
               !entries.contains(where: { $0.id == editor.id }) else { return false }
-        entries.append(DialogueEntry(id: editor.id, original: text, translated: "", kind: .typed, partnerLanguage: editor.language))
+        entries.append(DialogueEntry(id: editor.id, original: text, translated: "", kind: .typed, partnerLanguage: editor.language,
+                                     homeLanguage: editor.homeLanguage))
         trim()
         return true
     }
 
     func editorForCorrection(of id: UUID) -> DialogueEditor? {
         guard let row = entries.first(where: { $0.id == id }), let language = row.correctionLanguage else { return nil }
-        return DialogueEditor(purpose: .correction(id), language: language, initialText: row.original)
+        return DialogueEditor(purpose: .correction(id), language: language, initialText: row.original, homeLanguage: row.homeLanguage)
     }
 
     /// Commit only after the public playback succeeds. Both wordings stay in chronological order.
@@ -261,8 +267,9 @@ struct DialogueTranscript {
               let editor = editorForCorrection(of: id), editor.accepts(original),
               !translated.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
         let row = DialogueEntry(id: UUID(), original: original, translated: translated,
-                                kind: .correction(editor.language, replaces: id), sourceLanguage: .chinese,
-                                translatedLanguage: editor.language, partnerLanguage: editor.language, audioStarted: true)
+                                kind: .correction(editor.language, replaces: id), sourceLanguage: editor.homeLanguage,
+                                translatedLanguage: editor.language, partnerLanguage: editor.language,
+                                homeLanguage: editor.homeLanguage, audioStarted: true)
         entries[index].supersededBy = row.id
         entries[index].translationPending = false
         entries[index].translationNotice = nil
@@ -282,8 +289,8 @@ struct DialogueTranscript {
         guard VoiceParty.assignable.contains(party), !translation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               let index = entries.firstIndex(where: { $0.id == id }), entries[index].canAssignSpeaker,
               let partner = entries[index].partnerLanguage,
-              entries[index].sourceLanguage.map({ $0 == source }) ?? (source == .chinese || source == partner) else { return nil }
-        let target: AppLanguage = party == .wearer ? partner : .chinese
+              entries[index].sourceLanguage.map({ $0 == source }) ?? (source == entries[index].homeLanguage || source == partner) else { return nil }
+        let target: AppLanguage = party == .wearer ? partner : entries[index].homeLanguage
         entries[index].party = party
         entries[index].kind = party == .wearer ? .reply(partner) : .heard
         entries[index].sourceLanguage = source
@@ -340,6 +347,7 @@ enum DialogueQuestion: Identifiable, Equatable, CaseIterable {
     }
 
     func phrase(in language: AppLanguage) -> String? {
+        if language == .chinese { return prompt }
         switch (self, language) {
         case (.repeatLast, .english): return "Could you say that again, please?"
         case (.repeatLast, .japanese): return "すみません、もう一度言っていただけますか。"

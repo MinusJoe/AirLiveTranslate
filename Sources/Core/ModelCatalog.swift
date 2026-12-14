@@ -1,14 +1,14 @@
 import Foundation
 
-enum SummaryProvider: String, CaseIterable { case apple = "Apple 智能", custom = "自定义服务" }
+enum SummaryProvider: String { case custom = "自定义服务" }
 
 enum ModelUse: String, Codable, CaseIterable, Identifiable, Sendable {
     case summary = "minutes", live, dialogue
     var id: Self { self }
     var title: String {
-        switch self { case .summary: return "会议总结"; case .live: return "实时听译"; case .dialogue: return "面对面对话" }
+        switch self { case .summary: return "AI 助手与会议总结"; case .live: return "实时听译"; case .dialogue: return "面对面对话" }
     }
-    var localLabel: String { self == .summary ? "Apple 智能" : "Apple 本机翻译" }
+    var localLabel: String { self == .summary ? "不使用 AI" : "Apple 本机翻译" }
 }
 
 enum ModelCredentialSlot: Codable, Hashable, Sendable {
