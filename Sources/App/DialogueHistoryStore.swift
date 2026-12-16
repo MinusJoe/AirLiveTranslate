@@ -241,19 +241,19 @@ final class DialogueHistoryStore: ObservableObject {
                 let verified = facts
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                     self.enqueue { [self] in
-                        guard analysisToken == token, preferences.dialogueAssistant == service,
-                              let index = conversations.firstIndex(where: { $0.id == record.id }),
-                              DialogueAIInput(conversations[index]) == input else {
+                        guard self.analysisToken == token, preferences.dialogueAssistant == service,
+                              let index = self.conversations.firstIndex(where: { $0.id == record.id }),
+                              DialogueAIInput(self.conversations[index]) == input else {
                             continuation.resume(throwing: CancellationError())
                             return
                         }
-                        var updated = conversations[index]
+                        var updated = self.conversations[index]
                         updated.facts = verified
                         updated.factsModel = service.model
                         do {
-                            try await disk.saveRecord(updated)
-                            if let i = conversations.firstIndex(where: { $0.id == record.id }), active != record.id {
-                                conversations[i] = updated
+                            try await self.disk.saveRecord(updated)
+                            if let i = self.conversations.firstIndex(where: { $0.id == record.id }), self.active != record.id {
+                                self.conversations[i] = updated
                             }
                             continuation.resume()
                         } catch { continuation.resume(throwing: error) }
