@@ -172,7 +172,7 @@ struct TravelPriceView: View {
                         HStack {
                             Label("AI 分析", systemImage: "sparkles").font(.subheadline.weight(.semibold))
                             Spacer()
-                            Text("商品与优惠").font(.footnote).foregroundStyle(AudioTheme.secondary)
+                            Text("菜单与购物").font(.footnote).foregroundStyle(AudioTheme.secondary)
                             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AudioTheme.secondary)
                         }.frame(minHeight: 44).contentShape(Rectangle())
                     }.accessibilityHint("定格当前画面，分析商品、税费和优惠条件")

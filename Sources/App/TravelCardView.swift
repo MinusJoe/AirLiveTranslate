@@ -4,6 +4,10 @@ import UniformTypeIdentifiers
 extension VisualTranslationReader {
     /// Parse inside the existing local reader, avoiding cross-actor bitmaps.
     func itinerary(_ url: URL) throws -> TravelCard {
+        TravelCard.extract(from: try travelText(url))
+    }
+
+    func travelText(_ url: URL) throws -> String {
         let blocks: [VisualTextBlock]
         if UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true {
             let image = try picture(at: url)
@@ -12,7 +16,7 @@ extension VisualTranslationReader {
             blocks = try document(at: url, preferred: nil) { _, _ in }
         }
         try Task.checkCancellation()
-        return TravelCard.extract(from: blocks.lazy.map(\.original).joined(separator: "\n"))
+        return blocks.lazy.map(\.original).joined(separator: "\n")
     }
 }
 
@@ -20,6 +24,7 @@ struct TravelCardView: View {
     @EnvironmentObject private var saveFeedback: SaveFeedback
     let destination: String
     let code: String
+    var suggested: TravelCard? = nil
     @State private var draft = TravelCard()
     @State private var saved = TravelCard()
     @State private var loading = false
@@ -66,7 +71,10 @@ struct TravelCardView: View {
             }.surfaceRow()
         }
         .audioList().navigationTitle("行程卡").navigationBarTitleDisplayMode(.inline)
-        .task(id: code) { load() }
+        .task(id: code) {
+            load()
+            if readable, let suggested { merge(suggested) }
+        }
         .onDisappear { cancel() }
         .onChange(of: phase) { _, value in if value == .background { cancel(); showCard = false } }
         .fileImporter(isPresented: $choosing, allowedContentTypes: [.pdf, .image, .plainText, VisualExportFormat.word.type]) { result in

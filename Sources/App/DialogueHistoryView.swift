@@ -83,14 +83,45 @@ struct DialogueHistoryRows: View {
 private struct DialogueHistoryDetail: View {
     let id: UUID
     @ObservedObject var store: DialogueHistoryStore
-    let coordinator: DialogueCoordinator
+    @ObservedObject var coordinator: DialogueCoordinator
     @EnvironmentObject private var feedback: SaveFeedback
     @Environment(\.dismiss) private var dismiss
     @State private var deleting: ConversationRemoval?
+    @State private var undoRecord: SavedDialogue?
+    @State private var afterRemoval: SavedDialogue?
+    @State private var writing = false
+
+    private func replace(_ record: SavedDialogue, with next: MeetingMinutes, undo: Bool = false) {
+        guard !writing, store.available(record) else { return }
+        writing = true
+        Task {
+            defer { writing = false }
+            if await coordinator.replaceArchived(record, with: next) {
+                undoRecord = undo ? nil : record
+                afterRemoval = undo ? nil : SavedDialogue(next)
+                feedback.show(undo ? "已恢复" : "已删除一句")
+            } else { feedback.show("记录已变化或未能保存，请重新核对。") }
+        }
+    }
 
     var body: some View {
         List {
             if let record = store.conversations.first(where: { $0.id == id }) {
+                Section {
+                    Button("继续对话", systemImage: "mic.fill") {
+                        coordinator.resume(record)
+                    }.disabled(!coordinator.canConfigureDialogue || !store.available(record) || writing)
+                    NavigationLink {
+                        BookingComparisonView(record: record, store: store)
+                    } label: { Label("核对订单", systemImage: "doc.text.magnifyingglass") }
+                        .disabled(!store.available(record) || writing)
+                    if let previous = undoRecord, afterRemoval == record {
+                        Button("撤销删除", systemImage: "arrow.uturn.backward") {
+                            replace(record, with: MeetingMinutes(resuming: previous), undo: true)
+                        }.disabled(writing)
+                    }
+                }.surfaceRow()
+                DialogueFactsSection(record: record, store: store)
                 Section {
                     ForEach(record.turns) { turn in
                         VStack(alignment: .leading, spacing: 7) {
@@ -106,17 +137,32 @@ private struct DialogueHistoryDetail: View {
                                     .foregroundStyle(AudioTheme.accent).textSelection(.enabled)
                             }
                         }.padding(.vertical, 6)
+                        .swipeActions(allowsFullSwipe: false) {
+                            Button("删除这句", systemImage: "trash", role: .destructive) {
+                                if record.turns.count == 1 {
+                                    deleting = ConversationRemoval(ids: [record.id], all: false)
+                                } else {
+                                    var updated = MeetingMinutes(resuming: record)
+                                    _ = updated.removeTurn(turn.id)
+                                    replace(record, with: updated)
+                                }
+                            }.disabled(writing || !store.available(record))
+                        }
                     }
                 } header: {
                     Text(record.started, format: .dateTime.year().month().day().hour().minute())
                 } footer: {
                     if record.omitted > 0 { Text("另有 \(record.omitted) 段内容超过记录上限。") }
                 }.surfaceRow()
+            } else if store.active == id {
+                ContentUnavailableView("对话进行中", systemImage: "waveform", description: Text("结束后将更新这场对话。"))
+                    .listRowBackground(Color.clear)
             } else {
                 ContentUnavailableView("对话已删除", systemImage: AirLiveSymbol.records.rawValue)
                     .listRowBackground(Color.clear)
             }
         }
+        .onDisappear { undoRecord = nil; afterRemoval = nil }
         .audioList().navigationTitle("对话记录").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {

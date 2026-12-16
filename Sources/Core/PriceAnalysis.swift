@@ -24,6 +24,18 @@ struct PriceAnalysisRequest: Hashable, Sendable {
         let items: [Answer]
     }
 
+    enum Purpose: String, CaseIterable, Sendable {
+        case general = "通用", menu = "菜单", product = "购物"
+
+        var instruction: String {
+            switch self {
+            case .general: return ""
+            case .menu: return "Translate dish names. Prioritize explicitly listed ingredients, allergens, portions and extras. Never claim an ingredient is absent or safe."
+            case .product: return "Translate product names. Prioritize stated specifications, intended use, package sizes and promotion restrictions. Never invent instructions or discounts."
+            }
+        }
+    }
+    var purpose: Purpose = .general
     let lines: [Line]
     let limited: Bool
     static let instructions = """
@@ -66,7 +78,9 @@ struct PriceAnalysisRequest: Hashable, Sendable {
     }
 
     func excluding(_ omitted: Set<Int>) -> Self {
-        Self(lines: lines.filter { !omitted.contains($0.number) }, limited: limited)
+        var result = Self(lines: lines.filter { !omitted.contains($0.number) }, limited: limited)
+        result.purpose = purpose
+        return result
     }
 
     func input() throws -> String {
@@ -145,7 +159,7 @@ extension CustomMeetingModel {
     func analyzePrices(_ request: PriceAnalysisRequest) async throws -> [PriceAnalysisRequest.Explanation] {
         try Task.checkCancellation()
         let format = #"Return only JSON: {"items":[{"number":1,"meaning":"中文说明"}]}. Omit unsupported items."#
-        let response = try await completion(instructions: PriceAnalysisRequest.instructions + "\n" + format,
+        let response = try await completion(instructions: PriceAnalysisRequest.instructions + "\n" + request.purpose.instruction + "\n" + format,
                                             input: request.input())
         try Task.checkCancellation()
         return try request.decode(response)

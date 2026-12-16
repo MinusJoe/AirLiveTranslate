@@ -1,6 +1,6 @@
 # DuoWave 翻译工具与复测指南
 
-This guide covers DuoWave 0.1.24. Verify headset routing and layouts on a physical iPhone.
+This guide covers DuoWave 0.1.25. Verify headset routing and layouts on a physical iPhone.
 
 ## 本地开发版的听译方向
 
@@ -164,7 +164,7 @@ The history preference also controls automatic face-to-face saving. The app stor
 ### 在柜台沟通
 
 1. 在「面对面对话」左上角选酒店、餐厅、租车、机场、购物或商务。自动模式保留常规翻译。
-2. 对方说完后，下方显示回复建议。常用回复在本机提供。也可在已配置服务时点云朵，确认后把最近一句文字和场景发给该服务生成建议。
+2. Local phrases stay available without a provider. To request contextual replies, tap the cloud and confirm the model and scope. With context enabled, up to six recent utterances with speaker labels are sent. Otherwise only the last one is used.
 3. 点选一条才会翻译和外放。自定义服务会在发送前提示。正常播完恢复收音，正在说话的人或语言变化时重新确认最近一句。
 4. 对自己的已译发言点「本机回译」检查表达。回译仅作辅助，金额、时间、否定和承诺需核对原文。
 5. 耳机模式下可在出现对方标签后点「播报全部对方」，选择一位对方。播报筛选只影响自动译音。字幕、会议记录和用户主动点按播放仍保留。重叠讲话或说话人识别错误可能影响筛选效果。
@@ -215,3 +215,39 @@ DOCX 导入会排除直接标记和常见继承样式中的隐藏文字，无法
 | 原声 | 同意前、开始后、3 分钟覆盖、拔耳机、切换音频路由、撤销权限、清空。核对原声与字幕对应。 |
 | 分享 | 在照片和其他 App 分享文字或截图，首次取消、快速编辑、切换语种、缺包、复制结果，再回到原来的 App。 |
 | 对话 | 对方 A 说完后 B 抢话，检查过期建议不可误播。点选回复后确认正常外放并恢复收音。 |
+
+### Continuing conversations and reviewing speech
+
+Open a saved face-to-face conversation in Tools → History to continue it. The same record retains the previous text. Speaker matching starts fresh. While capturing, long-press a recognized guest or use the face-to-face menu to lock that speaker. The filter accepts only the selected voice and an enrolled wearer. Short, unknown or overlapping voices can be skipped. Tap the lock to return to all speakers. Headphone playback focus remains separate.
+
+Long-press an active turn to delete it. Undo is available for eight seconds. In saved history, swipe a turn to delete it and use Undo before leaving. Deleting the last saved turn uses the conversation deletion confirmation.
+
+With permission from participants, enable the face-to-face audio cache for the current conversation before speaking. Single-speaker audio stays in memory for up to three minutes and is cleared when the conversation ends. Mixed and language-split utterances are excluded. For eligible live listening captions, use the existing microphone replay cache. Open correction and select recognition from original audio. The local recognizer fills an editable candidate. Review it and translate before applying. The model service never receives audio.
+
+### Dialogue insights and Live Activities
+
+Use the AI action in a saved conversation, or opt into extraction for this session in the face-to-face menu. The configured service receives numbered original lines, language codes and speaker labels, including earlier turns in a resumed conversation. Long inputs are split into batches. The app accepts exact source excerpts with valid line numbers. Check the reference before filling an empty travel-card field or adding a calendar alert. The results are stored with the conversation.
+
+The shared lock screen preference applies to listening and conversations. Status is the default. Translated and bilingual modes allow recent finalized lines in the expanded island and on the lock screen. A conversation caption expires after 25 seconds. The compact island omits speech text. Dismissing the optional activity leaves capture running, while its Stop button ends only the matching conversation.
+
+### Listening assistance and nearby conversations
+
+In listening and replay settings, adaptive volume and foreground keyword haptics are off by default. A rolling low percentile of microphone levels controls the gain of subsequent headphone translation utterances between 72% and 100%. System volume, public speaker playback and raw replay are unaffected. Haptics inspect confirmed incoming lines locally, with a three-second cooldown. Keyword preferences persist on this device.
+
+For a nearby conversation, use the face-to-face menu on two iPhones. Choose a language on each phone, display a fresh code on one and scan it on the other. Keep the QR private. Discovery requires local network permission. The host times out after 90 seconds. A one-time shared key protects ordered text packets inside an encrypted Multipeer Connectivity session. Each phone uses installed recognition assets for its own microphone and installed translation assets for incoming text. A tap ends dictation, with an automatic cutoff at 45 seconds. The user reviews and sends each message. The app retains up to 100 lines in memory. Leaving this page, backgrounding or losing the connection clears the room and draft.
+
+### Trip tools
+
+- Open a saved conversation to compare it with booking text from a PDF, image, DOCX, TXT or pasted text. Remove personal details and deselect unrelated lines before sending to the displayed provider. Each result must quote both the order and a selected numbered utterance. Labels are model judgments, so verify the original context. The comparison is transient.
+- Choose menu or shopping in photo price analysis. Only selected OCR lines are sent. The on-device menu list works without a provider. Prices require one recognizable amount per selected dish and a resolved currency. The merchant view shows original rows and quantities. Confirm allergens and fees with staff.
+- Map translation uses installed languages. Apple Maps receives the query only when a search or directions link opens. Departure times use the current device time zone at entry. Optional local notifications omit notes.
+- Add all participants including the payer to a ledger entry. Use distinct names consistently. Group totals follow the selected month or all dates. Settlement uses the recorded rate when available and separates currencies otherwise. Remainders go to the first participants in sorted order. Transfers are suggestions only.
+- Shopping calculations assume a tax-inclusive sticker price. Enter the rate, refundable fraction of the tax and flat fee from the merchant. No eligibility rules are inferred. The size lookup uses selected rows from [Nike men's footwear](https://www.nike.com/size-fit/mens-footwear) and [Nike women's tops](https://www.nike.com/size-fit/womens-tops-alpha). Check the actual brand's chart for fit.
+
+### App-wide AI assistant
+
+The floating shortcut is enabled by default. Toggle it in Settings or drag it to either edge. It sits above app navigation and below presented sheets, the keyboard and confirmation dialogs. The resting icon uses a 44-point interaction target. VoiceOver actions can switch edges or adjust height.
+
+The assistant uses the existing AI assistant and meeting summary assignment. Opening it makes no request. Use the paperclip to copy up to three confirmed listening or regular face-to-face lines, or text from the translation desk, into an editable reference. The desk's local-only preference blocks that source. The nearby room, files, other app screens, voice data and stored credentials are never read as context. Send submits the question, the edited reference, and up to three recent question/answer pairs to the displayed service. Previous attachments are not sent again, though answers can quote their contents.
+
+Closing the panel cancels outstanding work. The current chat stays in memory across tabs with a 20-turn cap. Clearing the chat, changing the assistant connection, enabling local-only mode, disabling the shortcut or backgrounding DuoWave resets it.

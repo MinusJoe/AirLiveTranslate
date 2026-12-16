@@ -57,7 +57,7 @@ struct VoiceGallery {
     }
 
     mutating func identify(_ embedding: [Float]?, owner: [[Float]], language: AppLanguage?,
-                           pendingLabels: [VoiceParty] = [], home: AppLanguage = .chinese) -> VoiceParty {
+                           pendingLabels: [VoiceParty] = [], home: AppLanguage = .chinese, allowNewGuest: Bool = true) -> VoiceParty {
         // Without enrollment the selected language only determines direction.
         if owner.isEmpty, language == home { return .languageSide(home) }
         guard let embedding, let vector = Self.unit(embedding) else { return .unidentified }
@@ -72,7 +72,7 @@ struct VoiceGallery {
         }
         // A remote correction may still be awaiting its translation while
         // another participant speaks. Also exclude those pending numbers.
-        guard best < 0.34, let free = (0..<8).first(where: {
+        guard allowNewGuest, best < 0.34, let free = (0..<8).first(where: {
             guests[$0] == nil && !labelOnly.values.contains($0) && !pendingLabels.contains(.guest($0))
         }) else { return .unidentified }
         guests[free] = vector
@@ -85,6 +85,8 @@ struct GroupUtterance: Sendable {
     let source: AppLanguage?
     let embedding: [Float]?
     let mixed: Bool
+    // Present only for the unsplit, non-overlapping utterance delivered to the coordinator.
+    var reviewSamples: [Float]? = nil
 }
 
 enum SpokenLanguage {

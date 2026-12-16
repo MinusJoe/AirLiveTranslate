@@ -53,7 +53,8 @@ struct DialogueEntry: Identifiable, Equatable {
     var translationNotice: String?
     // Preserve the original turn's playback budget across a reassignment.
     var heardAtUptime: TimeInterval?
-    var participantLabel: String? { overlapping && !manuallyAssigned ? "多人发言 · 待确认" : party?.label }
+    var savedSpeaker: String?
+    var participantLabel: String? { savedSpeaker ?? (overlapping && !manuallyAssigned ? "多人发言 · 待确认" : party?.label) }
 
     var canAssignSpeaker: Bool { party != nil && partnerLanguage != nil && supersededBy == nil && !isProvisional }
     var counterPartner: AppLanguage? {
@@ -169,6 +170,24 @@ struct DialogueTranscript {
     private(set) var entries: [DialogueEntry] = []
     private var previousIDs: Set<UUID>
     init(existing: [Caption]) { previousIDs = Set(existing.map(\.id)) }
+
+    init(resuming record: SavedDialogue) {
+        previousIDs = []
+        entries = record.turns.suffix(200).map { $0.dialogueEntry }
+    }
+
+    mutating func removeTurn(_ id: UUID) -> DialogueEntry? {
+        guard let i = entries.firstIndex(where: { $0.id == id }) else { return nil }
+        return entries.remove(at: i)
+    }
+
+    mutating func restoreTurn(_ entry: DialogueEntry, at index: Int) {
+        guard !entries.contains(where: { $0.id == entry.id }) else { return }
+        var row = entry
+        row.translationPending = false
+        entries.insert(row, at: min(entries.count, max(0, index)))
+        trim()
+    }
 
     mutating func observe(_ captions: [Caption]) {
         let removed = Set(captions.filter { $0.status == .superseded }.map(\.id))

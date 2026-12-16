@@ -91,6 +91,7 @@ struct ListeningIndex: Sendable {
     static let maximumQuestions = 5
     private(set) var questions: [ListeningQuestion] = []
     private(set) var rows: [MeetingLine] = []
+    private(set) var structureRevision = 0
     private var positions: [UUID: Int] = [:]
     private var rules: [UUID: [Int: QuestionEvidence]] = [:]
     private var modelHits: [UUID: [Int: QuestionEvidence]] = [:]
@@ -146,10 +147,11 @@ struct ListeningIndex: Sendable {
     /// Only the last edited row and its immediate successor need reevaluating.
     /// Appending a new utterance never causes a full transcript rescan.
     mutating func synchronize(_ minutes: MeetingMinutes, retainingQuestions: Bool = false) -> IndexSet {
-        if session != minutes.id {
-            let drafts = session == nil || retainingQuestions ? questions : []
+        if session != minutes.id || structureRevision != minutes.structureRevision {
+            let drafts = session == nil || session == minutes.id || retainingQuestions ? questions : []
             self = Self()
             session = minutes.id
+            structureRevision = minutes.structureRevision
             questions = drafts
         }
         var changed = IndexSet()

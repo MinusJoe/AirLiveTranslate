@@ -80,9 +80,10 @@ private struct MeetingCalendarDraft: View {
     }
 }
 
-private struct CalendarReview: UIViewControllerRepresentable {
+struct CalendarReview: UIViewControllerRepresentable {
     let title: String
     let start: Date
+    var alertAtStart = false
     let finish: (Bool) -> Void
 
     @MainActor
@@ -103,6 +104,7 @@ private struct CalendarReview: UIViewControllerRepresentable {
         event.title = String(title.prefix(240))
         event.startDate = start
         event.endDate = start.addingTimeInterval(1800)
+        if alertAtStart { event.addAlarm(EKAlarm(relativeOffset: 0)) }
         view.eventStore = store
         view.event = event
         view.editViewDelegate = context.coordinator

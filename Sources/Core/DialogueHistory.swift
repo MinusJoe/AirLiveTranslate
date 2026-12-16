@@ -12,6 +12,7 @@ struct SavedDialogue: Identifiable, Codable, Equatable, Sendable {
         let source: String?
         let target: String?
         let home: String
+        let incoming: Bool?
 
         init(_ line: MeetingLine) {
             id = line.id
@@ -22,6 +23,26 @@ struct SavedDialogue: Identifiable, Codable, Equatable, Sendable {
             source = line.sourceLanguage?.rawValue
             target = line.targetLanguage?.rawValue
             home = line.homeLanguage.rawValue
+            incoming = line.isIncoming
+        }
+
+        var meetingLine: MeetingLine {
+            let isMine = speaker.hasPrefix("我") || speaker == (AppLanguage(rawValue: home)?.localizedName ?? "") + "发言"
+            return MeetingLine(id: id, time: time, original: original, translated: translation,
+                               participant: speaker, sourceLanguage: source.flatMap(AppLanguage.init(rawValue:)),
+                               targetLanguage: target.flatMap(AppLanguage.init(rawValue:)),
+                               homeLanguage: AppLanguage(rawValue: home) ?? .chinese,
+                               separateReadingTurn: true, isIncoming: incoming ?? !isMine)
+        }
+
+        var dialogueEntry: DialogueEntry {
+            let line = meetingLine
+            let mine = !line.isIncoming && !speaker.contains("待确认")
+            let kind: DialogueEntry.Kind = mine ? .prompt : .heard
+            return DialogueEntry(id: id, original: original, translated: translation, kind: kind,
+                                 sourceLanguage: line.sourceLanguage, translatedLanguage: line.targetLanguage,
+                                 partnerLanguage: mine ? line.targetLanguage : line.sourceLanguage,
+                                 homeLanguage: line.homeLanguage, audioStarted: true, savedSpeaker: speaker)
         }
 
         var primary: String {
@@ -44,6 +65,8 @@ struct SavedDialogue: Identifiable, Codable, Equatable, Sendable {
     let started: Date
     let turns: [Turn]
     let omitted: Int
+    var facts: [DialogueFact]?
+    var factsModel: String?
 
     init?(_ minutes: MeetingMinutes) {
         guard let start = minutes.lines.first?.time else { return nil }
@@ -117,6 +140,11 @@ actor DialogueHistoryFiles {
 
     func write(_ minutes: MeetingMinutes) throws -> SavedDialogue? {
         guard let record = SavedDialogue(minutes) else { return nil }
+        try saveRecord(record)
+        return record
+    }
+
+    func saveRecord(_ record: SavedDialogue) throws {
         let bytes = try JSONEncoder().encode(record)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         #if os(iOS)
@@ -129,7 +157,6 @@ actor DialogueHistoryFiles {
         let options: Data.WritingOptions = [.atomic]
         #endif
         try bytes.write(to: file(record.id), options: options)
-        return record
     }
 
     /// Never enumerate or recursively remove the parent directory. Limit

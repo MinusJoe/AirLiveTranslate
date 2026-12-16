@@ -24,12 +24,19 @@ final class DialogueCoordinator: ObservableObject {
     private let defaults: UserDefaults
     private var initialReplyLanguage: AppLanguage
     @Published private(set) var device: DialogueDevice = .phone
-    @Published private(set) var phase: Phase = .idle
+    @Published private(set) var phase: Phase = .idle { didSet { updateActivity() } }
     @Published private(set) var bufferingOpening = false
     private var openingFIFO: BufferedMicrophoneAudio?
     @Published private(set) var preparationResources: [ModelResource] = []
     @Published private(set) var entries: [DialogueEntry] = [] {
-        didSet { cachedParagraphs = nil }
+        didSet {
+            cachedParagraphs = nil
+            if let row = entries.last, row.savedSpeaker == nil, listener.lockScreenCaptions.sharesText,
+               activity.sessionID != nil, !oldValue.contains(where: { $0.id == row.id }) {
+                visibleTurn = (row.id, Date().addingTimeInterval(25))
+            }
+            updateActivity()
+        }
     }
     private var cachedParagraphs: [ReadingParagraph<DialogueEntry>]?
     var readingParagraphs: [ReadingParagraph<DialogueEntry>] {
@@ -66,12 +73,27 @@ final class DialogueCoordinator: ObservableObject {
     private var history = DialogueTranscript(existing: [])
     let notebook = ListeningNotebook()
     let archive: DialogueHistoryStore
+    let didResume = PassthroughSubject<Void, Never>()
+    @Published private(set) var lockedGuest: Int?
+    @Published private(set) var cacheSpeech = false
+    @Published var automaticExtraction: MeetingConnection?
+    @Published private(set) var undoID: UUID?
+    private var undoItem: (line: MeetingLine, position: Int, entry: DialogueEntry?, before: UUID?)?
+    private var undoTask: Task<Void, Never>?
+    private var speechCache = DialogueAudioCache()
+    private var cacheExpiry: Task<Void, Never>?
+    private var resumingID: UUID?
+    private let activity = ControlRecordingActivity()
+    private var visibleTurn: (id: UUID, expires: Date)?
+    @Published private(set) var activityNotice = ""
     private var forgotten: UUID?
     private var beganConversation = false
+    private let listeningAlerts = ListeningAlerts()
     private(set) var minutes = MeetingMinutes() {
         didSet {
             notebook.observe(minutes)
-            archive.observe(minutes)
+            let edited = oldValue.id == minutes.id && oldValue.structureRevision != minutes.structureRevision
+            archive.observe(minutes, force: edited)
         }
     }
     var minutesForReview: MeetingMinutes { notebook.snapshot(minutes) }
@@ -162,6 +184,7 @@ final class DialogueCoordinator: ObservableObject {
         guard canAct, speed != recognitionSpeed else { return }
         recognition.speed = speed
         recognitionSpeed = speed
+        updateActivity()
         defaults.set(speed.rawValue, forKey: DialogueRecognition.key)
     }
 
@@ -175,7 +198,31 @@ final class DialogueCoordinator: ObservableObject {
         }
     }
 
-    func start(enrollment: Bool = false, additional: Bool = false, approved: TranslationProfile? = nil) {
+    func replaceArchived(_ record: SavedDialogue, with next: MeetingMinutes) async -> Bool {
+        guard archive.available(record), resumingID != record.id,
+              record.id != minutes.id || phase == .idle else { return false }
+        if record.id == minutes.id { cancelTranslations() }
+        guard await archive.replace(record, with: next) else { return false }
+        if record.id == minutes.id, phase == .idle, let saved = SavedDialogue(next) {
+            clearUndo()
+            pendingSend = nil
+            history = DialogueTranscript(resuming: saved)
+            notebook.resume(next)
+            minutes = next
+            entries = history.entries
+        }
+        return true
+    }
+
+    func resume(_ record: SavedDialogue) {
+        guard canConfigureDialogue, archive.available(record), !record.turns.isEmpty else { return }
+        automaticExtraction = nil
+        start(approved: textProfile, continuing: record)
+        if resumingID == record.id { didResume.send() }
+    }
+
+    func start(enrollment: Bool = false, additional: Bool = false, approved: TranslationProfile? = nil,
+               continuing record: SavedDialogue? = nil) {
         guard phase == .idle else { return }
         if !enrollment, !textProfile.allowsStart(approved: approved) {
             message = "翻译设置已变化，请重新确认后开始。"
@@ -183,16 +230,18 @@ final class DialogueCoordinator: ObservableObject {
         }
         guard listener.reserveDialogueAudio() else { return }
         pendingSend = nil
+        resumingID = record?.id
         if !enrollment { cancelTranslations() }
         gallery = VoiceGallery()
         if automaticLanguage && !enrollment {
             language = listener.isBidirectional ? listener.target : initialReplyLanguage
         }
-        launch(enrollment: enrollment, newConversation: !enrollment, additional: additional)
+        if !enrollment { beginActivity() }
+        launch(enrollment: enrollment, newConversation: !enrollment, additional: additional, continuing: record)
     }
 
     private func launch(enrollment: Bool = false, newConversation: Bool = false, additional: Bool = false,
-                        notice: String? = nil) {
+                        notice: String? = nil, continuing record: SavedDialogue? = nil) {
         switchingDevice = false
         preview = nil
         let token = UUID()
@@ -325,11 +374,23 @@ final class DialogueCoordinator: ObservableObject {
                 bufferingOpening = false
                 if newConversation {
                     focusedGuest = nil
-                    let fresh = MeetingMinutes()
-                    notebook.observe(fresh, retainingQuestions: minutes.lines.isEmpty)
-                    archive.begin(fresh.id)
+                    if let record, !archive.available(record) { throw PipelineError.message("对话记录已变化，请重新打开。") }
+                    let fresh = record.map { MeetingMinutes(resuming: $0) } ?? MeetingMinutes()
+                    if record != nil { notebook.resume(fresh) }
+                    else { notebook.observe(fresh, retainingQuestions: minutes.lines.isEmpty) }
+                    archive.begin(fresh.id, resuming: record)
                     forgotten = nil
-                    history = DialogueTranscript(existing: []); minutes = fresh; entries = []
+                    resumingID = nil
+                    lockedGuest = nil
+                    clearUndo()
+                    speechCache.clear()
+                    history = record.map { DialogueTranscript(resuming: $0) } ?? DialogueTranscript(existing: [])
+                    minutes = fresh
+                    entries = history.entries
+                    if automaticLanguage, let prior = record?.turns.last(where: { $0.meetingLine.isIncoming }),
+                       let code = prior.source, let lastGuest = AppLanguage(rawValue: code), lastGuest != homeLanguage {
+                        language = lastGuest
+                    }
                     beganConversation = true
                 }
                 phase = enrollment ? .enrolling : .capturing
@@ -398,8 +459,10 @@ final class DialogueCoordinator: ObservableObject {
         let line = GroupUtterance(text: TranslationPreferences.load().corrected(input.text, source: input.source),
                                   source: input.source, embedding: input.embedding, mixed: input.mixed)
         let party: VoiceParty = line.mixed || line.source == nil ? .unidentified : gallery.identify(
-            line.embedding, owner: owner, language: line.source, pendingLabels: Array(pendingSpeakers.values), home: homeLanguage
+            line.embedding, owner: owner, language: line.source, pendingLabels: Array(pendingSpeakers.values), home: homeLanguage,
+            allowNewGuest: lockedGuest == nil
         )
+        guard DialogueFocus.allows(party, mixed: line.mixed, locked: lockedGuest) else { return }
         guard let source = line.source, automaticLanguage || source == homeLanguage || source == language else {
             history.addSpoken(line, translation: "", party: party, direction: nil, partner: language, heardAt: heardAt, home: homeLanguage)
             publishLine()
@@ -417,6 +480,7 @@ final class DialogueCoordinator: ObservableObject {
         }
         let id = history.addSpoken(line, translation: "", party: party, direction: direction, partner: partner,
                                    pending: true, heardAt: heardAt)
+        if cacheSpeech, let samples = input.reviewSamples { speechCache.insert(samples, id: id); scheduleExpiry() }
         let job = DialogueTranslationJob(id: id, original: line.text, pair: .init(source: source, target: direction.target),
                                          capture: token, automaticHeadphones: direction.automaticHeadphones,
                                          queuedAt: heardAt)
@@ -468,6 +532,7 @@ final class DialogueCoordinator: ObservableObject {
                     if updated || !history.entries.contains(where: { $0.id == job.id }),
                        let index = minutes.index(of: job.id), minutes.lines[index].original == job.original {
                         minutes.completeDialogueTranslation(job, text: text)
+                        if phase == .capturing { listeningAlerts.receive(minutes.lines[index]) }
                     }
                     guard updated else { pool.resetContext(); continue }
                     entries = history.entries
@@ -529,9 +594,88 @@ final class DialogueCoordinator: ObservableObject {
         }
     }
 
+    var lockOptions: [Int] { gallery.recognizedGuests.sorted() }
+
+    func lockSpeaker(_ index: Int?) {
+        guard phase == .capturing else { return }
+        if let index, !lockOptions.contains(index) { return }
+        lockedGuest = index
+        selectGuest(index)
+        translationPool?.resetContext()
+        updateActivity()
+    }
+
+    func setSpeechCache(_ enabled: Bool) {
+        guard canAct || !enabled else { return }
+        cacheSpeech = enabled
+        if !enabled {
+            cacheExpiry?.cancel()
+            cacheExpiry = nil
+            speechCache.clear()
+        }
+    }
+
+    private func scheduleExpiry() {
+        guard cacheExpiry == nil, let expiry = speechCache.nextExpiry else { return }
+        cacheExpiry = Task { [weak self] in
+            let delay = max(0, expiry - ProcessInfo.processInfo.systemUptime)
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            guard let self, !Task.isCancelled else { return }
+            self.cacheExpiry = nil
+            self.speechCache.purge(now: ProcessInfo.processInfo.systemUptime)
+            self.scheduleExpiry()
+        }
+    }
+
+    func cachedSpeech(_ id: UUID) -> [Float]? {
+        guard cacheSpeech, beganConversation, entries.contains(where: { $0.id == id }) else { return nil }
+        return speechCache.clip(id)
+    }
+
+    private func clearUndo() {
+        undoTask?.cancel()
+        undoTask = nil
+        undoItem = nil
+        undoID = nil
+    }
+
+    func deleteTurn(_ id: UUID) {
+        guard canAct, let position = minutes.index(of: id) else { return }
+        let before = entries.firstIndex { $0.id == id }.flatMap { i in i + 1 < entries.count ? entries[i + 1].id : nil }
+        assignments[id]?.task.cancel()
+        assignments[id] = nil
+        pendingSpeakers[id] = nil
+        translationQueue.remove(id)
+        if preview?.id == id { preview = nil }
+        withdrawAudio(for: id)
+        translationPool?.resetContext()
+        speechCache.discard(id)
+        guard let line = minutes.removeTurn(id) else { return }
+        clearUndo()
+        undoItem = (line, position, history.removeTurn(id), before)
+        undoID = id
+        entries = history.entries
+        undoTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.clearUndo()
+        }
+    }
+
+    func undoDeletion() {
+        guard canAct, let item = undoItem, minutes.index(of: item.line.id) == nil else { return }
+        minutes.restoreTurn(item.line, at: item.position)
+        if let entry = item.entry {
+            let next = item.before.flatMap { key in entries.firstIndex { $0.id == key } }
+            let index = next ?? max(0, entries.count - (minutes.lines.count - item.position - 1))
+            history.restoreTurn(entry, at: index)
+            entries = history.entries
+        }
+        clearUndo()
+    }
+
     func selectGuest(_ guest: Int?) {
-        guard phase == .capturing, focusedGuest != guest else { return }
-        if let guest, !guestOptions.contains(guest) { return }
+        guard phase == .capturing, focusedGuest != guest, lockedGuest == nil || lockedGuest == guest else { return }
+        if let guest, lockedGuest != guest, !guestOptions.contains(guest) { return }
         focusedGuest = guest
         earQueue = earQueue.filter { mayPlay($0) }
         if let activeEar, !activeEar.manual,
@@ -707,7 +851,7 @@ final class DialogueCoordinator: ObservableObject {
     }
 
     var replyCandidate: DialogueEntry? {
-        guard let last = entries.last, last.speaker == .partner, last.kind == .heard,
+        guard let last = entries.last, minutes.lines.last?.id == last.id, last.savedSpeaker == nil, last.speaker == .partner, last.kind == .heard,
               !last.overlapping, !last.isProvisional, last.supersededBy == nil, !last.translationPending,
               pendingSpeakers[last.id] == nil, last.sourceLanguage != nil, last.sourceLanguage != last.homeLanguage else { return nil }
         return last
@@ -950,12 +1094,61 @@ final class DialogueCoordinator: ObservableObject {
         entries = history.entries
     }
 
+    private func beginActivity() {
+        visibleTurn = nil
+        activityNotice = ""
+        guard listener.lockScreenCaptions != .off, activity.sessionID == nil else { return }
+        do {
+            _ = try activity.begin(fromControl: false) { [weak self] id in
+                guard let self, activity.sessionID == id else { return }
+                activity.finish(failed: false)
+                visibleTurn = nil
+            }
+        } catch { activityNotice = "实时活动不可用，对话仍可继续。" }
+    }
+
+    func displayChanged() {
+        visibleTurn = nil
+        activityNotice = ""
+        if listener.lockScreenCaptions == .off { activity.finish(failed: false); return }
+        if beganConversation { beginActivity() }
+        updateActivity()
+    }
+
+    func endFromActivity(_ id: String) -> Bool {
+        guard activity.sessionID == id else { return false }
+        if phase != .finishing && phase != .idle { end() }
+        return true
+    }
+
+    private func updateActivity() {
+        guard activity.sessionID != nil, phase != .idle, phase != .enrolling else { return }
+        let status: String
+        switch phase {
+        case .capturing: status = "面对面"
+        case .preparing: status = "准备对话"
+        case .finishing: status = "整理对话"
+        case .privatePlayback, .externalPlayback: status = "播放中"
+        case .editing: status = "等待输入"
+        default: return
+        }
+        let row = entries.last
+        let expiry = row?.id == visibleTurn?.id ? visibleTurn?.expires : nil
+        let preview = phase == .capturing ? listener.lockScreenCaptions.dialoguePreview(row, expires: expiry) : nil
+        let direction = homeLanguage.localizedName + " ⇄ " + language.localizedName
+        let waiting = entries.lazy.filter(\.translationPending).count
+        activity.show(phase == .preparing ? .connecting : .listening, direction: direction, pending: waiting,
+                      preview: preview, dialogueState: status, recognitionMode: recognitionSpeed.title,
+                      speakerLocked: lockedGuest != nil)
+    }
+
     func checkpointConversation() {
         if beganConversation { archive.observe(minutes, force: true) }
     }
 
     @discardableResult
     func removeConversations(_ ids: Set<UUID>) async -> Bool {
+        guard resumingID.map({ !ids.contains($0) }) ?? true else { return false }
         let removed = await archive.remove(ids)
         if removed.contains(minutes.id) {
             forgotten = minutes.id
@@ -967,6 +1160,7 @@ final class DialogueCoordinator: ObservableObject {
     private func clearDeletedConversationIfIdle() {
         guard phase == .idle, forgotten == minutes.id, !beganConversation else { return }
         cancelTranslations()
+        clearUndo()
         pendingSend = nil
         typingFallback = nil
         history = DialogueTranscript(existing: [])
@@ -977,11 +1171,19 @@ final class DialogueCoordinator: ObservableObject {
     }
 
     private func publishLine() {
-        if let last = history.entries.last { minutes.recordDialogue(last) }
+        if let last = history.entries.last {
+            minutes.recordDialogue(last)
+            if phase == .capturing, let index = minutes.index(of: last.id) {
+                listeningAlerts.receive(minutes.lines[index])
+            }
+        }
         entries = history.entries
     }
     private func fail(_ reason: String, token: UUID) { if epoch == token { reset(reason) } }
     private func reset(_ note: String, finishTranslations: Bool = false) {
+        activity.finish(failed: false)
+        activityNotice = ""
+        visibleTurn = nil
         switchingDevice = false
         epoch = UUID()
         afterDrain = nil
@@ -1006,12 +1208,28 @@ final class DialogueCoordinator: ObservableObject {
         prepareWaiter?.resume(throwing: CancellationError())
         prepareWaiter = nil
         gallery = VoiceGallery(); owner = []
+        lockedGuest = nil
+        resumingID = nil
+        setSpeechCache(false)
         resumeAfterAction = false; isEditingPlayback = false; typingFallback = nil
         models = nil
         if beganConversation {
+            let canAnalyze = archive.saves(minutes.id)
             archive.finish(minutes)
+            if canAnalyze, finishTranslations, let service = automaticExtraction, !minutes.lines.isEmpty {
+                let id = minutes.id
+                let settings = listener.modelPreferences
+                let store = archive
+                Task {
+                    await store.flush()
+                    guard let record = store.conversations.first(where: { $0.id == id }),
+                          settings.dialogueAssistant == service else { return }
+                    store.extract(record, service: service, preferences: settings)
+                }
+            }
             if entries.isEmpty && minutes.lines.isEmpty { minutes = MeetingMinutes() }
         }
+        automaticExtraction = nil
         beganConversation = false
         phase = .idle
         listener.releaseDialogueAudio()

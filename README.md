@@ -1,5 +1,9 @@
 # DuoWave
 
+**DuoWave 0.1.25** adds conversation Live Activities and Dynamic Island updates, speaker focus, transcript corrections, follow-up suggestions and a floating AI assistant. Drag the assistant to either edge or turn it off in Settings. It uses the existing assistant model and only receives selected text when you send a question.
+
+Nearby conversations pair two iPhones using a QR code. Each device recognizes speech and translates received text locally. Travel tools now include booking checks, a menu order list, shopping assistance, shared expenses, map translation, tax estimates, size references and departure reminders. See [Translation tools](docs/TRANSLATION_TOOLS.md) and the [device test plan](docs/DEVICE_TEST_PLAN.md).
+
 **DuoWave 0.1.24** — Face-to-face conversations start with one tap. Choose Fast, Balanced or Accurate recognition to adjust pause timing and background noise filtering. Tools → History → Face-to-face lists completed conversations with search, individual deletion and a separate clear-all action. The history preference controls automatic saving.
 
 0.1.23 测试版把常规听译和同传合并到「听译」，新增双向语种、首页面对面、出行工具、拍照 AI 分析及 DeepSeek 和 Kimi 预设。

@@ -142,7 +142,9 @@ actor GroupSpeechAnalyzer {
                 try await receive(part)
             }
         } else {
-            try await receive(line)
+            var captured = line
+            if !mixed { captured.reviewSamples = audio }
+            try await receive(captured)
         }
     }
 }

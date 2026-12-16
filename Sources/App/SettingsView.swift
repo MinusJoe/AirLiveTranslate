@@ -7,6 +7,7 @@ struct SettingsView: View {
     @Binding var highlightInformation: Bool
     @AppStorage(CaptionSize.key) private var captionPoints = CaptionSize.standard
     @Environment(\.airLiveTypeface) private var typeface
+    @AppStorage(AssistantHost.enabledKey) private var assistantEnabled = true
 
     var body: some View {
         List {
@@ -35,6 +36,9 @@ struct SettingsView: View {
             } header: { AudioSectionTitle("字幕") }
             .surfaceRow()
             Section {
+                Toggle(isOn: $assistantEnabled) {
+                    Label { Text("AI 助手悬浮球") } icon: { AssistantGlyph().foregroundStyle(AudioTheme.accent) }
+                }
                 NavigationLink("听译与回听") { ListeningReplaySettings(model: model) }
                 if model.liveInput == .microphone && (model.inputActive || model.captureSource == .headset) {
                     NavigationLink { ListeningDeviceStatus(model: model) } label: {
@@ -89,6 +93,7 @@ private struct ListeningReplaySettings: View {
                 if !model.canConfigure { Text("暂停后可切换。") }
             }.surfaceRow()
             InterpretationTranslationSettings(model: model, services: model.modelPreferences)
+            ListeningAssistSection().disabled(!model.canConfigure)
             Section {
                 Picker("播报策略", selection: $model.playbackStrategy) {
                     ForEach(SimultaneousPlayback.allCases) { strategy in
@@ -213,7 +218,7 @@ private struct AdvancedListeningSettings: View {
                     Text(model.activityNotice).font(.footnote).foregroundStyle(AudioTheme.secondary)
                 }
             } footer: {
-                Text("默认仅显示状态。锁屏字幕可能被他人看到，也可能延迟刷新。控制中心启动时保留状态。")
+                Text("听译和面对面共用此设置。默认仅显示状态，展开灵动岛可查看详情。锁屏字幕可能被他人看到。")
             }.surfaceRow()
             Section {
                 NavigationLink("设备状态") { ListeningDeviceStatus(model: model) }

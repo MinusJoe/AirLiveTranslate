@@ -201,10 +201,12 @@ struct TripExpense: Identifiable, Equatable, Codable, Sendable {
     var currency: String
     var note = ""
     var conversion: Conversion?
+    var sharing: TravelShare?
 
     private static let allowed = Set(Locale.commonISOCurrencyCodes).union(ReferenceCurrency.codes)
     var valid: Bool {
         guard Self.allowed.contains(currency), amount > 0, amount < 1_000_000_000_000, note.count <= 120 else { return false }
+        guard sharing?.valid != false else { return false }
         guard let conversion else { return true }
         return conversion.rate > 0 && conversion.rate < 1_000_000_000 && conversion.target != currency &&
             Self.allowed.contains(conversion.target) && conversion.provider.count <= 40

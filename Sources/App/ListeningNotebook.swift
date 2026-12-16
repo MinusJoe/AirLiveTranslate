@@ -25,7 +25,7 @@ final class ListeningNotebook: ObservableObject, Identifiable {
     }
 
     func observe(_ minutes: MeetingMinutes, retainingQuestions: Bool = false) {
-        let reset = index.session != minutes.id
+        let reset = index.session != minutes.id || index.structureRevision != minutes.structureRevision
         if reset { invalidate() }
         let changed = index.synchronize(minutes, retainingQuestions: retainingQuestions)
         guard reset || !changed.isEmpty else { return }
@@ -33,6 +33,12 @@ final class ListeningNotebook: ObservableObject, Identifiable {
         // Remove obsolete suggestions immediately, even if matching is busy.
         if reset || minutes.lastEdit.map({ changed.contains($0) }) == true { publish() }
         process()
+    }
+
+    func resume(_ minutes: MeetingMinutes) {
+        invalidate()
+        index = ListeningIndex()
+        observe(minutes)
     }
 
     func save(_ question: String, replacing id: UUID? = nil) throws {

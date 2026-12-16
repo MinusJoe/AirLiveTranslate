@@ -432,3 +432,32 @@ Retest build / result:
 - Switch audio routes, navigate to another tab, play a reply and return. A single session should produce one record. End an empty session and verify there is no empty record.
 - Delete the latest conversation while its final translation is pending, then relaunch. Verify it stays deleted. Confirm that clearing history while a new conversation is active keeps the live session, saved translations, favorites and meeting entries.
 - Turn history off before starting and during a conversation. Re-enable it and start a fresh session. Check the old sessions remain private. Test a locked device, retry on unlock and verify that a damaged file does not hide other conversations.
+
+## Local conversation enhancements
+
+- With an enrolled wearer, ask guests A and B to speak. Lock A and verify B, overlapping speech and uncertain voices do not create new captions, model requests or audio. Unlock and verify both guests return. Check headphone focus separately.
+- Test deletion and undo while an utterance is queued, playing and being translated. Check search, notebook citations, minutes and relaunch. Repeat on a saved record and on a live listening caption.
+- Resume a pre-upgrade record with and without history saving. Interrupt microphone setup and switch audio routes. Check that the original survives failure and new turns remain in the same conversation after successful capture.
+- With audio caching off, confirm that replay-based recognition is unavailable. With it on, test a short phrase, expiry, manually clearing the cache, ending capture and overlapping speech. Verify that only editable text enters the retranslation flow.
+- Use mock Chat Completions and Responses providers. Check latest-only and six-turn suggestions, opt-in extraction after stopping, exact citations, changed or deleted records, model switches, offline mode, calendar review and itinerary merge conflicts.
+- Check status-only, translated, bilingual and disabled activities on a physical iPhone. Check the compact island, expansion, stale text, switching between sessions, incoming phone call, manual dismissal, session-specific Stop action and missing activity permission.
+
+### Nearby mode and trip tools
+
+- Pair two physical iPhones, including one with a non-Chinese language. Check denied local-network and camera permissions, wrong codes, expiry, losing a peer, connecting a third device, returning from the background and a fresh second session. Verify only the paired device sees sent text. Confirm neither voice drafts nor paired turns appear in the translation journal or custom-provider requests.
+- Try typing, dictation, partial-result corrections, the 45-second cutoff, missing language assets, a route change and disconnecting during speech setup. Immediately start regular listening after leaving. Check both phones have released capture.
+- Compare quiet and sustained noisy headphone listening, loud single words, raw replay, handset speech, interleaved audio and toggling assistance off. System volume must remain unchanged. Test duplicate amounts across both languages, rapid gate changes, own speech and protected lock-screen use.
+- In a saved conversation, import a document, remove sensitive lines and inspect a mock provider request. Return a fabricated quote, a quote from an unselected line and a valid pair. Change providers or enable offline mode mid-request. Check the device displays only current, matching evidence.
+- Try a mixed-currency menu with an ambiguous symbol and a multi-price option. Verify quantities, merchant display, local-only operation, invalid totals and offer restrictions. Check that phone and payment identifiers never enter price prompts.
+- Open a pre-upgrade ledger. Edit shared and private receipts. Compare JPY and USD rounding, a missing rate, a changed rate, a month boundary and offsetting expenses. Check the shopping calculator with a zero fee and a fee greater than the refundable tax.
+- Check a non-Latin map query with spaces, ampersands and a missing pack. Verify the destination before navigation. Test a departure across a time-zone change, permission denial, immediate removal, relaunch and deleting a delivered alert.
+
+### App-wide assistant
+
+- Drag to both edges on all tabs, with large type and in split view. Check saved position, VoiceOver movement, keyboard dismissal, dock expansion, modal sheets and confirmation panels. Verify the Settings toggle survives a relaunch.
+- With an isolated mock provider, test an empty catalog, a saved model, explicit AI opt-out, offline mode, Chat Completions and Responses. Check opening the panel and inserting suggestions cause no network traffic.
+- Quote finalized lines during listening, edit the reference and send. Check the source is frozen, no microphone or playback routes change and no unselected material is transmitted. Verify desktop-text local-only behavior and that nearby transcripts are excluded.
+- Cancel during a delayed response, immediately send another question, then switch providers and background the app. Verify stale results never appear. Check retained history across tabs, the three-exchange follow-up limit, explicit clearing and the 20-turn memory limit.
+
+- Inspect the speech bubble and four waveform bars on both appearances at rest, during drag and in Settings. Check that the shortcut hides when the controls leave no safe position. Expand the nearby composer to several lines and verify text and Send stay accessible.
+- Finish a provisional line without confirmation and supersede another line. Quote recent listening and verify both are excluded. Quote a corrected multi-speaker dialogue and compare speaker labels against the displayed transcript. Switch between assistant suggestions repeatedly with a draft and verify a single prefix and the original text remain. An empty suggestion alone should not start a request.

@@ -59,7 +59,8 @@ final class ControlRecordingActivity {
     }
 
     func show(_ phase: ListeningActivityAttributes.Phase, direction: String? = nil, pending: Int = 0,
-              replaying: Bool = false, simultaneous: Bool = false, preview: LockCaptionPreview? = nil) {
+              replaying: Bool = false, simultaneous: Bool = false, preview: LockCaptionPreview? = nil,
+              dialogueState: String? = nil, recognitionMode: String? = nil, speakerLocked: Bool? = nil) {
         guard let activity else { return }
         let visible = phase == .listening ? preview : nil
         let changed = lastPreview != visible
@@ -71,6 +72,9 @@ final class ControlRecordingActivity {
         state.pending = max(0, min(pending, 99))
         state.replaying = replaying
         state.simultaneous = simultaneous
+        state.dialogueState = dialogueState
+        state.recognitionMode = recognitionMode
+        state.speakerLocked = speakerLocked
         if fresh {
             state.original = visible?.original
             state.translated = visible?.translated

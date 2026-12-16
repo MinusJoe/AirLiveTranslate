@@ -77,6 +77,8 @@ final class AudioController {
     private var playbackGeneration = UUID()
     private var routeGeneration = UUID()
     private(set) var snapshot = AudioSnapshot()
+    private var ambient = AmbientSpeechLevel()
+    private var restoreHaptics = false
     private(set) var rawInputDB: Float?
 
     init() { synthesizer.usesApplicationAudioSession = true }
@@ -431,6 +433,12 @@ final class AudioController {
         let token = routeGeneration
         let canFollow = followsDevices
         let meter = InputLevelMeter()
+        if UserDefaults.standard.bool(forKey: "assist.haptic"), !session.allowHapticsAndSystemSoundsDuringRecording {
+            do {
+                try session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+                restoreHaptics = true
+            } catch { /* Haptics are optional and must not interrupt capture. */ }
+        }
         rawInputDB = nil
         engine.inputNode.installTap(onBus: 0, bufferSize: 1024, format: format) { @Sendable [weak self] buffer, _ in
             // A new hardware format can arrive before the route notification. Do not
@@ -454,6 +462,7 @@ final class AudioController {
                 Task { @MainActor in
                     guard let self, self.routeGeneration == token else { return }
                     self.rawInputDB = decibels
+                    self.ambient.observe(decibels)
                     onLevel(level)
                 }
             }
@@ -591,6 +600,9 @@ final class AudioController {
     func speak(_ text: String, language: AppLanguage, rate: Float, preparedID: UUID? = nil, liveReplayID: UUID? = nil,
                onFirstBufferScheduled: (@MainActor () -> Void)? = nil) async throws {
         let output = try beginPacketStream(liveReplayID)
+        let adaptive = liveReplayID == nil && tapInstalled && !partnerSpeaker &&
+            UserDefaults.standard.bool(forKey: "assist.volume") && Self.headphonesSelected
+        output.volume = adaptive ? ambient.gain : 1
         lastSpeechUsedPrefetch = false
         var candidate = preparedSpeech
         preparedSpeech = nil
@@ -693,6 +705,7 @@ final class AudioController {
     /// original. A screen-audio or Control Center session never owns raw clips.
     func playOriginal(_ samples: [Int16], liveReplayID: UUID? = nil) async throws {
         let output = try beginPacketStream(liveReplayID)
+        output.volume = 1
         guard !samples.isEmpty, !mixingSourcePlayback, !partnerSpeaker,
               !captureRequired || (liveReplayID != nil && !session.categoryOptions.contains(.mixWithOthers)),
               let playbackFormat, engine.isRunning, let inputFormat = AVAudioFormat(
@@ -836,6 +849,11 @@ final class AudioController {
     }
 
     func stop(keepingSessionActive: Bool = false) {
+        ambient = AmbientSpeechLevel()
+        if restoreHaptics {
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(false)
+            restoreHaptics = false
+        }
         routeGeneration = UUID()
         routeWatch?.cancel()
         routeWatch = nil

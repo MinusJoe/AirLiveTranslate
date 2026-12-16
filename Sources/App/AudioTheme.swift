@@ -444,6 +444,7 @@ extension View {
         padding(.horizontal, AudioTheme.pageInset)
             .padding(.top, AudioTheme.itemGap)
             .padding(.bottom, AudioTheme.dockClearance)
+            .anchorPreference(key: AssistantDockKey.self, value: .bounds) { [$0] }
     }
 
     func audioToolIcon() -> some View {

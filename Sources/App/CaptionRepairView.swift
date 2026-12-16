@@ -11,6 +11,7 @@ struct CaptionRepairView: View {
     @Environment(\.scenePhase) private var scene
     @State private var mode: CaptionRepairMode
     @State private var edited: String
+    @State private var recognitionNote = ""
     @State private var connection: MeetingConnection?
     @State private var includeContext: Bool
     @State private var review: CaptionRepairCandidate?
@@ -208,8 +209,65 @@ struct CaptionRepairView: View {
         }
     }
 
+    private var reviewAudio: [Float]? {
+        switch selection.tool {
+        case .live, .simultaneous: return workspace.listener.cachedSpeech(selection.id)
+        case .dialogue: return workspace.listener.dialogue.cachedSpeech(selection.id)
+        default: return nil
+        }
+    }
+
+    private func recognizeAgain() {
+        guard current, !running, let audio = reviewAudio else { recognitionNote = "本句原声已过期。"; return }
+        cancel()
+        let token = generation
+        let library = workspace.listener.modelLibrary
+        recognitionNote = "正在本机重新识别…"
+        operation = Task { @MainActor in
+            defer { if generation == token { operation = nil } }
+            do {
+                let result: String
+                let source = selection.line.source
+                if let preset = WhisperPreset.allCases.reversed().first(where: { WhisperSpeech.hasLocalAssets($0) }) {
+                    if case .failed = library.states[.whisper(preset)] {
+                        throw PipelineError.message("请先在模型中心修复识别模型。")
+                    }
+                    let engine = try await library.loadWorldSpeech(preset)
+                    try Task.checkCancellation()
+                    result = try await engine.recognize(audio, reviewLanguage: source)?.text ?? ""
+                } else if AppLanguage.eastAsianModelLanguages.contains(source),
+                          library.states[.multilingual] == .installed {
+                    let manager = try await library.loadMultilingual()
+                    let decoder = MultilingualSpeech(manager: manager)
+                    let line = try await decoder.recognize(audio)
+                    result = line?.source == source ? line?.text ?? "" : ""
+                } else {
+                    throw PipelineError.message("请先在模型中心下载 Whisper 识别模型。")
+                }
+                try Task.checkCancellation()
+                guard token == generation, current, reviewAudio != nil else { recognitionNote = "本句已变化或原声已过期。"; return }
+                let text = result.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { recognitionNote = "没有识别出清晰的发言。"; return }
+                guard text != selection.line.original else { recognitionNote = "重新识别结果与原文一致。"; return }
+                edited = text
+                mode = .manual
+                recognitionNote = "已填入候选原文，核对后再翻译。"
+            } catch {
+                if !Task.isCancelled && generation == token { recognitionNote = error.localizedDescription }
+            }
+        }
+    }
+
     private var inputSection: some View {
         Section {
+            if reviewAudio != nil {
+                Button("用原声重新识别", systemImage: "waveform") { recognizeAgain() }
+                    .disabled(running || !current)
+            } else if selection.tool == .dialogue && !workspace.listener.dialogue.cacheSpeech {
+                Text("若要重新识别，请在发言前从面对面「…」开启本次缓存原声。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            if !recognitionNote.isEmpty { Text(recognitionNote).font(.footnote).foregroundStyle(.secondary) }
             if mode == .manual {
                 TextField("更正原文", text: $edited, axis: .vertical).lineLimit(2...8)
                     .accessibilityLabel("更正原文").disabled(running)
@@ -260,6 +318,7 @@ struct CaptionRepairView: View {
 
     private func cancel() {
         generation = UUID()
+        if recognitionNote == "正在本机重新识别…" { recognitionNote = "" }
         operation?.cancel()
         operation = nil
         review = nil

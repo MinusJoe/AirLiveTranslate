@@ -123,7 +123,8 @@ actor WhisperSpeech {
     }
 
     func recognize(_ samples: [Float], alignWords: Bool = false, previewLanguage: String? = nil,
-                   live: LiveOptions? = nil, dialogue: DialogueSpeechEvidence? = nil) async throws -> TimedHypothesis? {
+                   live: LiveOptions? = nil, dialogue: DialogueSpeechEvidence? = nil,
+                   reviewLanguage: AppLanguage? = nil) async throws -> TimedHypothesis? {
         // Route changes can cancel an in-flight clip and immediately start the next FIFO.
         // WhisperKit uses shared decoder buffers, so wait for the old call to actually exit.
         let previous = inFlight
@@ -136,7 +137,10 @@ actor WhisperSpeech {
             let tag: String
             let source: AppLanguage?
             var nextHint: String?
-            if alignWords, let previewLanguage, let known = AppLanguage(rawValue: previewLanguage) {
+            if let reviewLanguage {
+                source = reviewLanguage
+                tag = ["zh-Hans": "zh", "fil": "tl", "jv": "jw"][reviewLanguage.rawValue] ?? reviewLanguage.rawValue
+            } else if alignWords, let previewLanguage, let known = AppLanguage(rawValue: previewLanguage) {
                 tag = previewLanguage
                 source = known
             } else {
@@ -177,7 +181,7 @@ actor WhisperSpeech {
             let retryEnabled = !alignWords && live?.accentAssist == true && !attemptedContext
             // Keep WhisperKit's usual first-token recovery even with accent
             // assistance. When it already retried, never add a third pass.
-            let fallbacks = alignWords && live != nil ? 0 : 1
+            let fallbacks = reviewLanguage != nil ? 2 : (alignWords && live != nil ? 0 : 1)
             // A stop immediately after a forced cut can leave less audio than
             // WhisperKit's end padding. Never pad the published capture clock.
             let ending = live != nil && !alignWords && samples.count < 1_600

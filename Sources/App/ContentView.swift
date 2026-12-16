@@ -36,6 +36,7 @@ struct ContentView: View {
     @StateObject private var updates = AppUpdates()
     @Environment(\.scenePhase) private var scenePhase
     @State private var showUpdate = false
+    @State private var showAssistant = false
     @StateObject private var workspace = TranslationWorkspace(listener: .shared)
     @State private var section = AirLiveSection.listen
     @State private var showSettings = false
@@ -50,6 +51,7 @@ struct ContentView: View {
     @State private var pendingStart: ListeningStart?
     @State private var askSkip = false
     @State private var showConversation = false
+    @State private var listeningNavigation = UUID()
     @State private var showDirection = false
     @State private var startAfterPreparation = false
     @State private var followsTranscript = true
@@ -123,7 +125,7 @@ struct ContentView: View {
 
     var body: some View {
         TabView(selection: $section) {
-            Tab("听译", systemImage: AirLiveSymbol.listen.rawValue, value: AirLiveSection.listen) { listeningRoot }
+            Tab("听译", systemImage: AirLiveSymbol.listen.rawValue, value: AirLiveSection.listen) { listeningRoot.id(listeningNavigation) }
             Tab("翻译", systemImage: AirLiveSymbol.translate.rawValue, value: AirLiveSection.translate) {
                 NavigationStack { TranslationDeskView(workspace: workspace) }
             }
@@ -135,6 +137,7 @@ struct ContentView: View {
             }
         }
         .tint(AudioTheme.accent)
+        .modifier(AssistantHost(presented: $showAssistant))
         .overlay(alignment: .top) { SaveFeedbackBanner() }
         .actionPrompt(item: $workspace.disclosure) { request in
             ActionPrompt("在线回译个人记忆？", message: request.detail,
@@ -144,6 +147,11 @@ struct ContentView: View {
         .actionPromptHost()
         .environmentObject(workspace.saveFeedback)
         .environmentObject(workspace)
+        .onReceive(model.dialogue.didResume) { _ in
+            showConversation = true
+            listeningNavigation = UUID()
+            section = .listen
+        }
         .onChange(of: section) { _, _ in
             workspace.stopVoice()
             workspace.cancelText()
@@ -185,7 +193,7 @@ struct ContentView: View {
         scenePhase == .active && model.canConfigure && (model.state == .idle || model.state == .paused)
             && section == .listen && !showSettings && !showCatchUp && !showConversation && !showUpdate
             && meetingSheet == nil && repair == nil && !showDirection && !showNotebook
-            && !askEnd && !askSkip && !startAfterPreparation
+            && !askEnd && !askSkip && !startAfterPreparation && !showAssistant
     }
 
     private var brandBar: some View {
@@ -380,6 +388,14 @@ struct ContentView: View {
                             }
                         }
                     }
+                    let removable = paragraph.rows.filter { model.canDeleteCaption($0) }
+                    if !removable.isEmpty {
+                        Menu("删除单句", systemImage: "trash") {
+                            ForEach(removable) { row in
+                                Button(String(row.original.prefix(32)), role: .destructive) { model.deleteCaption(row.id) }
+                            }
+                        }
+                    }
                     ForEach(paragraph.rows.filter { !$0.translated.isEmpty && !$0.isProvisional }) { row in
                         favoriteButton(row)
                     }
@@ -541,6 +557,9 @@ struct ContentView: View {
         }
         .contextMenu {
             LivePlaybackMenu(model: model, caption: caption)
+            if model.canDeleteCaption(caption) {
+                Button("删除这句", systemImage: "trash", role: .destructive) { model.deleteCaption(caption.id) }
+            }
             if caption.repairLine != nil {
                 Button("纠错与重译", systemImage: "wand.and.stars") { repair = model.reviewSelection(caption.id) }
             }
@@ -662,6 +681,13 @@ struct ContentView: View {
 
     private var controls: some View {
         VStack(spacing: AudioTheme.statusGap) {
+            if model.removedCaptionID != nil {
+                HStack {
+                    Text("已删除一句").font(.footnote)
+                    Spacer()
+                    Button("撤销", systemImage: "arrow.uturn.backward") { model.undoDeleteCaption() }
+                }
+            }
             VStack(spacing: 4) {
                 if let notice = model.replayNotice, model.isRunning {
                     Text(notice).font(.footnote).foregroundStyle(AudioTheme.secondary)

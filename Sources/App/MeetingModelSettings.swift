@@ -90,6 +90,7 @@ final class MeetingModelPreferences: ObservableObject {
     }
     /// Extra AI actions follow the former minutes assignment, including an explicit opt-out.
     var assistant: MeetingConnection? { remote(for: .summary) }
+    var dialogueAssistant: MeetingConnection? { assistant ?? translationConnection(.dialogue) }
 
     var assistantHint: String {
         if travelLocalOnly { return "旅行离线模式下 AI 已停用。" }

@@ -252,14 +252,29 @@ final class TranslationViewModel: ObservableObject {
         } else { invalidatePreparation() }
     }
 
+    private var nearbyOwnsAudio = false
+
+    func reserveNearbyAudio() -> Bool {
+        guard canConfigure, reserveDialogueAudio() else { return false }
+        nearbyOwnsAudio = true
+        return true
+    }
+
+    func releaseNearbyAudio() {
+        guard nearbyOwnsAudio else { return }
+        nearbyOwnsAudio = false
+        releaseDialogueAudio()
+    }
+
     func reserveDialogueAudio() -> Bool {
+        guard !nearbyOwnsAudio else { return false }
         guard !isRunning, !isBusy, !isReplaying else { return false }
         stopPronunciation()
         dialogueOwnsAudio = true
         return true
     }
 
-    func releaseDialogueAudio() { dialogueOwnsAudio = false }
+    func releaseDialogueAudio() { if !nearbyOwnsAudio { dialogueOwnsAudio = false } }
     @Published private(set) var state: SessionState = .idle {
         didSet {
             if isBusy || isRunning { stopPronunciation() }
@@ -446,10 +461,63 @@ final class TranslationViewModel: ObservableObject {
     private var audioOrigin = Date()
     private var audioOriginUptime: TimeInterval = 0
     let notebook = ListeningNotebook()
+    private let listeningAlerts = ListeningAlerts()
     private var minutes = MeetingMinutes() {
         didSet { notebook.observe(minutes) }
     }
     private var finishedMinutes: MeetingMinutes?
+    @Published private(set) var removedCaptionID: UUID?
+    private var removedCaption: (session: UUID, item: Caption, line: MeetingLine, position: Int, tail: Int)?
+    private var undoDeadline: Task<Void, Never>?
+
+    func canDeleteCaption(_ row: Caption) -> Bool {
+        !row.isProvisional && ![CaptionStatus.waiting, .translating, .superseded, .unconfirmed].contains(row.status)
+            && minutes.index(of: row.id) != nil && !committer.pendingIDs.contains(row.id)
+            && !automaticInterpreter.pendingIDs.contains(row.id)
+    }
+
+    func deleteCaption(_ id: UUID) {
+        guard let i = captions.firstIndex(where: { $0.id == id }), canDeleteCaption(captions[i]),
+              let slot = minutes.index(of: id), let line = minutes.removeTurn(id) else { return }
+        if replayExclusions.contains(id) { stopReplay(resumeLiveAudio: false) }
+        if activeSpeechID == id { cancelSpeechWorker() }
+        briefing.discard([id])
+        _ = speechQueue.remove(captionIDs: [id])
+        pendingSpeechCount = speechQueue.items.count
+        translationPool?.resetContext()
+        let row = captions.remove(at: i)
+        originals.retain(Set(captions.map(\.id)))
+        activityRows[id] = nil
+        if isRunning { publishActivity(); drainSpeech(token: epoch.value) }
+        forgetDeletedCaption()
+        removedCaptionID = id
+        removedCaption = (minutes.id, row, line, slot, captions.count - i)
+        undoDeadline = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            self?.forgetDeletedCaption()
+        }
+    }
+
+    func undoDeleteCaption() {
+        guard let snapshot = removedCaption, snapshot.session == minutes.id,
+              minutes.index(of: snapshot.item.id) == nil else { return }
+        let appended = max(0, minutes.lines.count - snapshot.position - snapshot.tail)
+        minutes.restoreTurn(snapshot.line, at: snapshot.position)
+        var row = snapshot.item
+        if row.status == .speaking || row.status == .readyToSpeak {
+            row.status = .unspoken
+            row.note = "已恢复，点按可回听译文。"
+        }
+        captions.insert(row, at: max(0, captions.count - snapshot.tail - appended))
+        forgetDeletedCaption()
+    }
+
+    private func forgetDeletedCaption() {
+        undoDeadline?.cancel()
+        undoDeadline = nil
+        removedCaption = nil
+        removedCaptionID = nil
+    }
     var readableMinutes: MeetingMinutes { minutes.lines.isEmpty ? (finishedMinutes ?? minutes) : minutes }
     var minutesForReview: MeetingMinutes {
         if minutes.lines.isEmpty, let finishedMinutes { return finishedMinutes }
@@ -545,6 +613,11 @@ final class TranslationViewModel: ObservableObject {
         originalReplayEnabled && (!inputActive || (liveInput == .microphone && activeControlReceipt == nil))
             && !caption.isProvisional && caption.status != .superseded
             && caption.status != .unconfirmed && originals.contains(caption.id)
+    }
+
+    func cachedSpeech(_ id: UUID) -> [Float]? {
+        guard let row = captions.first(where: { $0.id == id }), hasOriginal(row) else { return nil }
+        return originals.clip(id)?.map { Float($0) / 32767 }
     }
 
     func requestListeningReplay(_ id: UUID, mode: ListeningReplayMode, following: Bool = false) {
@@ -808,6 +881,7 @@ final class TranslationViewModel: ObservableObject {
     }
 
     func pauseFromActivity(_ id: String) {
+        if dialogue.endFromActivity(id) { return }
         guard controlActivity.sessionID == id else { return }
         stop(reason: "已暂停" + interpretationMode.title + "。")
     }
@@ -820,6 +894,7 @@ final class TranslationViewModel: ObservableObject {
         activityNotice = ""
         activityFlush?.cancel()
         activityFlush = nil
+        if dialogueOwnsAudio { dialogue.displayChanged(); return }
         if mode == .off && !controlActivity.startedFromControl {
             controlActivity.finish(failed: false)
         } else if state == .buffering {
@@ -1379,6 +1454,7 @@ final class TranslationViewModel: ObservableObject {
     }
 
     func end(keepMinutes: Bool = false) {
+        forgetDeletedCaption()
         stop(reason: "会话已结束，当前会话字幕已清空。", end: true)
         multilingual = nil
         previousDuration = 0
@@ -1391,6 +1467,7 @@ final class TranslationViewModel: ObservableObject {
 
     func clearCaptions() {
         guard canConfigure else { return }
+        forgetDeletedCaption()
         originals.clear()
         originalReplayEnabled = false
         finishedMinutes = nil
@@ -1690,7 +1767,9 @@ final class TranslationViewModel: ObservableObject {
         let preview = previewTranslator.visible
         let previewText = draftTranslation
         previewTranslator.clear()
+        let previousCount = minutes.lines.count
         minutes.ingest(batch, audioOrigin: audioOrigin, source: originalLanguage, target: destination)
+        for line in minutes.lines.dropFirst(previousCount) { listeningAlerts.receive(line) }
         if !batch.revisedIDs.isEmpty { revoke(batch.revisedIDs, token: token) }
         for id in batch.confirmedIDs { update(id) { $0.isProvisional = false } }
         if !batch.confirmedIDs.isEmpty { prefetchNextSpeech() }
@@ -2084,6 +2163,7 @@ final class TranslationViewModel: ObservableObject {
                         continue
                     }
                     self.minutes.setTranslation(text, for: segment.id, replacingOriginalWith: match?.replacement)
+                    if let index = self.minutes.index(of: segment.id) { self.listeningAlerts.receive(self.minutes.lines[index]) }
                     self.update(segment.id) {
                         $0.personalMatch = match
                         if let corrected = match?.replacement { $0.original = corrected }

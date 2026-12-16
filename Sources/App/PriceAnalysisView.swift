@@ -45,7 +45,13 @@ struct PriceAnalysisView: View {
         case .provider(let choice): return services.catalog.resolve(choice)
         }
     }
-    private var selected: PriceAnalysisRequest { request.excluding(omitted) }
+    @State private var purpose = PriceAnalysisRequest.Purpose.general
+    @State private var portions: [Int: Int] = [:]
+    private var selected: PriceAnalysisRequest {
+        var result = request.excluding(omitted)
+        result.purpose = purpose
+        return result
+    }
 
     var body: some View {
         let active = connection
@@ -57,6 +63,9 @@ struct PriceAnalysisView: View {
                 }.surfaceRow()
             } else {
                 Section {
+                    Picker("类型", selection: $purpose) {
+                        ForEach(PriceAnalysisRequest.Purpose.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }.pickerStyle(.segmented)
                     if offline {
                         Label("仅限本机", systemImage: "lock")
                     } else {
@@ -89,6 +98,7 @@ struct PriceAnalysisView: View {
                     }
                 }.surfaceRow()
 
+                if purpose == .menu { order }
                 if !items.isEmpty {
                     explanations(items, title: "AI 解读")
                 } else if !busy && !hints.isEmpty {
@@ -116,11 +126,69 @@ struct PriceAnalysisView: View {
             }
         }
         .audioList().navigationTitle("AI 分析").navigationBarTitleDisplayMode(.inline)
+        .onChange(of: purpose) { cancel() }
         .onChange(of: selection) { _, _ in cancel() }
         .onChange(of: connection) { _, _ in cancel() }
         .onChange(of: offline) { _, _ in cancel() }
         .onChange(of: phase) { _, state in if state == .background { cancel() } }
-        .onDisappear { cancel() }
+        .onDisappear { if busy { cancel() } }
+    }
+
+    @ViewBuilder private var order: some View {
+        let rows = selected.lines.filter { row in
+            !prices.contains { $0.lineNumber == row.number && $0.total }
+        }
+        let chosen = rows.filter { portions[$0.number, default: 0] > 0 }
+        Section {
+            DisclosureGroup("点菜单 · \(chosen.reduce(0) { $0 + portions[$1.number, default: 0] }) 份") {
+                ForEach(rows) { row in
+                    Stepper(value: Binding(get: { portions[row.number, default: 0] },
+                                           set: { portions[row.number] = $0 }), in: 0...30) {
+                        VStack(alignment: .leading) {
+                            Text(verbatim: "\(portions[row.number, default: 0]) × " + row.text)
+                            if let meaning = items.first(where: { $0.id == row.number })?.meaning {
+                                Text(verbatim: meaning).foregroundStyle(.secondary)
+                            }
+                        }.font(.subheadline)
+                    }
+                }
+            }
+            if !chosen.isEmpty {
+                Text(total(chosen)).font(.subheadline).monospacedDigit()
+                NavigationLink {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 22) {
+                            ForEach(chosen) { row in
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text("×\(portions[row.number, default: 0])").foregroundStyle(AudioTheme.accent)
+                                    Text(verbatim: row.text)
+                                }.font(.title2.weight(.semibold))
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding()
+                    }.audioPage().navigationTitle("点菜单")
+                } label: { Label("给店员看", systemImage: "rectangle.portrait") }
+            }
+        } footer: { Text("仅看明示配料，过敏信息请与店员确认。") }.surfaceRow()
+    }
+
+    private func total(_ lines: [PriceAnalysisRequest.Line]) -> String {
+        var totals = [String: Decimal]()
+        for row in lines {
+            let values = prices.filter { $0.lineNumber == row.number }
+            guard values.count == 1, let price = values.first, let code = price.resolved(using: from) else {
+                return "单价或币种不明，请向店员核对总价"
+            }
+            totals[code, default: 0] += price.amount * Decimal(portions[row.number, default: 0])
+        }
+        var result = totals.keys.sorted().map { $0 + " " + travelMoney(totals[$0] ?? 0, currency: $0) }.joined(separator: " + ")
+        var converted: Decimal = 0
+        for (code, value) in totals {
+            if code == to { converted += value; continue }
+            guard let rate = rates.table.quote(from: code, to: to, book: localRates.book) else { return result }
+            converted += value * rate.multiplier
+        }
+        if totals.count > 1 || totals[to] == nil { result += " ≈ " + to + " " + travelMoney(converted, currency: to) }
+        return result
     }
 
     private var modelMenu: some View {

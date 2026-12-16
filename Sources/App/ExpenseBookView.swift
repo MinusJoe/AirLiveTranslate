@@ -68,6 +68,20 @@ struct ExpenseBookView: View {
                             Text("\(snapshot.withoutConversion) 笔未折算，未计入合计。").font(.footnote)
                         }
                     }
+                    let groups = TripSettlement.groups(records, target: target)
+                    if !groups.isEmpty {
+                        DisclosureGroup("同行结算") {
+                            ForEach(groups, id: \.currency) { group in
+                                Text("\(group.count) 笔 · \(group.currency)").font(.footnote).foregroundStyle(.secondary)
+                                if group.transfers.isEmpty { Text("已平账") }
+                                ForEach(group.transfers.indices, id: \.self) { i in
+                                    let line = group.transfers[i]
+                                    LabeledContent(line.from + " → " + line.to,
+                                                   value: travelMoney(line.value, currency: group.currency))
+                                }
+                            }
+                        }
+                    }
                     if !snapshot.byCategory.isEmpty {
                         DisclosureGroup("分类小计") {
                             ForEach(SpendCategory.allCases, id: \.self) { kind in
@@ -94,7 +108,10 @@ struct ExpenseBookView: View {
                                 Image(systemName: entry.category.icon).foregroundStyle(AudioTheme.accent).frame(width: 24)
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text(entry.note.isEmpty ? entry.category.rawValue : entry.note).lineLimit(2)
-                                    Text(entry.date, format: .dateTime.month().day()).font(.caption).foregroundStyle(AudioTheme.secondary)
+                                    HStack {
+                                        Text(entry.date, format: .dateTime.month().day())
+                                        if let group = entry.sharing { Text("\(group.people.count) 人 · \(group.payer) 付") }
+                                    }.font(.caption).foregroundStyle(AudioTheme.secondary)
                                 }
                                 Spacer()
                                 VStack(alignment: .trailing, spacing: 3) {
@@ -142,6 +159,10 @@ struct ExpenseEditor: View {
     @State private var category: SpendCategory
     @State private var note: String
     @State private var date: Date
+    @State private var names: String
+    @State private var payer: String
+    private var people: [String] { TravelShare.names(names) }
+    private var paidBy: String { people.contains(payer) ? payer : (people.first ?? "") }
     @State private var revalue = false
     @State private var confirm = false
     @State private var message = ""
@@ -162,6 +183,8 @@ struct ExpenseEditor: View {
         _target = State(initialValue: original?.conversion?.target ?? target)
         _category = State(initialValue: original?.category ?? category)
         _note = State(initialValue: original?.note ?? "")
+        _names = State(initialValue: original?.sharing?.people.joined(separator: "、") ?? "")
+        _payer = State(initialValue: original?.sharing?.payer ?? "")
         _date = State(initialValue: original?.date ?? Date())
     }
 
@@ -177,6 +200,7 @@ struct ExpenseEditor: View {
         entry.category = category
         entry.note = note.trimmingCharacters(in: .whitespacesAndNewlines)
         entry.date = date
+        entry.sharing = people.isEmpty ? nil : TravelShare(payer: paidBy, people: people)
         if !retainingRate {
             entry.conversion = remote.table.quote(from: currency, to: target, book: local.book)
                 .map { TripExpense.Conversion(target: target, quote: $0) }
@@ -204,6 +228,21 @@ struct ExpenseEditor: View {
                 }
                 DatePicker("日期", selection: $date, displayedComponents: .date)
                 TextField("备注（选填）", text: $note, axis: .vertical)
+                DisclosureGroup(people.isEmpty ? "同行分摊" : "\(people.count) 人分摊 · \(paidBy) 付款") {
+                    TextField("所有参与人，用逗号分隔", text: $names, axis: .vertical)
+                    if people.isEmpty, let last = ledger.entries.last(where: { $0.sharing != nil })?.sharing {
+                        Button("沿用上次同行人") { names = last.people.joined(separator: "、"); payer = last.payer }
+                    }
+                    if !people.isEmpty {
+                        Picker("付款人", selection: Binding(get: { paidBy }, set: { payer = $0 })) {
+                            ForEach(people, id: \.self) { Text($0).tag($0) }
+                        }
+                        if !TravelShare(payer: paidBy, people: people).valid {
+                            Text("请填 2–30 个不同的名字，每个最多 32 字。").font(.footnote)
+                        }
+                        Button("取消分摊") { names = ""; payer = "" }
+                    }
+                }
                 if note.count > 120 { Text("备注最多 120 字。").font(.footnote) }
             }.surfaceRow()
             Section {

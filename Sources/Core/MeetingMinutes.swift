@@ -55,7 +55,8 @@ struct MeetingFindings {
 }
 
 struct MeetingMinutes: Identifiable, Sendable {
-    let id = UUID()
+    let id: UUID
+    private(set) var structureRevision = 0
     private(set) var lines: [MeetingLine] = []
     private(set) var omitted = 0
     private(set) var attributionRevision = 0
@@ -68,7 +69,35 @@ struct MeetingMinutes: Identifiable, Sendable {
     private var pending: [UUID: MeetingLine] = [:]
     private let limit: Int
 
-    init(limit: Int = 10_000) { self.limit = limit }
+    init(limit: Int = 10_000) { id = UUID(); self.limit = limit }
+
+    init(resuming saved: SavedDialogue) {
+        id = saved.id
+        limit = 10_000
+        omitted = saved.omitted
+        for turn in saved.turns { confirm(turn.meetingLine) }
+    }
+
+    mutating func removeTurn(_ id: UUID) -> MeetingLine? {
+        guard let index = positions[id] else { return nil }
+        let row = lines.remove(at: index)
+        positions[id] = nil
+        for i in index..<lines.count { positions[lines[i].id] = i }
+        structureRevision += 1
+        attributionRevision += 1
+        touched(index)
+        return row
+    }
+
+    mutating func restoreTurn(_ row: MeetingLine, at index: Int) {
+        guard positions[row.id] == nil, lines.count < limit else { return }
+        let slot = min(lines.count, max(0, index))
+        lines.insert(row, at: slot)
+        for i in slot..<lines.count { positions[lines[i].id] = i }
+        structureRevision += 1
+        attributionRevision += 1
+        touched(slot)
+    }
 
     private mutating func touched(_ index: Int) {
         editNumber &+= 1

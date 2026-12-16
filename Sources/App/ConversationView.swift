@@ -11,6 +11,8 @@ struct ConversationView: View {
     @Binding var page: ListeningPage
     @State private var localPartnerLanguages: [AppLanguage] = []
     @State private var confirmEnroll = false
+    @State private var askCache = false
+    @State private var extractionOffer: MeetingConnection?
     @State private var additionalSample = false
     @State private var confirmDelete = false
     @State private var notes: MeetingMinutes?
@@ -65,6 +67,25 @@ struct ConversationView: View {
                 coordinator.confirm(request)
             })
         }
+        .actionPrompt(item: $extractionOffer) { service in
+            ActionPrompt("本次结束后自动提取？", message: "将整场对话（含续聊前）的定稿原文和说话人标签发送到 " + service.baseURL + " · " + service.model,
+                         primary: PromptAction("开启", .cloud) {
+                if listener.modelPreferences.dialogueAssistant == service, workspace.saveHistory {
+                    coordinator.automaticExtraction = service
+                }
+            })
+        }
+        .onChange(of: listener.modelPreferences.dialogueAssistant) { _, _ in
+            coordinator.automaticExtraction = nil
+            coordinator.archive.cancelAnalysis()
+        }
+        .onChange(of: workspace.saveHistory) { _, saving in
+            if !saving { coordinator.automaticExtraction = nil }
+        }
+        .actionPrompt("缓存本次对话原声？", isPresented: $askCache,
+                      message: "请先征得在场人同意。仅在内存中保留最近 3 分钟的单人片段，结束即清除。", action: "开启", icon: .microphone) {
+            coordinator.setSpeechCache(true)
+        }
         .actionPrompt("登记声纹？", isPresented: $confirmEnroll,
                       message: additionalSample ? "用另一种语言独自说约 5 秒。最多存 3 段，仅限本机。"
                       : "独自说约 5 秒。新声纹将替换旧样本，仅存本机钥匙串。",
@@ -95,6 +116,22 @@ struct ConversationView: View {
                         TranslationHistoryView(workspace: workspace, initialSection: .dialogues)
                             .toolbar(.visible, for: .navigationBar)
                     } label: { Label("对话记录", systemImage: AirLiveSymbol.records.rawValue) }
+                    NavigationLink {
+                        NearbyTalkView(listener: listener)
+                            .toolbar(.visible, for: .navigationBar)
+                    } label: { Label("双机对话", systemImage: "qrcode.viewfinder") }
+                        .disabled(!coordinator.canConfigureDialogue || !listener.canConfigure)
+                    if coordinator.phase == .capturing {
+                        Picker("锁定说话人", selection: Binding(get: { coordinator.lockedGuest }, set: coordinator.lockSpeaker)) {
+                            Text("全部说话人").tag(nil as Int?)
+                            ForEach(coordinator.lockOptions, id: \.self) { index in
+                                Text(VoiceParty.guest(index).label).tag(Optional(index))
+                            }
+                        }.pickerStyle(.menu).disabled(coordinator.lockOptions.isEmpty && coordinator.lockedGuest == nil)
+                    }
+                    Toggle("本次缓存原声", isOn: Binding(get: { coordinator.cacheSpeech }, set: { value in
+                        if value { askCache = true } else { coordinator.setSpeechCache(false) }
+                    })).disabled(!coordinator.canAct)
                     devicePicker.pickerStyle(.menu)
                     Picker("场景", selection: $workspace.preferences.scene) {
                         ForEach(TranslationScene.allCases, id: \.self) { scene in
@@ -102,6 +139,11 @@ struct ConversationView: View {
                         }
                     }.pickerStyle(.menu)
                     Toggle("回复建议", isOn: $suggestionsEnabled)
+                    if workspace.saveHistory, let service = listener.modelPreferences.dialogueAssistant {
+                        Toggle("本次结束后提取要点", isOn: Binding(get: { coordinator.automaticExtraction == service }, set: { enabled in
+                            if enabled { extractionOffer = service } else { coordinator.automaticExtraction = nil }
+                        })).disabled(!coordinator.canAct)
+                    }
                     Menu("我的声纹", systemImage: AirLiveSymbol.voiceprint.rawValue) {
                         Button(coordinator.enrolled ? "重新登记" : "登记声音") { additionalSample = false; confirmEnroll = true }
                         if coordinator.enrolled {
@@ -150,7 +192,11 @@ struct ConversationView: View {
                 } tool: {
                     HStack(spacing: 2) {
                         recognitionChoice
-                        if coordinator.phase == .idle {
+                        if coordinator.lockedGuest != nil {
+                            Button { coordinator.lockSpeaker(nil) } label: {
+                                Image(systemName: "lock.fill").frame(width: 44, height: 44)
+                            }.accessibilityLabel("解除说话人锁定")
+                        } else if coordinator.phase == .idle {
                             TranslationRouteMenu(services: listener.modelPreferences, tool: .dialogue,
                                                  enabled: listener.canChangeSharedModel, iconOnly: true)
                         } else if coordinator.phase == .capturing, coordinator.device == .headphones, !coordinator.guestOptions.isEmpty {
@@ -257,10 +303,9 @@ struct ConversationView: View {
                                 missingPackControl(entry, warningsOnly: true)
                             }) { entry in entryBody(entry) }
                             .contextMenu {
-                                ForEach(paragraph.rows.filter { $0.repairLine != nil }) { entry in
-                                    Button("纠错与重译 · " + String(entry.original.prefix(22))) {
-                                        repair = coordinator.reviewSelection(entry.id)
-                                    }.disabled(!coordinator.canAct || coordinator.pendingSpeakers[entry.id] != nil)
+                                ForEach(paragraph.rows) { entry in
+                                    if paragraph.rows.count == 1 { turnActions(entry) }
+                                    else { Menu(String(entry.original.prefix(24))) { turnActions(entry) } }
                                 }
                             }
                             if let latestPartner, paragraph.rows.contains(where: { $0.id == latestPartner }),
@@ -300,6 +345,23 @@ struct ConversationView: View {
     private func previewText(for entry: DialogueEntry) -> String? {
         guard entry.translationPending, coordinator.preview?.id == entry.id else { return nil }
         return coordinator.preview?.text
+    }
+
+    @ViewBuilder private func turnActions(_ entry: DialogueEntry) -> some View {
+        if entry.repairLine != nil {
+            Button(coordinator.cachedSpeech(entry.id) == nil ? "纠错与重译" : "重新识别与纠错", systemImage: "wand.and.stars") {
+                repair = coordinator.reviewSelection(entry.id)
+            }.disabled(!coordinator.canAct || coordinator.pendingSpeakers[entry.id] != nil)
+        }
+        if let party = entry.party, case .guest(let index) = party, coordinator.phase == .capturing,
+           !entry.manuallyAssigned, coordinator.lockOptions.contains(index) {
+            Button(coordinator.lockedGuest == index ? "解除锁定" : "锁定" + party.label, systemImage: "person.crop.circle.badge.checkmark") {
+                coordinator.lockSpeaker(coordinator.lockedGuest == index ? nil : index)
+            }
+        }
+        Button("删除这句", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) {
+            coordinator.deleteTurn(entry.id)
+        }.disabled(!coordinator.canAct)
     }
 
     private func entryBody(_ entry: DialogueEntry) -> some View {
@@ -342,10 +404,7 @@ struct ConversationView: View {
             DialogueReverseCheck(entry: entry).id(entry.translated)
         }
         .contextMenu {
-            if entry.repairLine != nil {
-                Button("纠错与重译", systemImage: "wand.and.stars") { repair = coordinator.reviewSelection(entry.id) }
-                    .disabled(!coordinator.canAct || coordinator.pendingSpeakers[entry.id] != nil)
-            }
+            turnActions(entry)
             if !entry.translated.isEmpty, !entry.isProvisional, entry.supersededBy == nil {
                 Button {
                     workspace.record(entry.original, translated: entry.translated, kind: .conversation,
@@ -446,6 +505,7 @@ struct ConversationView: View {
 
     @ViewBuilder private var conversationStatus: some View {
         DialogueSaveStatus(store: coordinator.archive)
+        if !coordinator.activityNotice.isEmpty { Text(coordinator.activityNotice).font(.footnote) }
         ListeningProgressButton(notebook: coordinator.notebook) { openNotebook = coordinator.notebook }
         if coordinator.canShowTypingFallback { Button { coordinator.showTypingFallback() } label: { Label("直接递给对方填写", systemImage: AirLiveSymbol.typeReply.rawValue) } }
         if !coordinator.message.isEmpty {
@@ -470,6 +530,16 @@ struct ConversationView: View {
                     AudioActionLabel(title: "停止" + listener.interpretationMode.title, symbol: .stop)
                 }.buttonStyle(.plain)
             } else {
+                if coordinator.undoID != nil {
+                    HStack {
+                        Text("已删除一句").font(.footnote)
+                        Spacer()
+                        Button("撤销", systemImage: "arrow.uturn.backward") { coordinator.undoDeletion() }.disabled(!coordinator.canAct)
+                    }
+                } else if let index = coordinator.lockedGuest {
+                    Text("仅接收" + VoiceParty.guest(index).label + (coordinator.enrolled ? "和已登记的我" : " · 其他声音将忽略"))
+                        .font(.footnote).foregroundStyle(AudioTheme.secondary)
+                }
                 if suggestionsEnabled, coordinator.phase == .capturing, let row = coordinator.replyCandidate {
                     DialogueReplyStrip(coordinator: coordinator, workspace: workspace, row: row)
                         .id(row.id)

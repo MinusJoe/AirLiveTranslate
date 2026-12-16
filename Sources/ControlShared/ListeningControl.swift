@@ -32,8 +32,16 @@ struct ListeningActivityAttributes: ActivityAttributes {
         var original: String?
         var translated: String?
         var simultaneous: Bool?
+        var dialogueState: String?
+        var recognitionMode: String?
+        var speakerLocked: Bool?
+        var icon: String {
+            if dialogueState != nil { return speakerLocked == true ? "person.crop.circle.badge.checkmark" : "person.2.fill" }
+            return replaying == true ? "headphones" : "waveform"
+        }
 
         var label: String {
+            if let dialogueState { return dialogueState }
             guard phase == .listening else { return phase.title }
             if replaying == true { return "补听中 · 继续收音" }
             return simultaneous == true ? "同声传译" : "实时听译"

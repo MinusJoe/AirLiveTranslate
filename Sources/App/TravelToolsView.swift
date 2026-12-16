@@ -30,6 +30,8 @@ struct TravelToolsView: View {
                 }
             }.surfaceRow()
             Section {
+                item("地图翻译", "map") { TravelMapView() }
+                item("出行倒计时", "calendar.badge.clock") { DepartureView() }
                 item("打车地址卡", "car") { TripCardEditor(kind: .taxi) }
                 item("紧急求助卡", "cross.case") { TripCardEditor(kind: .help) }
                 item("旅行包", "suitcase") { TravelPackView(workspace: workspace) }
@@ -38,6 +40,7 @@ struct TravelToolsView: View {
                 item("分账与小费", "person.2") { BillView(currency: from, initialAmount: amount) }
                 item("时差换算", "globe.asia.australia") { WorldClockView() }
                 item("单位换算", "ruler") { TravelUnitsView() }
+                item("购物换算", "bag") { ShoppingCalculator(currency: from) }
             }.surfaceRow()
         }
         .scrollDismissesKeyboard(.interactively)
