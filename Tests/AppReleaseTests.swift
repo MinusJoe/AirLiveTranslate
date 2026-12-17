@@ -21,7 +21,7 @@ final class AppReleaseTests: XCTestCase {
     func testNumericVersionsAndRebuildsRespectInstallationAndSystemVersion() throws {
         let r = try JSONDecoder().decode(AppRelease.self, from: manifestData())
         try r.validate()
-        XCTAssertEqual(r.filename, "DuoWave-0.1.16-build22-unsigned.ipa")
+        XCTAssertEqual(r.filename, "VoxTranslate-0.1.16-build22-unsigned.ipa")
         XCTAssertTrue(try r.isNewer(than: "0.1.9", build: "99"))
         XCTAssertTrue(try r.isNewer(than: "0.1.16", build: "21.9"))
         XCTAssertFalse(try r.isNewer(than: "0.1.16", build: "22.0"))
@@ -61,6 +61,17 @@ final class AppReleaseTests: XCTestCase {
         XCTAssertEqual(migrated, current)
         XCTAssertEqual(try Data(contentsOf: current), Data("abc".utf8))
         XCTAssertFalse(FileManager.default.fileExists(atPath: old.path))
+
+        let previous = current.deletingLastPathComponent().appendingPathComponent("DuoWave-0.1.16-build22-unsigned.ipa")
+        try FileManager.default.moveItem(at: current, to: previous)
+        XCTAssertTrue(cache.contains(release))
+        let renamed = try await cache.reusable(release)
+        XCTAssertEqual(renamed, current)
+        XCTAssertEqual(try Data(contentsOf: current), Data("abc".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previous.path))
+        try Data("abc".utf8).write(to: previous)
+        try await cache.discard(release)
+        XCTAssertFalse(cache.contains(release))
     }
 
     func testOnlyMatchingFileCanBeExportedAndReused() async throws {

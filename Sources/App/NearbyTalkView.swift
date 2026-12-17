@@ -61,7 +61,7 @@ struct NearbyTalkView: View {
                             .padding(18).background(.white, in: RoundedRectangle(cornerRadius: 16))
                             .frame(maxWidth: 270).frame(maxWidth: .infinity)
                             .accessibilityLabel("双机对话配对码")
-                        Text("让对方用 DuoWave 扫码 · 90 秒内有效").font(.footnote)
+                        Text("让对方用 VoxTranslate 扫码 · 90 秒内有效").font(.footnote)
                     } else { ProgressView("正在连接") }
                     Button("取消配对") { disconnect() }
                 }.surfaceRow()

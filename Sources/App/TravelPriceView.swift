@@ -170,7 +170,7 @@ struct TravelPriceView: View {
                                                          prices: result.choices, from: from, to: to)
                     } label: {
                         HStack {
-                            Label("AI 分析", systemImage: "sparkles").font(.subheadline.weight(.semibold))
+                            Label { Text("AI 分析") } icon: { AssistantGlyph(size: 18) }.font(.subheadline.weight(.semibold))
                             Spacer()
                             Text("菜单与购物").font(.footnote).foregroundStyle(AudioTheme.secondary)
                             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(AudioTheme.secondary)

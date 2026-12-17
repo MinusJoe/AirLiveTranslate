@@ -48,8 +48,8 @@ def main():
     check(info.get('NSSupportsLiveActivities') is True, 'Live Activities enabled')
     with (ROOT / 'Widgets/Info.plist').open('rb') as stream:
         extension = plistlib.load(stream)
-    check(info.get('CFBundleName') == info.get('CFBundleDisplayName') == extension.get('CFBundleDisplayName') == 'DuoWave'
-          and share_info.get('CFBundleDisplayName') == 'DuoWave 翻译', 'app, controls and sharing names')
+    check(info.get('CFBundleName') == info.get('CFBundleDisplayName') == extension.get('CFBundleDisplayName') == 'VoxTranslate'
+          and share_info.get('CFBundleDisplayName') == 'VoxTranslate', 'app, controls and sharing names')
     check(extension['NSExtension']['NSExtensionPointIdentifier'] == 'com.apple.widgetkit-extension', 'WidgetKit extension declared')
     check('"dstSubfolderSpec" = 13;' in text and '"productType" = "com.apple.product-type.app-extension";' in text,
           'control extension embedded in PlugIns')

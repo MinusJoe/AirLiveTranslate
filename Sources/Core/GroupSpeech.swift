@@ -123,6 +123,7 @@ struct TimedSpeechClip: Sendable {
     let samples: [Float]
     let endFrame: Int64
     var dialogue: DialogueRecognition? = nil
+    var liveEvidence: DialogueSpeechEvidence? = nil
     var start: Double { Double(endFrame - Int64(samples.count)) / 16_000 }
     var end: Double { Double(endFrame) / 16_000 }
 }
@@ -166,19 +167,22 @@ struct UtteranceWindower {
     private let speed: InterpretationSpeed
     private var gate = HeadsetGate()
     private let dialogueControl: DialogueRecognitionControl?
+    private let automaticListening: Bool
     private var activeDialogue: DialogueRecognition?
     private var frameGate = DialogueFrameGate()
     private var followsHardCut = false
     private var processedFrames: Int64 = 0
 
     init(enrollment: Bool = false, fast: Bool = false, farField: Bool = false, simultaneous: Bool = false,
-         speed: InterpretationSpeed = .balanced, dialogue: DialogueRecognitionControl? = nil) {
+         speed: InterpretationSpeed = .balanced, dialogue: DialogueRecognitionControl? = nil,
+         automaticListening: Bool = false) {
         self.enrollment = enrollment
         self.fast = fast
         self.farField = !enrollment && farField
         self.simultaneous = !enrollment && simultaneous
         self.speed = speed
         self.dialogueControl = enrollment || simultaneous ? nil : dialogue
+        self.automaticListening = automaticListening && !enrollment && dialogue == nil
     }
 
     var maximumSeconds: Int {
@@ -196,7 +200,14 @@ struct UtteranceWindower {
 
     var partialClip: TimedSpeechClip? {
         guard !enrollment, voicedFrames >= 9, quietFrames == 0 else { return nil }
+        if automaticListening { return liveClip(allowShortTail: false) }
         return TimedSpeechClip(samples: audio, endFrame: processedFrames)
+    }
+
+    private func liveClip(allowShortTail: Bool) -> TimedSpeechClip? {
+        guard let evidence = frameGate.liveEvidence(speed: speed, voiced: voicedFrames,
+                                                    continuation: allowShortTail && followsHardCut) else { return nil }
+        return TimedSpeechClip(samples: audio, endFrame: processedFrames, liveEvidence: evidence)
     }
 
     mutating func append(_ samples: [Float]) -> [[Float]] {
@@ -212,17 +223,22 @@ struct UtteranceWindower {
             offset += frameSize
             processedFrames += Int64(frameSize)
             let rms = sqrt(frame.reduce(0) { $0 + $1 * $1 } / Float(frameSize))
-            let candidate = farField ? gate.accepts(frame, rms: rms) : rms > max(0.0025, noise * 2.6)
+            let checkingSpeech = automaticListening || dialogueControl != nil
+            let candidate = farField ? gate.accepts(frame, rms: rms, checkingSpeech: checkingSpeech)
+                                     : rms > max(0.0025, noise * 2.6)
             let voiced: Bool
-            if let dialogueControl {
+            if checkingSpeech {
                 voiced = frameGate.observe(frame, candidate: candidate, rms: rms)
-                if voiced && audio.isEmpty { activeDialogue = DialogueRecognition(speed: dialogueControl.speed) }
+                if voiced && audio.isEmpty, let dialogueControl {
+                    activeDialogue = DialogueRecognition(speed: dialogueControl.speed)
+                }
             } else {
                 voiced = candidate
             }
             if audio.isEmpty && !voiced {
                 followsHardCut = false
-                if rms.isFinite { noise = 0.96 * noise + 0.04 * min(rms, 0.018) }
+                // Do not learn loud frames rejected for shape as the quiet floor.
+                if !candidate && rms.isFinite { noise = 0.96 * noise + 0.04 * min(rms, 0.018) }
                 lead.append(frame)
                 if lead.count > 8 { lead.removeFirst() }
                 continue
@@ -251,7 +267,9 @@ struct UtteranceWindower {
     }
 
     private mutating func take() -> TimedSpeechClip? {
-        let continuous = simultaneous && quietFrames == 0 && audio.count >= maximumSeconds * 16_000
+        let live = automaticListening ? liveClip(allowShortTail: true) : nil
+        let continuous = simultaneous && quietFrames == 0 && audio.count >= maximumSeconds * 16_000 &&
+            (!automaticListening || live != nil)
         defer {
             followsHardCut = continuous
             audio = []; quietFrames = 0; voicedFrames = 0
@@ -262,6 +280,7 @@ struct UtteranceWindower {
             guard frameGate.accepts(activeDialogue, voiced: voicedFrames) else { return nil }
             return TimedSpeechClip(samples: audio, endFrame: processedFrames, dialogue: activeDialogue)
         }
+        if automaticListening { return live }
         // Preserve the last syllable when a forced cut lands just before a
         // pause. A fresh onset after any gap still needs the full noise gate.
         let minimum = followsHardCut ? 1 : (enrollment ? 135 : (farField || simultaneous ? 6 : 9))

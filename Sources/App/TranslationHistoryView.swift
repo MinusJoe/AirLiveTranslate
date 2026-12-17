@@ -52,7 +52,7 @@ struct TranslationHistoryView: View {
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Toggle("保存翻译与对话历史", isOn: $workspace.saveHistory)
+                        Toggle("保存翻译、对话与助手历史", isOn: $workspace.saveHistory)
                         if section == .dialogues {
                             Button("清空全部对话", systemImage: AirLiveSymbol.trash.rawValue, role: .destructive) {
                                 deleting = ConversationRemoval(ids: archive.ids, all: true)

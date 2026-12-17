@@ -90,7 +90,7 @@ struct ListeningNotebookView: View {
                                         services.assistant != nil {
                                 if let service = services.assistant {
                                     Button { notebook.findMore(using: service, preferences: services) } label: {
-                                        Label("在线补查 · " + service.model, systemImage: "sparkles")
+                                        Label { Text("在线补查 · " + service.model) } icon: { AssistantGlyph(size: 18) }
                                     }
                                     Text("发送未解问题及最近最多 24 句到 " + service.baseURL)
                                         .font(.caption).foregroundStyle(.secondary)
@@ -363,8 +363,11 @@ private struct RevisionEvidence: View {
                     if token != nil { token = nil }
                     else { verdict = nil; token = UUID() }
                 } label: {
-                    Label(token == nil ? "在线核对 · " + service.model : "取消核对",
-                          systemImage: token == nil ? "sparkles" : "xmark")
+                    if token == nil {
+                        Label { Text("在线核对 · " + service.model) } icon: { AssistantGlyph(size: 18) }
+                    } else {
+                        Label("取消核对", systemImage: "xmark")
+                    }
                 }.font(.footnote.weight(.medium)).buttonStyle(.borderless).frame(minHeight: 44)
             }
         }

@@ -29,7 +29,7 @@ final class ControlRecordingActivity {
     func begin(fromControl: Bool = true, onDismiss: @escaping @MainActor (String) -> Void) throws -> String {
         let authorization = ActivityAuthorizationInfo()
         guard authorization.areActivitiesEnabled else {
-            throw ControlReadinessError("请在 iPhone 设置中为 DuoWave 开启实时活动，再从控制中心开始听译。")
+            throw ControlReadinessError("请在 iPhone 设置中为 VoxTranslate 开启实时活动，再从控制中心开始听译。")
         }
         let id = UUID().uuidString
         let item = try Recording.request(attributes: .init(sessionID: id),

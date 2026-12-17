@@ -23,7 +23,7 @@ struct DialogueFactsSection: View {
                         }
                     }
                 } label: {
-                    Label("对话要点 · \(facts.count)", systemImage: "sparkles").font(.subheadline.weight(.semibold))
+                    Label { Text("对话要点 · \(facts.count)") } icon: { AssistantGlyph(size: 18) }.font(.subheadline.weight(.semibold))
                 }
             }
             if store.analyzing == record.id {
@@ -33,8 +33,8 @@ struct DialogueFactsSection: View {
                     Button("取消") { store.cancelAnalysis() }.buttonStyle(.borderless)
                 }
             } else if let service = preferences.dialogueAssistant {
-                Button(record.facts == nil ? "AI 提取要点" : "重新提取", systemImage: "sparkles") {
-                    proposal = service
+                Button { proposal = service } label: {
+                    Label { Text(record.facts == nil ? "AI 提取要点" : "重新提取") } icon: { AssistantGlyph(size: 18) }
                 }.disabled(store.analyzing != nil || !store.available(record))
             } else if record.facts == nil && !preferences.travelLocalOnly {
                 NavigationLink { ModelCenterDestination(showServices: true) } label: {

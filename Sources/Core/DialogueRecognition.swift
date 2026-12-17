@@ -78,7 +78,7 @@ final class DialogueRecognitionControl: @unchecked Sendable {
     }
 }
 
-/// This runs only for potential dialogue frames above the existing mic or
+/// This runs only for potential speech frames above the existing mic or
 /// headset level threshold. It rejects DC, rumble, broadband hiss and sharp
 /// impulses. There is no extra gain and no filtering of the PCM sent to ASR.
 struct DialogueFrameGate {
@@ -90,6 +90,12 @@ struct DialogueFrameGate {
     private var tonalFrames = 0
     private var aperiodicFrames = 0
     private var periodicFrames = 0
+    private var periodicLow: Float = .greatestFiniteMagnitude
+    private var periodicHigh: Float = 0
+    private var shapedPeriodic = 0
+    private var slopeLow: Float = .greatestFiniteMagnitude
+    private var slopeHigh: Float = 0
+    private var hasDecay = false
     private var previousPeriodic = false
     private var hasPair = false
 
@@ -125,6 +131,12 @@ struct DialogueFrameGate {
         }
         if periodic {
             periodicFrames += 1
+            hasDecay = hasDecay || rms < periodicHigh * 0.92
+            periodicLow = min(periodicLow, rms)
+            periodicHigh = max(periodicHigh, rms)
+            slopeLow = min(slopeLow, slope)
+            slopeHigh = max(slopeHigh, slope)
+            if peak > rms * 1.6 { shapedPeriodic += 1 }
             hasPair = hasPair || previousPeriodic
         }
         previousPeriodic = periodic
@@ -158,12 +170,37 @@ struct DialogueFrameGate {
         return false
     }
 
+    // A fixed sound amplified by the headset gain ramp gets louder without
+    // changing shape. A syllable can also change shape before its level falls.
+    private var hasModulation: Bool { hasDecay || slopeHigh > slopeLow * 1.30 }
+
+    /// Live recognition has no downstream diarizer. Require changing energy
+    /// on periodic frames themselves, not just a transient beside a steady hum.
+    /// These counters only increase in strength within a window, so any
+    /// published preview will also have a final to confirm or revoke it.
+    func liveEvidence(speed: InterpretationSpeed, voiced: Int, continuation: Bool) -> DialogueSpeechEvidence? {
+        let policy = DialogueRecognition(speed: speed)
+        let tail = continuation && voiced < policy.window.voiced
+        let required = tail ? 3 : policy.window.voiced
+        let minRun = tail ? 3 : policy.window.run
+        let variation: Float
+        switch speed {
+        case .fast: variation = 1.15
+        case .balanced: variation = 1.18
+        case .accurate: variation = 1.24
+        }
+        guard voiced >= required, longest >= minRun, hasPair,
+              periodicFrames >= max(3, required / 2), shapedPeriodic >= (tail ? 1 : 2),
+              periodicHigh > periodicLow * variation, hasModulation || tail else { return nil }
+        return DialogueSpeechEvidence(speed: speed, seconds: Double(voiced) * 0.020)
+    }
+
     func accepts(_ policy: DialogueRecognition, voiced: Int) -> Bool {
         guard voiced >= policy.window.voiced, longest >= policy.window.run,
-              periodicFrames >= 3, hasPair else { return false }
+              periodicFrames >= 3, hasPair, hasModulation else { return false }
         // A steady tone can easily exceed a volume threshold for several seconds.
         switch policy.speed {
-        case .fast: return highest > lowest * 1.08 || shaped >= 3
+        case .fast: return highest > lowest * 1.08 && shaped >= 1
         case .balanced: return highest > lowest * 1.14 && shaped >= 2
         case .accurate: return highest > lowest * 1.24 && shaped >= 4
         }
@@ -214,6 +251,11 @@ struct DialogueSpeechEvidence: Sendable {
         case nil, "Event_UNK": return !short || speed == .fast
         default: return probability < limit && !short
         }
+    }
+
+    /// Even Fast mode must not feed a language guess to the live interpreter.
+    func acceptsLiveText(_ text: String, language: AppLanguage?) -> Bool {
+        language != nil && acceptsText(text, language: language)
     }
 
     func acceptsText(_ text: String, language: AppLanguage?) -> Bool {

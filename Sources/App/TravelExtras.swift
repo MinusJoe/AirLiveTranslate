@@ -27,6 +27,8 @@ struct TravelMapView: View {
     @State private var translated = ""
     @State private var error = ""
     @State private var task: Task<Void, Never>?
+    init(query: String = "") { _query = State(initialValue: query) }
+
     private var language: AppLanguage {
         chosen ?? AppLanguage(rawValue: preferred) ?? TravelDestination.places.first { $0.id == destination }?.language ?? .english
     }

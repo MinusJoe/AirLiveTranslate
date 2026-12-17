@@ -925,7 +925,7 @@ final class TranslationViewModel: ObservableObject {
         } catch {
             // Optional when started in the app. Never fail microphone capture
             // just because the lock screen is unavailable or disabled.
-            activityNotice = "未能显示实时活动，请在系统设置中检查 DuoWave 的实时活动权限。"
+            activityNotice = "未能显示实时活动，请在系统设置中检查 VoxTranslate 的实时活动权限。"
         }
     }
 
@@ -995,15 +995,15 @@ final class TranslationViewModel: ObservableObject {
     private func handleControlTap(receiptID: UUID, foreground: Bool, confirm: @MainActor (MeetingConnection) async throws -> Void,
                                   report: (String) -> Void) async throws {
         guard !dialogueOwnsAudio, !isReplaying || replayingWhileListening else { throw ControlReadinessError("请先结束当前对话或重播。") }
-        guard liveInput == .microphone else { throw ControlReadinessError("控制中心用于周围讲话。其他 App 音频需要在 DuoWave 中确认系统共享。") }
+        guard liveInput == .microphone else { throw ControlReadinessError("控制中心用于周围讲话。其他 App 音频需要在 VoxTranslate 中确认系统共享。") }
         if inputActive || state == .starting {
             stop(reason: "已从控制中心暂停听译。")
             report("已暂停听译")
             return
         }
-        guard canConfigure, controlRequest == nil else { throw ControlReadinessError("DuoWave 正在准备，请稍后再试。") }
+        guard canConfigure, controlRequest == nil else { throw ControlReadinessError("VoxTranslate 正在准备，请稍后再试。") }
         guard AVAudioApplication.shared.recordPermission == .granted else {
-            throw ControlReadinessError("请先在 DuoWave 中开始一次麦克风听译，允许使用麦克风。")
+            throw ControlReadinessError("请先在 VoxTranslate 中开始一次麦克风听译，允许使用麦克风。")
         }
         let request = UUID()
         controlRequest = request
@@ -1018,7 +1018,7 @@ final class TranslationViewModel: ObservableObject {
             guard controlRequest == request, epoch.accepts(previousEpoch), canConfigure, liveInput == .microphone,
                   interpretationMode == mode, languageKey == key, liveProfile == profile else { throw CancellationError() }
         }
-        guard automaticSource || sourceVariant.language == source else { throw ControlReadinessError("请先在 DuoWave 中选择识别地区。") }
+        guard automaticSource || sourceVariant.language == source else { throw ControlReadinessError("请先在 VoxTranslate 中选择识别地区。") }
         let required = ModelResource.live(variant: sourceVariant, target: target, localTranslation: remote == nil,
                                           automatic: automaticSource, preset: speechPreset)
         report("检查语种资源")
@@ -1027,7 +1027,7 @@ final class TranslationViewModel: ObservableObject {
         for resource in required {
             let state = modelLibrary.states[resource]
             guard state == .installed || state == .cached else {
-                throw ControlReadinessError("请先在 DuoWave 的模型中心准备「\(resource.title)」。")
+                throw ControlReadinessError("请先在 VoxTranslate 的模型中心准备「\(resource.title)」。")
             }
         }
         if let remote {
@@ -1044,7 +1044,7 @@ final class TranslationViewModel: ObservableObject {
                 try validateRequest()
             }
             guard UIApplication.shared.applicationState == .active else {
-                throw ControlReadinessError("请解锁并打开 DuoWave 后重试。")
+                throw ControlReadinessError("请解锁并打开 VoxTranslate 后重试。")
             }
             requiredID = nil
         } else {
@@ -1221,7 +1221,9 @@ final class TranslationViewModel: ObservableObject {
                             self.inputDiagnostics.received(at: ProcessInfo.processInfo.systemUptime, final: update.isFinal)
                             self.inputHint = nil
                         }
-                        self.actualLocaleIdentifier = source?.name ?? "未确定"
+                        // A rejected final must revoke speculative subtitles without
+                        // changing the displayed language or starting a translation.
+                        if !update.text.isEmpty { self.actualLocaleIdentifier = source?.name ?? "未确定" }
                         guard update.text.count <= 12_000 else {
                             self.stop(reason: "识别片段过长，听译已暂停。", failed: true)
                             return
@@ -1280,7 +1282,7 @@ final class TranslationViewModel: ObservableObject {
                 self.reportControlStage("已开始" + self.interpretationMode.title)
                 self.phase = requestedLowLatency ? "正在听译，稳定的句子或分句可以先播。" : "正在听译，等待识别定稿。"
                 self.message = requestedInput == .appPlayback
-                    ? "请在其他 App 播放内容，回到 DuoWave 可查看字幕。如果播放器有声音但输入电平一直为零，内容可能限制捕获。"
+                    ? "请在其他 App 播放内容，回到 VoxTranslate 可查看字幕。如果播放器有声音但输入电平一直为零，内容可能限制捕获。"
                     : self.snapshot.detail
             } catch PlaybackSelectionError.cancelled {
                 guard self.epoch.accepts(token), !Task.isCancelled else { return }
@@ -1334,7 +1336,7 @@ final class TranslationViewModel: ObservableObject {
             let fromControl = controlActivity.startedFromControl
             if fromControl {
                 guard controlActivity.permitsCapture else { throw PipelineError.message("实时活动已结束，请重新点按听译控件。") }
-                guard AVAudioApplication.shared.recordPermission == .granted else { throw PipelineError.message("请在系统设置中允许 DuoWave 使用麦克风。") }
+                guard AVAudioApplication.shared.recordPermission == .granted else { throw PipelineError.message("请在系统设置中允许 VoxTranslate 使用麦克风。") }
             } else { try await requireMicrophonePermission() }
             try Task.checkCancellation()
             let requireForeground = activeControlReceipt != nil && !fromControl && !switchingLiveRoute
@@ -1342,7 +1344,7 @@ final class TranslationViewModel: ObservableObject {
                                                          beforeStart: { [weak self] in
                 guard let self, self.epoch.accepts(token), self.captureGeneration == generation else { throw CancellationError() }
                 if requireForeground, UIApplication.shared.applicationState != .active {
-                    throw ControlReadinessError("前台快捷指令需保持 DuoWave 打开至收音开始。")
+                    throw ControlReadinessError("前台快捷指令需保持 VoxTranslate 打开至收音开始。")
                 }
                 if fromControl, !self.controlActivity.permitsCapture {
                     throw ControlReadinessError("实时活动已结束，请重新点按听译控件。")
@@ -1364,7 +1366,7 @@ final class TranslationViewModel: ObservableObject {
             guard #available(iOS 27, *) else { throw PipelineError.message("其他 App 播放声音需要 iOS 27 或更高版本。") }
             snapshot = try await audio.configurePlayback(side: side, mixWithSource: true) { stopped($0, true) }
             try Task.checkCancellation()
-            message = "请在系统窗口确认共享整个屏幕，DuoWave 只读取播放声音。"
+            message = "请在系统窗口确认共享整个屏幕，VoxTranslate 只读取播放声音。"
             let sharing = try AppPlaybackCapture(onLevel: level, onStop: stopped)
             playbackSharing = sharing
             let capture = try await sharing.start()

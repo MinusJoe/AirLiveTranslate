@@ -1,4 +1,8 @@
-# DuoWave
+# VoxTranslate
+
+VoxTranslate is an iPhone app for live speech translation, bilingual conversations and travel. Releases through 0.1.25 (Build 33) use the name DuoWave. The app keeps its existing bundle identifiers, saved data and update feed.
+
+**VoxTranslate 0.1.26** filters non-speech before multilingual previews and checks language and decoding confidence before translation. The taller assistant supports TingTing and Ink icons, searchable local history, editing a question into a new conversation and local travel calculations. Review expense, map and reminder drafts before taking action.
 
 **DuoWave 0.1.25** adds conversation Live Activities and Dynamic Island updates, speaker focus, transcript corrections, follow-up suggestions and a floating AI assistant. Drag the assistant to either edge or turn it off in Settings. It uses the existing assistant model and only receives selected text when you send a question.
 
@@ -39,7 +43,7 @@ Nearby conversations pair two iPhones using a QR code. Each device recognizes sp
 
 使用自定义服务时，主动开始普通翻译、听译和新建面对面对话会直接使用已选模型，相关文字、启用的上下文和风格设置会交给该服务。实时相机开始后还会持续发送稳定的高亮文字。原始媒体和声纹留在本机。只想离线使用时，可在模型中心打开旅行离线模式。
 
-DuoWave 不按耳机品牌筛选。普通蓝牙耳机建议用「自动（耳机优先）」。只有播放通道时，可选「iPhone 麦克风」收音，再用耳机听译。「仅耳机远场收音」要求 iOS 和耳机同时支持并启用远场，无法满足时会停止收音。
+VoxTranslate 不按耳机品牌筛选。普通蓝牙耳机建议用「自动（耳机优先）」。只有播放通道时，可选「iPhone 麦克风」收音，再用耳机听译。「仅耳机远场收音」要求 iOS 和耳机同时支持并启用远场，无法满足时会停止收音。
 
 文字、记录、词汇、图片和旅行短语的手动朗读跟随 iOS 当前输出。若耳机播放中断开设备，朗读停止。面对面用于给对方听的回复仍从手机播放。
 
@@ -64,11 +68,11 @@ DuoWave 不按耳机品牌筛选。普通蓝牙耳机建议用「自动（耳机
 
 ### 控制中心实时听译
 
-首次在 App 中允许麦克风并准备所选语种的资源，然后在 iPhone 控制中心长按空白处，选「添加控制」，搜索 DuoWave，添加「实时听译」。点控件开始周围讲话听译，再点暂停。本机听译可从首页、控制中心或快捷指令直接启动。使用自定义翻译服务时，从控制中心或快捷指令启动仍需确认接收文字的服务地址和模型。听译期间可以留在当前 App，锁屏或灵动岛的实时活动显示状态并提供暂停。跨 App 播放声音仍需在 DuoWave 内确认系统共享。
+首次在 App 中允许麦克风并准备所选语种的资源，然后在 iPhone 控制中心长按空白处，选「添加控制」，搜索 VoxTranslate，添加「实时听译」。点控件开始周围讲话听译，再点暂停。本机听译可从首页、控制中心或快捷指令直接启动。使用自定义翻译服务时，从控制中心或快捷指令启动仍需确认接收文字的服务地址和模型。听译期间可以留在当前 App，锁屏或灵动岛的实时活动显示状态并提供暂停。跨 App 播放声音仍需在 VoxTranslate 内确认系统共享。
 
 自行签名时需要保留 `PlugIns/AirLiveControls.appex` 与 `PlugIns/AirLiveShare.appex`。扩展标识为主 App 的 Bundle ID 分别加 `.control` 与 `.share`，请用同一团队的匹配描述文件先签两个扩展，再签主 App。
 
-若控件库里的图标空白，打开「设置 → 更多设置 → 控制中心听译」，点「开始一次检查」。先试「打开 DuoWave」和「实时听译」磁贴，再试系统快捷指令「开始或暂停听译」。后台入口不可用时，还可使用主 App 独立提供的「打开并切换听译」，它会先打开 DuoWave。准备语种和麦克风权限后再试。诊断页分别显示四个入口的送达结果，可手动分享不含字幕和服务密钥的检查信息。系统返回已配置只表示该控件已添加。
+若控件库里的图标空白，打开「设置 → 更多设置 → 控制中心听译」，点「开始一次检查」。先试「打开 VoxTranslate」和「实时听译」磁贴，再试系统快捷指令「开始或暂停听译」。后台入口不可用时，还可使用主 App 独立提供的「打开并切换听译」，它会先打开 VoxTranslate。准备语种和麦克风权限后再试。诊断页分别显示四个入口的送达结果，可手动分享不含字幕和服务密钥的检查信息。系统返回已配置只表示该控件已添加。
 
 从 App 内开始时，锁屏展示属于可选功能，移除展示不会停止 App 内听译。控制中心和后台快捷指令启动的收音仍要求实时活动，移除活动将暂停。锁屏展示仅使用当前会话最近定稿，过期内容不再展示。系统可能合并更新、隐藏敏感内容或要求解锁。详见 [Apple 实时活动文档](https://developer.apple.com/documentation/activitykit/displaying-live-data-with-live-activities)。
 
@@ -82,9 +86,9 @@ DuoWave 不按耳机品牌筛选。普通蓝牙耳机建议用「自动（耳机
 
 用户目标设备为 iPhone 17 / iOS 27.0.1 / AirPods Pro 3。编译需要 iOS 27 或更高版本的 SDK，最低部署版本为 iOS 26.0。耳机远场收音需要 iOS 26.2 或更新版本及相应硬件。
 
-在 iOS 27 上听译同一台 iPhone 的播放内容时，连接耳机，在「设置 → 听译来源」选择「其他 App 播放声音」。回到首页点「开始听译」，在系统窗口确认共享整个屏幕，然后切到播放器。原声和译音可以同时播放，字幕在 DuoWave 里查看。在首页暂停或从系统停止共享会结束这次捕获，再次开始需要重新授权。
+在 iOS 27 上听译同一台 iPhone 的播放内容时，连接耳机，在「设置 → 听译来源」选择「其他 App 播放声音」。回到首页点「开始听译」，在系统窗口确认共享整个屏幕，然后切到播放器。原声和译音可以同时播放，字幕在 VoxTranslate 里查看。在首页暂停或从系统停止共享会结束这次捕获，再次开始需要重新授权。
 
-此模式通过 ScreenCaptureKit 接收音频，排除 DuoWave 自身的译音。识别在本机进行，原始音频仅在内存中暂存。使用自定义翻译时，系统共享开始后会向所选服务发送识别文字。播放器或受保护内容可能只提供静音。真机测试可以先在「照片」中播放一段自己录制的英文讲话作为对照。
+此模式通过 ScreenCaptureKit 接收音频，排除 VoxTranslate 自身的译音。识别在本机进行，原始音频仅在内存中暂存。使用自定义翻译时，系统共享开始后会向所选服务发送识别文字。播放器或受保护内容可能只提供静音。真机测试可以先在「照片」中播放一段自己录制的英文讲话作为对照。
 
 ## 实现范围
 
@@ -153,7 +157,7 @@ DuoWave 不按耳机品牌筛选。普通蓝牙耳机建议用「自动（耳机
 
 ### 应用内更新
 
-首次手动签名安装带更新器的版本。此后打开 DuoWave，首页空闲时会检查新版本。也可进入「设置 → 软件更新」手动检查。点下载后可查看进度，文件大小和 SHA-256 校验通过后，点「导入签名 App」。签名工具只支持从文件导入时，选「分享或存储到『文件』」再从该工具导入。覆盖安装请沿用原签名团队和 Bundle ID，并保留控件与分享扩展。
+首次手动签名安装带更新器的版本。此后打开 VoxTranslate，首页空闲时会检查新版本。也可进入「设置 → 软件更新」手动检查。点下载后可查看进度，文件大小和 SHA-256 校验通过后，点「导入签名 App」。签名工具只支持从文件导入时，选「分享或存储到『文件』」再从该工具导入。覆盖安装请沿用原签名团队和 Bundle ID，并保留控件与分享扩展。
 
 发布者使用以下步骤上架一个可更新版本：
 

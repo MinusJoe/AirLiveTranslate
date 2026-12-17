@@ -199,7 +199,7 @@ struct ContentView: View {
     private var brandBar: some View {
         HStack(spacing: 8) {
             DialogueMark().frame(width: 28, height: 28)
-            Text(verbatim: "DuoWave").font(.title3.weight(.semibold)).fixedSize(horizontal: true, vertical: false)
+            AppWordmark()
             Spacer(minLength: 4)
             if typeSize >= .xxLarge {
                 Menu {

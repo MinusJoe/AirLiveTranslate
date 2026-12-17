@@ -5,6 +5,18 @@ import Foundation
 final class AssistantConversationTests: XCTestCase {
     private let service = MeetingConnection(baseURL: "https://mock.invalid/v1", model: "assistant-A")
 
+    #if os(iOS)
+    func testAssistantIconDefaultsAndRetiredChoices() {
+        XCTAssertEqual(AssistantIcon.allCases, [.ink, .tingTing])
+        XCTAssertEqual(AssistantIcon.standard, .tingTing)
+        XCTAssertEqual(AssistantIcon.resolve("AssistantWave"), .tingTing)
+        XCTAssertEqual(AssistantIcon.resolve("AssistantBot"), .tingTing)
+        for icon in AssistantIcon.allCases {
+            XCTAssertEqual(AssistantIcon.resolve(icon.rawValue), icon)
+        }
+    }
+    #endif
+
     func testBoundsReserveControlsAndRestoreRelativePosition() {
         let bounds = AssistantOrbBounds(size: CGSize(width: 390, height: 844),
                                         topInset: 59, bottomInset: 34, dockTop: 590)
@@ -129,4 +141,100 @@ final class AssistantConversationTests: XCTestCase {
         XCTAssertNil(chat.pending)
         XCTAssertNil(chat.destination)
     }
+
+    func testLocalToolsUnderstandExamplesAndNeverRunFromArbitraryInstructions() {
+        typealias Query = AssistantTravelQuery
+        let cities = ["东京": "Asia/Tokyo", "北京": "Asia/Shanghai", "伦敦": "Europe/London"]
+        let expected: [Query] = [
+            .exchange(10000, "JPY", "CNY"), .split(120, "USD", 15, 3),
+            .tax(11000, "JPY", 10, 100, 300), .unit(86, .temperature, false),
+            .time("Asia/Tokyo", nil), .time("Asia/Shanghai", "Europe/London"),
+            .expense(1200, "JPY", "午餐"), .map("东京站附近的药店"), .reminder("退房")
+        ]
+        XCTAssertEqual(Query.examples.compactMap { Query.parse($0, cities: cities) }, expected)
+        XCTAssertEqual(Query.parse("1,200 USD to CNY"), .exchange(1200, "USD", "CNY"))
+        XCTAssertEqual(Query.parse("20 公里换算成英里"), .unit(20, .distance, true))
+        XCTAssertEqual(Query.parse("-10°C转°F"), .unit(-10, .temperature, true))
+        XCTAssertEqual(Query.parse("请问100日元等于多少美元？"), .exchange(100, "JPY", "USD"))
+        XCTAssertEqual(Query.parse("地图搜索 Grand Central Station"), .map("Grand Central Station"))
+        for text in ["¥100换美元", "1,2美元换日元", "5美元0人平分", "USD1203人平分",
+                     "退税 120美元 税率110%", "翻译这句话：记账 200美元", "记账 30美元 20日元"] {
+            XCTAssertNil(Query.parse(text), text)
+        }
+        XCTAssertTrue(Query.expectsLocalInput("记账 30"))
+        XCTAssertFalse(Query.expectsLocalInput("帮我用英语问一下如何记账"))
+    }
+
+    func testEditedQuestionDoesNotSendTheOldAnswerOrLaterMessages() throws {
+        var chat = AssistantConversation()
+        for index in 0..<4 {
+            let (id, input) = try chat.begin(question: "q\(index)", reference: "r\(index)", service: service)
+            chat.finish(id, request: input, answer: "a\(index)", service: service)
+        }
+        var edited = try XCTUnwrap(chat.branch(before: chat.turns[1].id))
+        XCTAssertNotEqual(chat.id, edited.id)
+        let (id, next) = try edited.begin(question: "corrected", reference: "updated", service: service)
+        XCTAssertEqual(next.history.map(\.answer), ["a0"])
+        XCTAssertEqual(next.reference, "updated")
+        edited.finish(id, request: next, answer: "new", service: service)
+        XCTAssertEqual(edited.turns.map(\.question), ["q0", "corrected"])
+        XCTAssertEqual(chat.turns.map(\.question), ["q0","q1","q2","q3"])
+        edited.removeTurn(edited.turns[0].id)
+        XCTAssertEqual(edited.context.map(\.answer), ["new"])
+        XCTAssertNil(edited.branch(before: UUID()))
+    }
+
+    func testHistoryRoundTripOmitsSecretsAndIsolatesProviders() throws {
+        var chat = AssistantConversation()
+        let (id, input) = try chat.begin(question: "question", reference: "selected", service: service)
+        chat.finish(id, request: input, answer: "answer", service: service)
+        let saved = AssistantConversation.Record(id: chat.id, updated: Date(), model: service.model,
+                                                scope: "scope-A", turns: chat.turns)
+        let data = try JSONEncoder().encode(saved)
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertFalse(text.contains("mock.invalid"))
+        XCTAssertFalse(text.contains("credentialSlot"))
+        let item = try JSONDecoder().decode(AssistantConversation.Record.self, from: data)
+        XCTAssertThrowsError(try AssistantConversation(record: item, service: service, scope: "scope-B"))
+        XCTAssertThrowsError(try AssistantConversation(record: item, service: nil, scope: nil))
+        let resumed = try AssistantConversation(record: item, service: service, scope: "scope-A")
+        XCTAssertEqual(resumed.id, chat.id)
+        XCTAssertEqual(resumed.turns, chat.turns)
+    }
+
+    func testLocalTurnsStayOutOfFollowUpPayloadAndHistoryDoesNotDropEarlierTurns() throws {
+        var chat = AssistantConversation()
+        for i in 0..<25 { chat.appendLocal(question: "local-\(i)", tool: "地图翻译", answer: "private place") }
+        XCTAssertEqual(chat.turns.count, 25)
+        let (_, followUp) = try chat.begin(question: "new question", reference: "", service: service)
+        XCTAssertTrue(followUp.history.isEmpty)
+        XCTAssertFalse(try followUp.encoded().contains("private place"))
+    }
+
+    #if os(iOS)
+    func testArchiveUpdatesAndDeletesByConversationWithoutOverwritingCorruptData() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = folder.appendingPathComponent("history.json")
+        let archive = AssistantArchive(location: url)
+        let a = UUID(), b = UUID()
+        func item(_ id: UUID, _ q: String) -> AssistantConversation.Record {
+            .init(id: id, updated: Date(), model: nil, scope: nil,
+                  turns: [.init(question: q, reference: "", answer: "ok", tool: "时差")])
+        }
+        try await archive.save(item(a, "one"))
+        try await archive.save(item(b, "two"))
+        try await archive.save(item(a, "updated"))
+        let reloaded = try await AssistantArchive(location: url).read()
+        XCTAssertEqual(reloaded.map(\.id), [a, b])
+        XCTAssertEqual(reloaded.first?.turns.first?.question, "updated")
+        let remaining = try await archive.delete([a])
+        XCTAssertEqual(remaining.map(\.id), [b])
+        let empty = try await archive.delete([b])
+        XCTAssertTrue(empty.isEmpty)
+        try Data("broken".utf8).write(to: url)
+        do { try await archive.save(item(a, "new")); XCTFail("Corrupt store must not be overwritten") }
+        catch { XCTAssertEqual(try Data(contentsOf: url), Data("broken".utf8)) }
+    }
+    #endif
 }

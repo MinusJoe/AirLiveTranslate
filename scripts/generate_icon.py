@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync the small DuoWave mark from the checked-in, opaque 1024px icon."""
+"""Sync the small VoxTranslate mark from the checked-in, opaque 1024px icon."""
 from pathlib import Path
 import argparse
 import shutil
@@ -48,4 +48,4 @@ if __name__ == "__main__":
     if not args.check:
         sync_mark()
     check_png(HEADER, 128)
-    print("DuoWave app icon and header mark are valid RGB PNGs.")
+    print("VoxTranslate app icon and header mark are valid RGB PNGs.")

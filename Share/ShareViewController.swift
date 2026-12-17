@@ -29,8 +29,8 @@ private enum ShareIssue: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .noText: "未找到可翻译的文字。可选择一段文字或一张图片分享。"
-        case .tooLarge: "分享入口最多处理 4000 字，长文请在 DuoWave 中导入。"
-        case .missing: "本机缺少此语言组合或系统不支持，请到 DuoWave 模型中心检查。"
+        case .tooLarge: "分享入口最多处理 4000 字，长文请在 VoxTranslate 中导入。"
+        case .missing: "本机缺少此语言组合或系统不支持，请到 VoxTranslate 模型中心检查。"
         case .undetermined: "无法识别原文，请手动选择语言。"
         }
     }
@@ -95,7 +95,7 @@ private struct SharedTranslation: View {
                     }
                 }
             }
-            .navigationTitle("DuoWave 翻译").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("VoxTranslate").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { reset(); finish() } } }
             .onAppear { if importing && task == nil { start(importing: true) } }
             .onChange(of: from) { _, _ in reset() }

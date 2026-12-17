@@ -69,14 +69,17 @@ actor UpdateFileCache {
 
     // Keep downloads made before the display name changed. Existence alone
     // never makes a file shareable: reusable() still verifies its bytes.
-    private nonisolated func legacyFile(for release: AppRelease) -> URL {
-        file(for: release).deletingLastPathComponent()
-            .appendingPathComponent("AirLive-\(release.version)-build\(release.build)-unsigned.ipa")
+    private nonisolated func candidates(for release: AppRelease) -> [URL] {
+        let current = file(for: release)
+        let folder = current.deletingLastPathComponent()
+        return [current] + ["DuoWave", "AirLive"].map { name in
+            folder.appendingPathComponent("\(name)-\(release.version)-build\(release.build)-unsigned.ipa")
+        }
     }
 
     nonisolated func contains(_ release: AppRelease) -> Bool {
         guard (try? release.validate()) != nil else { return false }
-        return [file(for: release), legacyFile(for: release)].contains { FileManager.default.fileExists(atPath: $0.path) }
+        return candidates(for: release).contains { FileManager.default.fileExists(atPath: $0.path) }
     }
 
     private func matches(_ file: URL, _ release: AppRelease) throws -> Bool {
@@ -97,7 +100,7 @@ actor UpdateFileCache {
     func reusable(_ release: AppRelease) throws -> URL? {
         try release.validate()
         let url = file(for: release)
-        for candidate in [url, legacyFile(for: release)] where FileManager.default.fileExists(atPath: candidate.path) {
+        for candidate in candidates(for: release) where FileManager.default.fileExists(atPath: candidate.path) {
             if try matches(candidate, release) {
                 try Task.checkCancellation()
                 if candidate != url { try FileManager.default.moveItem(at: candidate, to: url) }
@@ -121,7 +124,7 @@ actor UpdateFileCache {
     func discard(_ release: AppRelease) throws {
         try release.validate()
         let url = file(for: release)
-        for candidate in [url, legacyFile(for: release)] where FileManager.default.fileExists(atPath: candidate.path) {
+        for candidate in candidates(for: release) where FileManager.default.fileExists(atPath: candidate.path) {
             try FileManager.default.removeItem(at: candidate)
         }
         let directory = url.deletingLastPathComponent()

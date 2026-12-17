@@ -118,7 +118,7 @@ struct HeadsetGate: Sendable {
     private var background: Float = 0.00042
     private var voiced = false
 
-    mutating func accepts(_ frame: [Float], rms: Float) -> Bool {
+    mutating func accepts(_ frame: [Float], rms: Float, checkingSpeech: Bool = false) -> Bool {
         guard !frame.isEmpty, rms.isFinite else { voiced = false; return false }
         let threshold = voiced ? max(0.00042, background * 1.35) : max(0.00065, background * 1.95)
         var detected = rms > threshold
@@ -135,7 +135,9 @@ struct HeadsetGate: Sendable {
             // because its amplified RMS crossed the normal-volume threshold.
             detected = changes > 0 && changes < frame.count * 2 / 5 && (rms >= 0.004 || peak > rms * 1.5)
         }
-        if !detected {
+        // A loud rejected hiss is not an estimate of the speech-band floor.
+        // Otherwise the first quiet syllables after it cannot reopen the gate.
+        if !detected && (!checkingSpeech || rms <= threshold) {
             let weight: Float = rms < background ? 0.20 : 0.025
             background += (min(rms, 0.012) - background) * weight
         }

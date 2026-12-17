@@ -49,8 +49,9 @@ struct BookingComparisonView: View {
                 } else if offline {
                     Label("仅限本机", systemImage: "lock")
                 } else if let service {
-                    Button("发送条款和所选原文核对", systemImage: "sparkles") { compare(service) }
-                        .disabled(selected.isEmpty || document.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button { compare(service) } label: {
+                        Label { Text("发送条款和所选原文核对") } icon: { AssistantGlyph(size: 18) }
+                    }.disabled(selected.isEmpty || document.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     Text(service.model + " · " + service.baseURL).font(.footnote).foregroundStyle(.secondary)
                 } else {
                     NavigationLink("配置 AI 助手") { ModelCenterDestination(showServices: true) }

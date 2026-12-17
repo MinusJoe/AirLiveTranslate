@@ -28,11 +28,11 @@ private struct OpenAirLiveControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: ListeningControlIdentity.openKind) {
             ControlWidgetButton(action: OpenAirLiveIntent()) {
-                Label("打开 DuoWave", systemImage: ListeningControlIdentity.openSymbol)
+                Label("打开 VoxTranslate", systemImage: ListeningControlIdentity.openSymbol)
             }
         }
-        .displayName("打开 DuoWave")
-        .description("在前台打开 DuoWave，不开始听译。")
+        .displayName("打开 VoxTranslate")
+        .description("在前台打开 VoxTranslate，不开始听译。")
     }
 }
 

@@ -24,6 +24,14 @@ struct DepartureView: View {
     private let url = PrivateTravelFiles.directory.appendingPathComponent("departures.json")
     private let center = UNUserNotificationCenter.current()
 
+    init(draft: String? = nil) {
+        guard let draft else { return }
+        let kind = ["航班", "退房", "还车"].first { draft.contains($0) } ?? "其他"
+        _category = State(initialValue: kind)
+        _title = State(initialValue: draft == kind ? "" : draft)
+        _minutes = State(initialValue: 0)
+    }
+
     var body: some View {
         List {
             if !entries.isEmpty {

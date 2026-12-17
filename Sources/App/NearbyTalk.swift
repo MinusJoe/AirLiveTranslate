@@ -33,11 +33,11 @@ final class NearbyTalk: NSObject, ObservableObject {
 
     func start(language: AppLanguage, scan: String? = nil) {
         stop()
-        guard let next = PairChannel(joining: scan) else { error = "请扫描 DuoWave 双机对话码。"; return }
+        guard let next = PairChannel(joining: scan) else { error = "请扫描 VoxTranslate 双机对话码。"; return }
         home = language
         channel = next
         pairing = true
-        let me = MCPeerID(displayName: "DuoWave-" + String(UUID().uuidString.prefix(8)))
+        let me = MCPeerID(displayName: "VoxTranslate-" + String(UUID().uuidString.prefix(8)))
         let link = MCSession(peer: me, securityIdentity: nil, encryptionPreference: .required)
         session = link
         link.delegate = self

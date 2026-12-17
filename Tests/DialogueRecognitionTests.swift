@@ -125,6 +125,98 @@ final class DialogueRecognitionTests: XCTestCase {
         XCTAssertNil(clips.first?.dialogue)
     }
 
+    func testAutomaticNoiseCannotReachPreviewOrFinalOnEitherInput() {
+        let motor = harmonicFrames(1, gain: 0.002)
+        let stationary = Array(repeating: motor, count: 42).flatMap { $0 }
+        let ramp = stationary.enumerated().map { index, value in
+            value * min(6, 1 + Float(index) / 500)
+        }
+        let hiss = (0..<320 * 42).map { $0.isMultiple(of: 2) ? Float(0.08) : -0.08 }
+        let clicks = (0..<42).flatMap { $0.isMultiple(of: 3) ? harmonicFrames(1) : silence }
+        let hum = Array(repeating: tone(200), count: 42).flatMap { $0 }
+        let drift = [Float](repeating: 0.03, count: 320 * 42)
+        for speed in InterpretationSpeed.allCases {
+            for headset in [false, true] {
+                for input in [stationary, ramp, hiss, clicks, hum, drift] {
+                    var window = UtteranceWindower(farField: headset, simultaneous: true,
+                                                    speed: speed, automaticListening: true)
+                    for start in stride(from: 0, to: input.count, by: 320) {
+                        let frame = Array(input[start..<(start + 320)])
+                        XCTAssertTrue(window.appendTimed(frame).isEmpty)
+                        XCTAssertNil(window.partialClip)
+                    }
+                    XCTAssertNil(window.finishTimed())
+                }
+            }
+        }
+    }
+
+    func testAutomaticListeningRejectsColoredNoiseAcrossChunkBoundaries() {
+        var seed: UInt64 = 67
+        var last: Float = 0
+        let rumble: [Float] = (0..<32_000).map { _ in
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1
+            last = 0.94 * last + (Float(seed >> 48) / 65_536 - 0.5) * 0.005
+            return last
+        }
+        for simultaneous in [false, true] {
+            for headset in [false, true] {
+                var window = UtteranceWindower(farField: headset, simultaneous: simultaneous,
+                                                automaticListening: true)
+                for i in stride(from: 0, to: rumble.count, by: 517) {
+                    XCTAssertTrue(window.appendTimed(Array(rumble[i..<min(i + 517, rumble.count)])).isEmpty)
+                    XCTAssertNil(window.partialClip)
+                }
+                XCTAssertNil(window.finishTimed())
+            }
+        }
+    }
+
+    func testLoudHissDoesNotMaskNextQuietWordAndDoesNotCountAsSpeech() throws {
+        let hiss = (0..<16_000).map { $0.isMultiple(of: 2) ? Float(0.08) : -0.08 }
+        for speed in InterpretationSpeed.allCases {
+            for headset in [false, true] {
+                var window = UtteranceWindower(farField: headset, simultaneous: true, speed: speed,
+                                                automaticListening: true)
+                let word = harmonicFrames(18, gain: headset ? 0.0018 : 0.012)
+                XCTAssertTrue(window.appendTimed(hiss + word).isEmpty)
+                let preview = try XCTUnwrap(window.partialClip)
+                XCTAssertEqual(preview.liveEvidence?.speed, speed)
+                XCTAssertEqual(preview.start, 0.84, accuracy: 0.0001)
+                let pause = Array(repeating: silence, count: speed.window.quietFrames).flatMap { $0 }
+                let finalClip = try XCTUnwrap(window.appendTimed(pause).first)
+                XCTAssertEqual(finalClip.start, preview.start)
+                XCTAssertEqual(finalClip.endFrame, Int64(hiss.count + word.count + pause.count))
+                let evidence = try XCTUnwrap(finalClip.liveEvidence)
+                XCTAssertEqual(evidence.seconds, 0.36, accuracy: 0.0001)
+                XCTAssertEqual(Array(finalClip.samples.dropFirst(8 * 320).prefix(word.count)), word)
+                XCTAssertTrue(evidence.acceptsLiveText("はい", language: .japanese))
+                XCTAssertTrue(evidence.acceptsLiveText("OK", language: .english))
+                XCTAssertFalse(evidence.acceptsLanguage(0.64))
+            }
+        }
+    }
+
+    func testAutomaticSpeechKeepsItsHardCutAndRejectsNewNoiseOnset() throws {
+        for speed in InterpretationSpeed.allCases {
+            var window = UtteranceWindower(simultaneous: true, speed: speed, automaticListening: true)
+            let voice = harmonicFrames(speed.window.limitSeconds * 50)
+            let clip = try XCTUnwrap(window.appendTimed(voice).first)
+            XCTAssertEqual(clip.endFrame, Int64(voice.count))
+            XCTAssertNotNil(clip.liveEvidence)
+            let adjacent = harmonicFrames(5)
+            XCTAssertTrue(window.appendTimed(adjacent).isEmpty)
+            let tail = try XCTUnwrap(window.finishTimed())
+            XCTAssertEqual(tail.start, clip.end)
+            XCTAssertEqual(tail.samples, adjacent)
+            XCTAssertFalse(try XCTUnwrap(clip.liveEvidence).acceptsLiveText("Thank you.", language: nil))
+            var spaced = UtteranceWindower(simultaneous: true, speed: speed, automaticListening: true)
+            XCTAssertEqual(spaced.appendTimed(voice).count, 1)
+            XCTAssertTrue(spaced.appendTimed(silence + adjacent).isEmpty)
+            XCTAssertNil(spaced.finishTimed())
+        }
+    }
+
     func testNoSpeakerNoTranscriptAndNoDoubleCountingOfOverlap() throws {
         let balanced = DialogueRecognition(speed: .balanced)
         XCTAssertNil(balanced.evidence(in: [], sampleCount: 16_000))

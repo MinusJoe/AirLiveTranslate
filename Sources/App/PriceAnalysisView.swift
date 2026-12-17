@@ -83,7 +83,7 @@ struct PriceAnalysisView: View {
                             Button {
                                 analyze(using: active)
                             } label: {
-                                Label("发送所选 \(selected.lines.count) 行并分析", systemImage: "sparkles")
+                                Label { Text("发送所选 \(selected.lines.count) 行并分析") } icon: { AssistantGlyph(size: 18) }
                             }.disabled(selected.lines.isEmpty)
                         }
                     } else if !offline {

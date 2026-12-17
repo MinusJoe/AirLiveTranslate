@@ -169,20 +169,21 @@ struct ExpenseEditor: View {
 
     init(remote: TravelRateStore, ledger: TripLedger, currency: String?, target: String,
          original: TripExpense? = nil, scan: ScannedPrice? = nil, category: SpendCategory = .other,
+         suggestedAmount: Decimal? = nil, suggestedNote: String = "",
          afterSave: (() -> Void)? = nil) {
         self.remote = remote
         self.ledger = ledger
         self.original = original
         self.scan = scan
         self.afterSave = afterSave
-        let value = (original?.amount ?? scan?.amount).map {
+        let value = (original?.amount ?? scan?.amount ?? suggestedAmount).map {
             NSDecimalNumber(decimal: $0).stringValue.replacingOccurrences(of: ".", with: Locale.current.decimalSeparator ?? ".")
         }
         _amount = State(initialValue: value ?? "")
         _currency = State(initialValue: currency ?? "")
         _target = State(initialValue: original?.conversion?.target ?? target)
         _category = State(initialValue: original?.category ?? category)
-        _note = State(initialValue: original?.note ?? "")
+        _note = State(initialValue: original?.note ?? suggestedNote)
         _names = State(initialValue: original?.sharing?.people.joined(separator: "、") ?? "")
         _payer = State(initialValue: original?.sharing?.payer ?? "")
         _date = State(initialValue: original?.date ?? Date())

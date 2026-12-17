@@ -1,36 +1,39 @@
 import SwiftUI
 import UIKit
 
-/// A filled speech bubble with a waveform cut out of the same silhouette.
-/// The transparent bars work on both tinted glass and plain list surfaces.
+enum AssistantIcon: String, CaseIterable {
+    case ink = "AssistantInk"
+    case tingTing = "AssistantTingTing"
+
+    static let key = "assistant.icon"
+    static let standard: Self = .tingTing
+
+    static func resolve(_ stored: String) -> Self {
+        Self(rawValue: stored) ?? standard
+    }
+
+    var title: String {
+        switch self {
+        case .ink: "墨声"
+        case .tingTing: "听听"
+        }
+    }
+
+    func glyph(size: CGFloat) -> some View {
+        Image(rawValue)
+            .renderingMode(.original)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+    }
+}
+
+/// Observe the preference at the point of use so open screens update in place.
 struct AssistantGlyph: View {
+    @AppStorage(AssistantIcon.key) private var stored = AssistantIcon.standard.rawValue
     var size: CGFloat = 20
 
-    var body: some View {
-        Path { path in
-            path.move(to: CGPoint(x: 12, y: 1.5))
-            path.addCurve(to: CGPoint(x: 23.5, y: 11.25),
-                          control1: CGPoint(x: 19, y: 1.5), control2: CGPoint(x: 23.5, y: 5.5))
-            path.addCurve(to: CGPoint(x: 12, y: 21),
-                          control1: CGPoint(x: 23.5, y: 17.2), control2: CGPoint(x: 18.6, y: 21))
-            path.addQuadCurve(to: CGPoint(x: 9.1, y: 20.7), control: CGPoint(x: 10.5, y: 21))
-            path.addQuadCurve(to: CGPoint(x: 3.5, y: 23), control: CGPoint(x: 6.5, y: 22.6))
-            path.addQuadCurve(to: CGPoint(x: 3, y: 22.15), control: CGPoint(x: 2.4, y: 23.1))
-            path.addQuadCurve(to: CGPoint(x: 4, y: 18.4), control: CGPoint(x: 4, y: 20.3))
-            path.addQuadCurve(to: CGPoint(x: 0.5, y: 11.25), control: CGPoint(x: 0.5, y: 15.5))
-            path.addCurve(to: CGPoint(x: 12, y: 1.5),
-                          control1: CGPoint(x: 0.5, y: 5.5), control2: CGPoint(x: 5, y: 1.5))
-            path.closeSubpath()
-            for (index, height) in [5, 12, 8, 4].enumerated() {
-                let bar = CGRect(x: 5.1 + 3.8 * CGFloat(index), y: 11.25 - CGFloat(height) / 2,
-                                 width: 2.4, height: CGFloat(height))
-                path.addRoundedRect(in: bar, cornerSize: CGSize(width: 1.2, height: 1.2))
-            }
-        }
-        .applying(CGAffineTransform(scaleX: size / 24, y: size / 24))
-        .fill(style: FillStyle(eoFill: true))
-        .frame(width: size, height: size)
-    }
+    var body: some View { AssistantIcon.resolve(stored).glyph(size: size) }
 }
 
 struct AssistantDockKey: PreferenceKey {
@@ -71,7 +74,6 @@ struct AssistantHost: ViewModifier {
             }
             .audioSheet(isPresented: $presented) {
                 AssistantPanel(session: session)
-                    .presentationDetents([.medium, .large])
             }
             .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                 keyboard = true
@@ -86,6 +88,7 @@ struct AssistantHost: ViewModifier {
                 if !active { presented = false; session.clear() }
             }
             .onChange(of: preferences.assistant) { _, _ in session.clear() }
+            .onChange(of: workspace.saveHistory) { _, _ in session.clear() }
             .onChange(of: workspace.preferLocal) { _, enabled in
                 if enabled { session.clear() }
             }
@@ -110,11 +113,8 @@ private struct AssistantOrb: View {
     var body: some View {
         let point = bounds.center(trailing: trailing, fraction: fraction, offset: offset)
         let moving = offset != .zero
-        AssistantGlyph(size: moving ? 25 : 19)
-            .foregroundStyle(.white)
-            .frame(width: moving ? 44 : 32, height: moving ? 44 : 32)
-            .glassSurface(in: Circle(), role: .primary)
-            .shadow(color: AudioTheme.button.opacity(0.18), radius: 5, y: 2)
+        AssistantGlyph(size: moving ? 44 : 32)
+            .shadow(color: Color.black.opacity(0.16), radius: 3, y: 2)
             .offset(x: moving ? 0 : (trailing ? 5 : -5))
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())

@@ -285,8 +285,8 @@ final class InterfaceAppearanceTests: XCTestCase {
     func testConfiguredControlsDoNotImplyReceivedAction() {
         let listen = ListeningControlIdentity.kind
         let open = ListeningControlIdentity.openKind
-        XCTAssertEqual(ListeningControlStatus.configurationLabel(kinds: ["other"]), "未返回 DuoWave 控件")
-        XCTAssertEqual(ListeningControlStatus.configurationLabel(kinds: [open, open]), "已配置打开 DuoWave")
+        XCTAssertEqual(ListeningControlStatus.configurationLabel(kinds: ["other"]), "未返回 VoxTranslate 控件")
+        XCTAssertEqual(ListeningControlStatus.configurationLabel(kinds: [open, open]), "已配置打开 VoxTranslate")
         XCTAssertEqual(ListeningControlStatus.configurationLabel(kinds: [listen]), "已配置实时听译")
         XCTAssertEqual(ListeningControlStatus.configurationLabel(kinds: [open, listen]), "两项均已配置")
     }

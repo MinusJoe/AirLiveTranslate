@@ -138,7 +138,7 @@ struct PersonalTranslationLibraryView: View {
                 exporting = true
             } catch { notice = error.localizedDescription }
         }
-        .fileExporter(isPresented: $exporting, document: file, contentType: .json, defaultFilename: "DuoWave-memory") { result in
+        .fileExporter(isPresented: $exporting, document: file, contentType: .json, defaultFilename: "VoxTranslate-memory") { result in
             file = nil
             switch result {
             case .success: notice = "翻译记忆已导出。"

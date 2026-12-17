@@ -19,7 +19,7 @@ struct ListeningActivityAttributes: ActivityAttributes {
             case .buffering: return "已收音，正在准备识别"
             case .listening: return "正在听译"
             case .paused: return "听译已暂停"
-            case .failed: return "听译已停止，请检查 DuoWave"
+            case .failed: return "听译已停止，请检查 VoxTranslate"
             }
         }
     }
@@ -52,7 +52,7 @@ struct ListeningActivityAttributes: ActivityAttributes {
 
 private enum ControlHostError: LocalizedError {
     case unavailable
-    var errorDescription: String? { "系统未能连接 DuoWave，请重新点按控件。" }
+    var errorDescription: String? { "系统未能连接 VoxTranslate，请重新点按控件。" }
 }
 
 // A separate identifier keeps this widget action out of the Shortcuts catalog.
@@ -82,7 +82,7 @@ struct ControlListeningIntent: AudioRecordingIntent, LiveActivityIntent {
 // An independent foreground control. It never asks for microphone access,
 // creates an activity, or changes an ongoing session.
 struct OpenAirLiveIntent: AppIntent {
-    static let title: LocalizedStringResource = "打开 DuoWave"
+    static let title: LocalizedStringResource = "打开 VoxTranslate"
     static let supportedModes: IntentModes = .foreground(.immediate)
     static let isDiscoverable = false
     @available(iOS 27.0, *)

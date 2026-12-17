@@ -50,15 +50,20 @@ actor MultilingualSpeech {
         let converter = PCMConverter(to: format)
         var reader = fifo.makeReader()
         let timing: InterpretationSpeed = simultaneous ? speed : .balanced
-        var windower = UtteranceWindower(fast: fast, farField: farField, simultaneous: simultaneous, speed: timing)
+        var windower = UtteranceWindower(fast: fast, farField: farField, simultaneous: simultaneous,
+                                         speed: timing, automaticListening: true)
         let worker: SpeechPreviewWorker?
         if case .whisper(let engine) = backend {
             worker = SpeechPreviewWorker(speed: timing, decodeLive: { clip, hint, context, final in
-                let options = WhisperSpeech.LiveOptions(continuation: simultaneous ? context : nil,
+                guard let evidence = clip.liveEvidence else { return nil }
+                let options = WhisperSpeech.LiveOptions(evidence: evidence, continuation: simultaneous ? context : nil,
                                                        accentAssist: accentAssist,
                                                        captureLag: { max(0, fifo.capturedSeconds - clip.end) },
                                                        speed: timing, canSplit: canSplit)
-                return try await engine.recognize(clip.samples, alignWords: !final, previewLanguage: hint, live: options)
+                guard let result = try await engine.recognize(clip.samples, alignWords: !final,
+                                                              previewLanguage: hint, live: options),
+                      evidence.acceptsLiveText(result.text, language: result.source) else { return nil }
+                return result
             }, captured: { fifo.capturedSeconds }, canSplit: canSplit, onWindow: onWindow, receive: { update, language in
                 // A silent final must retract an earlier speculative caption.
                 if simultaneous || !update.text.isEmpty { receive(update, language) }
@@ -71,8 +76,12 @@ actor MultilingualSpeech {
             }
             for clip in clips {
                 try Task.checkCancellation()
+                guard let evidence = clip.liveEvidence else { continue }
                 await onWindow(true)
-                let result = try await recognize(clip.samples)
+                let candidate = try await recognize(clip.samples, dialogue: evidence)
+                let result = candidate.flatMap {
+                    evidence.acceptsLiveText($0.text, language: $0.source) ? $0 : nil
+                }
                 try Task.checkCancellation()
                 if result == nil { await onWindow(false) }
                 guard result != nil || simultaneous else { continue }

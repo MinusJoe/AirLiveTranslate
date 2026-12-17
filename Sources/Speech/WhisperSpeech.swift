@@ -72,6 +72,7 @@ actor WhisperSpeech {
     }
 
     struct LiveOptions: Sendable {
+        let evidence: DialogueSpeechEvidence
         let continuation: WhisperContinuity?
         let accentAssist: Bool
         let captureLag: @Sendable () -> Double
@@ -88,7 +89,7 @@ actor WhisperSpeech {
 
     private func decode(_ audio: [Float], tag: String, source: AppLanguage?, hint: String?,
                         timed: Bool, live: Bool, fallbacks: Int, temperature: Float = 0,
-                        dialogue: DialogueSpeechEvidence? = nil) async throws -> DecodePass? {
+                        evidence: DialogueSpeechEvidence?) async throws -> DecodePass? {
         try Task.checkCancellation()
         let options = DecodingOptions(language: tag, temperature: temperature, temperatureFallbackCount: fallbacks,
                                       detectLanguage: false, skipSpecialTokens: true, wordTimestamps: timed,
@@ -98,9 +99,9 @@ actor WhisperSpeech {
         try Task.checkCancellation()
         let segments = results.flatMap(\.segments)
             .filter { segment in
-                if let dialogue {
-                    return dialogue.acceptsWhisper(average: segment.avgLogprob, noSpeech: segment.noSpeechProb,
-                                                   compression: segment.compressionRatio)
+                if let evidence {
+                    return evidence.acceptsWhisper(average: segment.avgLogprob, noSpeech: segment.noSpeechProb,
+                                                  compression: segment.compressionRatio)
                 }
                 return !(segment.noSpeechProb >= 0.6 && segment.avgLogprob < -1)
             }
@@ -134,6 +135,7 @@ actor WhisperSpeech {
             _ = try? await previous?.value
             try Task.checkCancellation()
             let started = ProcessInfo.processInfo.systemUptime
+            let evidence = live?.evidence ?? dialogue
             let tag: String
             let source: AppLanguage?
             var nextHint: String?
@@ -148,12 +150,12 @@ actor WhisperSpeech {
                 let detected = try await engine.detectLangauge(audioArray: samples)
                 tag = detected.language
                 let score = detected.langProbs[tag]
-                if let dialogue, let score, !dialogue.acceptsLanguage(exp(score)) {
+                if let evidence, let score, !evidence.acceptsLanguage(exp(score)) {
                     source = nil
                 } else {
                     source = SpokenLanguage.whisper(tag: tag, logProbability: score)
                 }
-                if let dialogue, source == nil, !dialogue.allowsUncertainOriginal { return nil }
+                if source == nil, live != nil || dialogue?.allowsUncertainOriginal == false { return nil }
                 if alignWords { nextHint = SpokenLanguage.previewHint(tag: tag, logProbability: score) }
             }
             try Task.checkCancellation()
@@ -165,7 +167,7 @@ actor WhisperSpeech {
                canTime, (samples.count >= 8_000 || !alignWords), live.captureLag() < 0.30 {
                 attemptedContext = true
                 let candidate = try? await decode(context.samples + samples, tag: tag, source: source, hint: nextHint,
-                                                  timed: true, live: true, fallbacks: 0)
+                                                  timed: true, live: true, fallbacks: 0, evidence: evidence)
                 try Task.checkCancellation()
                 if let candidate, candidate.average >= -0.85,
                    var clean = context.removeBorrowedPrefix(from: candidate.hypothesis, words: candidate.words) {
@@ -187,7 +189,8 @@ actor WhisperSpeech {
             let ending = live != nil && !alignWords && samples.count < 1_600
                 ? samples + [Float](repeating: 0, count: 1_600 - samples.count) : samples
             guard let first = try await decode(ending, tag: tag, source: source, hint: nextHint,
-                                               timed: alignWords && canTime, live: live != nil, fallbacks: fallbacks, dialogue: dialogue)
+                                               timed: alignWords && canTime, live: live != nil, fallbacks: fallbacks,
+                                               evidence: evidence)
             else { return nil }
             if !alignWords, let live, live.captureLag() <= 0.45,
                let change = SpeechLanguageSwitch.detect(first.hypothesis.text, acoustic: source) {
@@ -203,7 +206,7 @@ actor WhisperSpeech {
                        elapsed: ProcessInfo.processInfo.systemUptime - started, lag: live.captureLag(),
                        alreadyRetried: attemptedContext || first.usedFallback) {
                     let timed = try? await decode(samples, tag: tag, source: source, hint: nil,
-                                                  timed: true, live: true, fallbacks: 0)
+                                                  timed: true, live: true, fallbacks: 0, evidence: evidence)
                     try Task.checkCancellation()
                     if let timed, timed.hypothesis.text == result.text { result = timed.hypothesis }
                 }
@@ -219,7 +222,7 @@ actor WhisperSpeech {
                                             elapsed: ProcessInfo.processInfo.systemUptime - started,
                                             captureLag: live.captureLag(), speed: live.speed) {
                 let retry = try? await decode(samples, tag: tag, source: source, hint: nil,
-                                              timed: false, live: true, fallbacks: 0, temperature: 0.20)
+                                              timed: false, live: true, fallbacks: 0, temperature: 0.20, evidence: evidence)
                 try Task.checkCancellation()
                 if let retry, WhisperLivePolicy.preferRetry(original: first.hypothesis.text, average: first.average,
                                                             retry: retry.hypothesis.text, retryAverage: retry.average) {

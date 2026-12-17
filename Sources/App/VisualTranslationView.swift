@@ -388,7 +388,7 @@ struct VisualTranslationView: View {
             let granted = await AVCaptureDevice.requestAccess(for: .video)
             guard !Task.isCancelled, listener.canConfigure, !job.busy else { return }
             if granted { showingCamera = true }
-            else { job.notice = "请在系统设置中允许 DuoWave 使用相机，或改从相册选择。" }
+            else { job.notice = "请在系统设置中允许 VoxTranslate 使用相机，或改从相册选择。" }
         }
     }
 }

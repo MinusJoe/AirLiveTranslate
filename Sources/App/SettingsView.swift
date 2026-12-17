@@ -37,8 +37,9 @@ struct SettingsView: View {
             .surfaceRow()
             Section {
                 Toggle(isOn: $assistantEnabled) {
-                    Label { Text("AI 助手悬浮球") } icon: { AssistantGlyph().foregroundStyle(AudioTheme.accent) }
+                    Label { Text("AI 助手悬浮球") } icon: { AssistantGlyph() }
                 }
+                AssistantIconPicker()
                 NavigationLink("听译与回听") { ListeningReplaySettings(model: model) }
                 if model.liveInput == .microphone && (model.inputActive || model.captureSource == .headset) {
                     NavigationLink { ListeningDeviceStatus(model: model) } label: {
@@ -55,6 +56,47 @@ struct SettingsView: View {
         .navigationTitle("设置")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.visible, for: .navigationBar)
+    }
+}
+
+private struct AssistantIconPicker: View {
+    @AppStorage(AssistantIcon.key) private var stored = AssistantIcon.standard.rawValue
+    private var selection: AssistantIcon { AssistantIcon.resolve(stored) }
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    var body: some View {
+        DisclosureGroup {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8),
+                                    count: typeSize.isAccessibilitySize ? 1 : 2),
+                      spacing: 8) {
+                ForEach(AssistantIcon.allCases, id: \.self) { icon in
+                    let selected = selection == icon
+                    Button { stored = icon.rawValue } label: {
+                        VStack(spacing: 6) {
+                            icon.glyph(size: 32)
+                            Text(icon.title).font(.caption.weight(.medium))
+                                .foregroundStyle(selected ? AudioTheme.accent : AudioTheme.text)
+                        }
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity)
+                        .background(selected ? AudioTheme.blueWash : Color.clear, in: AudioTheme.cardShape)
+                        .overlay(alignment: .topTrailing) {
+                            if selected {
+                                Image(systemName: "checkmark.circle.fill")
+                                    .font(.system(size: 13)).foregroundStyle(AudioTheme.accent)
+                                    .padding(5).accessibilityHidden(true)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(icon.title)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
+            }.padding(.vertical, 8)
+        } label: {
+            LabeledContent("助手图标", value: selection.title)
+        }
     }
 }
 

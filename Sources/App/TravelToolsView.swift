@@ -323,7 +323,7 @@ private struct WorldClockView: View {
     }
 }
 
-private enum TravelTimeZones {
+enum TravelTimeZones {
     static let cities = [
         "Asia/Shanghai": "北京 · 上海", "Asia/Hong_Kong": "香港", "Asia/Taipei": "台北",
         "Asia/Tokyo": "东京", "Asia/Seoul": "首尔", "Asia/Singapore": "新加坡", "Asia/Bangkok": "曼谷",

@@ -11,7 +11,7 @@ enum ControlEntry: String, Codable, CaseIterable {
         switch self {
         case .tile: "实时听译磁贴"
         case .shortcut: "听译快捷指令"
-        case .openApp: "打开 DuoWave 磁贴"
+        case .openApp: "打开 VoxTranslate 磁贴"
         case .foregroundShortcut: "前台听译快捷指令"
         }
     }
@@ -142,8 +142,8 @@ struct ListeningControlStatus: View {
         switch (listen, open) {
         case (true, true): return "两项均已配置"
         case (true, false): return "已配置实时听译"
-        case (false, true): return "已配置打开 DuoWave"
-        case (false, false): return "未返回 DuoWave 控件"
+        case (false, true): return "已配置打开 VoxTranslate"
+        case (false, false): return "未返回 VoxTranslate 控件"
         }
     }
 
@@ -164,7 +164,7 @@ struct ListeningControlStatus: View {
     // information, or the user-defined name of an audio device.
     private var checkReport: String {
         var rows = [
-            "DuoWave " + (ControlTapReceipt.installedVersion ?? "版本未知"),
+            "VoxTranslate " + (ControlTapReceipt.installedVersion ?? "版本未知"),
             "iOS " + UIDevice.current.systemVersion,
             Self.extensionStatus(in: .main), Self.permissionLabel(mode: fileMode),
             configured, "麦克风 " + microphone, activitiesEnabled ? "实时活动已开启" : "实时活动已关闭",
@@ -213,8 +213,8 @@ struct ListeningControlStatus: View {
                     LabeledContent("主 App 指令文件", value: hostActions)
                     LabeledContent("前台备用快捷指令", value: foregroundAction)
                     LabeledContent("扩展指令文件", value: widgetActions)
-                    Text("先添加「打开 DuoWave」测试显示和启动。它不会开启麦克风。")
-                    Text("听译磁贴不可用时，在系统「快捷指令」中运行 DuoWave 的「开始或暂停听译」。成功后可将这条指令放到控制中心。")
+                    Text("先添加「打开 VoxTranslate」测试显示和启动。它不会开启麦克风。")
+                    Text("听译磁贴不可用时，在系统「快捷指令」中运行 VoxTranslate 的「开始或暂停听译」。成功后可将这条指令放到控制中心。")
                     Text("如果后台启动也失败，可改用「打开并切换听译」。它会先打开主 App，不依赖控件扩展。")
                     Text("若都未送达，请核对重签后的主程序与控件扩展。文件存在和权限齐全不能证明签名有效。")
                 }

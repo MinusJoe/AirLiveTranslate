@@ -1,6 +1,6 @@
-# DuoWave 翻译工具与复测指南
+# VoxTranslate 翻译工具与复测指南
 
-This guide covers DuoWave 0.1.25. Verify headset routing and layouts on a physical iPhone.
+This guide covers VoxTranslate, previously named DuoWave through build 33. Verify headset routing and layouts on a physical iPhone.
 
 ## 本地开发版的听译方向
 
@@ -173,7 +173,7 @@ The history preference also controls automatic face-to-face saving. The app stor
 
 - 拍照或选图，在图片上框选要读的区域。可在识别后改字、选段、翻译、复制或朗读。图片翻译图层会优先标出能容纳的译文，长内容可对照段落编号。
 - 从「文件」导入 PDF、DOCX、TXT。支持扫描 PDF 的无文字层页面。导出双语 PDF、DOCX 或 TXT，按段落重新排版。DOCX 读取正文，嵌入图片需另存后使用图片翻译。单个文件上限 64 MB，PDF 最多 500 页。
-- 从其他 App 的分享菜单选「DuoWave 翻译」，支持一段文字或一张图片。分享扩展独立运行，只用已安装的 Apple 本机语种，支持最多 4000 字。这里不会取用提供商密钥或写入主 App 的记录。
+- 从其他 App 的分享菜单选「VoxTranslate」，支持一段文字或一张图片。分享扩展独立运行，只用已安装的 Apple 本机语种，支持最多 4000 字。这里不会取用提供商密钥或写入主 App 的记录。
 - 本机场景常用语覆盖部分中英文短句。选择具体场景后，短文本还可以点按在线改写生成表达建议，确认采用前保留原译文。自定义服务会在翻译时参考所选场景。
 
 ### 用视频和录音学习
@@ -250,4 +250,8 @@ The floating shortcut is enabled by default. Toggle it in Settings or drag it to
 
 The assistant uses the existing AI assistant and meeting summary assignment. Opening it makes no request. Use the paperclip to copy up to three confirmed listening or regular face-to-face lines, or text from the translation desk, into an editable reference. The desk's local-only preference blocks that source. The nearby room, files, other app screens, voice data and stored credentials are never read as context. Send submits the question, the edited reference, and up to three recent question/answer pairs to the displayed service. Previous attachments are not sent again, though answers can quote their contents.
 
-Closing the panel cancels outstanding work. The current chat stays in memory across tabs with a 20-turn cap. Clearing the chat, changing the assistant connection, enabling local-only mode, disabling the shortcut or backgrounding DuoWave resets it.
+Closing the panel cancels outstanding work. Switching providers, changing the shared history preference, enabling local-only mode, disabling the shortcut or backgrounding VoxTranslate resets the active conversation. With history enabled, completed questions, references, answers and tool results are saved in a file protected by iOS Data Protection and excluded from backup. Unsubmitted drafts are transient. The clock button opens a searchable conversation list. Tap to resume, swipe to delete or use the trash button to clear only assistant history. History is read-only while saving is disabled or when the original provider and model do not match. Disabling history does not erase earlier records. Deleting a local copy does not erase data previously submitted to a provider.
+
+Use Edit below an answer to change the question or its quoted text. A successful send creates a separate conversation with the earlier turns up to the edited question. The original stays in history. Cancelling the edit restores the previous conversation and draft. A single exchange can also be deleted. Other saved conversations, including independent edited copies, are unaffected.
+
+Use the built-in examples or open Travel Tools from the assistant menu. Complete, supported requests for currency, tips and splitting, units, tax estimates and city times run on the device. Currency conversion uses available dated rates and does not fetch new data automatically. Check the composer label before sending. Local tool turns are excluded from model follow-ups. Expense, map and departure commands create drafts only. Open the indicated tool to review and save, launch Maps or set a date and add a notification. No model output can trigger an action.

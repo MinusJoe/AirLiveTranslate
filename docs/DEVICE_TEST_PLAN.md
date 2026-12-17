@@ -255,16 +255,16 @@ Retest build / result:
 
 在重签前后分别用 `scripts/airlive-ipa-check.html` 核对主程序与扩展的标识前缀、扩展类型、版本、指令元数据和权限。旧版 Build 24 的磁贴与快捷指令共用 ToggleListeningIntent。新包中主程序保留 ToggleListeningIntent 和快捷指令注册，主程序与扩展共同提供 ControlListeningIntent、OpenAirLiveIntent 和 PauseListeningIntent。文件结构检查不能验证代码签名。
 
-打开「设置 → 更多设置 → 控制中心听译」，点「开始一次检查」。先记录控件库里的两个图标，再分别观察已添加控件的小号和展开样式，配置状态与实际可见性要分开记录。解锁状态下点「打开 DuoWave」，应进入前台并保留原来的收音状态。再点「实时听译」，核对独立的磁贴记录。运行系统「快捷指令」里的「开始或暂停听译」，检查其独立记录。连续触发不同入口、来电、暂停、切换音频设备后再检查，确认旧阶段回调不会覆盖其他入口的结果。
+打开「设置 → 更多设置 → 控制中心听译」，点「开始一次检查」。先记录控件库里的两个图标，再分别观察已添加控件的小号和展开样式，配置状态与实际可见性要分开记录。解锁状态下点「打开 VoxTranslate」，应进入前台并保留原来的收音状态。再点「实时听译」，核对独立的磁贴记录。运行系统「快捷指令」里的「开始或暂停听译」，检查其独立记录。连续触发不同入口、来电、暂停、切换音频设备后再检查，确认旧阶段回调不会覆盖其他入口的结果。
 
-若只有快捷指令可用，优先核对控件扩展的签名、安装和系统加载。若「打开 DuoWave」可用但听译失败，区分未送达、授权、确认、模型检查、创建实时活动和麦克风连接。若所有操作都未送达，保留系统显示的错误和时间，对比重签前后的检查结果。另测 iOS 26 兼容路径及 iOS 27 主进程路由。
+若只有快捷指令可用，优先核对控件扩展的签名、安装和系统加载。若「打开 VoxTranslate」可用但听译失败，区分未送达、授权、确认、模型检查、创建实时活动和麦克风连接。若所有操作都未送达，保留系统显示的错误和时间，对比重签前后的检查结果。另测 iOS 26 兼容路径及 iOS 27 主进程路由。
 
 | 真机操作 | 预期结果 |
 | --- | --- |
-| 自签时分别签主 App 和控件扩展，再安装。打开一次 App，允许麦克风，准备语种。长按控制中心空白处并搜索 DuoWave。 | 控件库出现「实时听译」和「打开 DuoWave」，均有图标。 |
+| 自签时分别签主 App 和控件扩展，再安装。打开一次 App，允许麦克风，准备语种。长按控制中心空白处并搜索 VoxTranslate。 | 控件库出现「实时听译」和「打开 VoxTranslate」，均有图标。 |
 | 本机翻译下首次启动、暂停后继续、重启 App 后再启动，分别用实时听译、同传、控制中心和快捷指令测试。 | 点击开始后不出现额外的知情确认。系统权限和资源检查仍执行，浏览页面本身不会启动收音。 |
 | 本机面对面和柜台模式下，新建空对话，再结束后开启下一次对话。 | 空会话直接开始，有旧记录时只确认替换。取消保留原记录。若同时使用在线服务，同一提示应列出接收地址与模型。 |
-| 分别在 DuoWave 留在后台、系统回收 App 进程、手机锁屏时点控件。另测用户手动强退和重启尚未首次解锁。 | 记录系统是否允许启动、是否要求解锁；允许时维持当前界面，实时活动显示准备及听译状态。说测试句，回到 App 核对实际字幕、目标语及耳机播报。 |
+| 分别在 VoxTranslate 留在后台、系统回收 App 进程、手机锁屏时点控件。另测用户手动强退和重启尚未首次解锁。 | 记录系统是否允许启动、是否要求解锁；允许时维持当前界面，实时活动显示准备及听译状态。说测试句，回到 App 核对实际字幕、目标语及耳机播报。 |
 | 在控制中心再点一次，在锁屏点暂停，或结束实时活动。另测用 App 自己的暂停键、来电、设备切换和启动中取消。 | 停止时释放麦克风并结束活动；路由切换仍属于同一会话。过期活动的暂停不影响新会话。 |
 | 撤销麦克风权限、关闭实时活动、删除所需模型，或正在面对面对话／重播，再从控件启动。 | 给出具体原因，保留原有音频所有者及已录字幕。 |
 | 使用自定义翻译服务，从控件取消确认，再试一次并同意。将输入改成其他 App 播放声音。 | 取消不收音、不发文字；同意后使用显示的服务和模型。系统共享仍从 App 内启动。 |
@@ -362,8 +362,8 @@ Retest build / result:
 
 | 操作 | 核对结果 |
 | --- | --- |
-| 在 iOS 27 上拒绝 DuoWave 麦克风权限，连接耳机，选「其他 App 播放声音」，点「检查耳机」再开始。第一次取消系统共享。 | 检查只访问输出路由。取消后显示已暂停，系统共享指示消失，周围讲话不进入字幕。 |
-| 再次开始，确认共享整个屏幕，立即切到「照片」播放一段自己录的英语视频，包含一段停顿。 | 译音与原声在耳机里播放，返回 DuoWave 检查第一句和后续字幕的顺序。停顿时在手机旁讲话，旁人的话和刚播的中文译音都不应进入英文字幕。 |
+| 在 iOS 27 上拒绝 VoxTranslate 麦克风权限，连接耳机，选「其他 App 播放声音」，点「检查耳机」再开始。第一次取消系统共享。 | 检查只访问输出路由。取消后显示已暂停，系统共享指示消失，周围讲话不进入字幕。 |
+| 再次开始，确认共享整个屏幕，立即切到「照片」播放一段自己录的英语视频，包含一段停顿。 | 译音与原声在耳机里播放，返回 VoxTranslate 检查第一句和后续字幕的顺序。停顿时在手机旁讲话，旁人的话和刚播的中文译音都不应进入英文字幕。 |
 | 暂停源视频或播放限制捕获的内容，再切回普通视频。 | 静音时不产生伪字幕、不打开麦克风。共享仍有效时恢复普通视频后可继续；如系统终止共享，应明确暂停。 |
 | 分别在首页、系统共享指示中停止；在确认窗取消并马上重试；播报中断开耳机。 | 捕获与耳机播报一同停止，不向手机外放。下一次需要再次确认共享，旧音频不进入新会话。 |
 | 选择自定义实时翻译服务，取消一次系统共享，再开始共享并播放英文。 | 取消共享时没有翻译请求。开始后服务只收到文字与翻译配置，没有原始音频或画面。 |
@@ -457,7 +457,8 @@ Retest build / result:
 - Drag to both edges on all tabs, with large type and in split view. Check saved position, VoiceOver movement, keyboard dismissal, dock expansion, modal sheets and confirmation panels. Verify the Settings toggle survives a relaunch.
 - With an isolated mock provider, test an empty catalog, a saved model, explicit AI opt-out, offline mode, Chat Completions and Responses. Check opening the panel and inserting suggestions cause no network traffic.
 - Quote finalized lines during listening, edit the reference and send. Check the source is frozen, no microphone or playback routes change and no unselected material is transmitted. Verify desktop-text local-only behavior and that nearby transcripts are excluded.
-- Cancel during a delayed response, immediately send another question, then switch providers and background the app. Verify stale results never appear. Check retained history across tabs, the three-exchange follow-up limit, explicit clearing and the 20-turn memory limit.
+- Cancel during a delayed response, immediately send another question, then switch providers and background the app. Verify stale results never appear. Check persistence across launches, search beyond 20 turns and the three-model-exchange follow-up limit. Verify an edited earlier question creates a separate conversation, preserves its original and excludes later turns. Test cancellation, single-turn deletion, swipe deletion and clear-all in filtered history. Confirm disabling shared history prevents new writes and changing providers leaves previous conversations read-only.
+- With network access disabled, run the assistant examples for exchange, unit conversion, bill splitting, estimated refund and local city time. Check missing and expired rates. Open map, expense and countdown drafts and go back without confirming. Verify no expense or notification was created and no map query was sent. With a mock provider, verify tool turns are absent from follow-up requests.
 
-- Inspect the speech bubble and four waveform bars on both appearances at rest, during drag and in Settings. Check that the shortcut hides when the controls leave no safe position. Expand the nearby composer to several lines and verify text and Send stay accessible.
+- Verify that the assistant defaults to TingTing for a fresh install and retired icon choices. Switch between Ink and TingTing in Settings. Both should retain their original colors and silhouettes without a blue disc. Verify persistence across launches and updates to the shortcut, provider header, conversation actions, price analysis and writing tools. Check light and dark appearance, accessibility text sizes and the selected indicator. With the shortcut disabled, check that AI actions still use the chosen icon. Verify that the shortcut hides when the controls leave no safe position. Expand the nearby composer to several lines and verify text and Send stay accessible.
 - Finish a provisional line without confirmation and supersede another line. Quote recent listening and verify both are excluded. Quote a corrected multi-speaker dialogue and compare speaker labels against the displayed transcript. Switch between assistant suggestions repeatedly with a draft and verify a single prefix and the original text remain. An empty suggestion alone should not start a request.

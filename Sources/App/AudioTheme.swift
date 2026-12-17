@@ -212,6 +212,16 @@ struct ListeningWave: View {
     }
 }
 
+struct AppWordmark: View {
+    var body: some View {
+        Text(verbatim: "VoxTranslate")
+            .font(.title3.weight(.semibold))
+            .lineLimit(1)
+            .allowsTightening(true)
+            .minimumScaleFactor(0.7)
+    }
+}
+
 struct DialogueMark: View {
     var body: some View {
         Image("BrandMark").resizable().scaledToFit()

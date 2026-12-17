@@ -218,7 +218,7 @@ struct TranslationDeskView: View {
                 Button("使用这个表达") { workspace.acceptAlternative() }.disabled(workspace.working)
             } else if workspace.preferences.scene != .automatic, let service = workspace.writingModel {
                 Button { workspace.offerSceneWording(using: service) } label: {
-                    Label("在线改写 · " + service.model, systemImage: "sparkles")
+                    Label { Text("在线改写 · " + service.model) } icon: { AssistantGlyph(size: 18) }
                         .font(.footnote.weight(.medium))
                 }.disabled(workspace.working)
                 Text("发送原文和译文到 " + service.baseURL).font(.caption).foregroundStyle(.secondary)
@@ -479,7 +479,7 @@ struct TranslationPreferencesView: View {
                 Text("场景会影响常用语、回复建议和模型措辞。")
             }
             Section {
-                Toggle("保存翻译与对话历史", isOn: $workspace.saveHistory)
+                Toggle("保存翻译、对话与助手历史", isOn: $workspace.saveHistory)
                 Toggle("翻译页只用本机翻译", isOn: $workspace.preferLocal)
             } footer: {
                 Text("关闭后不再自动保存，已有记录和收藏保留。仅用本机时不发送文字。")
@@ -546,7 +546,7 @@ private struct TermEditor: View {
                         if let lang = $0 { term.source = lang.rawValue }
                     }
                 } label: { LabeledContent("原文", value: AppLanguage(rawValue: term.source)?.localizedName ?? term.source) }
-                TextField("术语，例如 DuoWave", text: $term.term)
+                TextField("术语，例如 VoxTranslate", text: $term.term)
                 NavigationLink {
                     LanguageChooser(title: "译成", languages: AppLanguage.allCases, selected: AppLanguage(rawValue: term.target)) {
                         if let lang = $0 { term.target = lang.rawValue }

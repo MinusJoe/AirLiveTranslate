@@ -100,7 +100,7 @@ struct ConversationView: View {
         HStack(spacing: AudioTheme.itemGap) {
             DialogueMark().frame(width: 28, height: 28)
             if typeSize < .xxLarge {
-                Text(verbatim: "DuoWave").font(.title3.weight(.semibold)).lineLimit(1)
+                AppWordmark()
             }
             Spacer(minLength: 0)
             ListeningNotesMenu(notebook: coordinator.realtimeBusy ? listener.notebook : coordinator.notebook,

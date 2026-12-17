@@ -347,7 +347,7 @@ private final class MediaSubtitleFile: Identifiable {
     let id = UUID()
     let url: URL
     init(text: String, format: MediaSubtitleFormat) throws {
-        let filename = "DuoWave-\(UUID().uuidString.prefix(8)).\(format.rawValue)"
+        let filename = "VoxTranslate-\(UUID().uuidString.prefix(8)).\(format.rawValue)"
         url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
         try Data(text.utf8).write(to: url, options: [.atomic, .completeFileProtection])
     }
