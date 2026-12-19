@@ -629,7 +629,7 @@ struct ContentView: View {
         if model.isRunning && model.pendingSpeechCount > 2 {
             Button { askSkip = true } label: {
                 Text("跳到当前").frame(minHeight: AudioTheme.touchTarget)
-            }.accessibilityHint("译音正在追赶")
+            }.accessibilityHint("播报速度会根据积压情况自动调整")
         }
         if model.listeningWithoutHeadphones {
             AudioRoutePicker().frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget)

@@ -165,6 +165,36 @@ enum ClauseBoundary {
         }
     }
 
+    /// Short spoken instructions and acknowledgements are complete when they
+    /// carry terminal punctuation. Keep numbers, negation and open questions
+    /// on the conservative path.
+    static func isShortStandalone(_ text: String, language: AppLanguage) -> Bool {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.last.map({ ".!?。！？".contains($0) }) == true,
+              !WhisperLivePolicy.sensitive(value) else { return false }
+        if language == .chinese {
+            return ["请稍等", "好的", "好", "没问题", "收到", "明白了", "可以", "请进", "谢谢"].contains(String(value.dropLast()))
+        }
+        if language == .japanese {
+            return ["少々お待ちください", "わかりました", "大丈夫です", "はい", "どうぞ", "ありがとうございます"].contains(String(value.dropLast()))
+        }
+        if language == .korean {
+            return ["잠시만요", "알겠습니다", "괜찮습니다", "네", "좋아요", "감사합니다"].contains(String(value.dropLast()))
+        }
+        guard language == .english else { return false }
+        let words = value.dropLast().split(whereSeparator: \.isWhitespace)
+        guard (1...4).contains(words.count) else { return false }
+        let normalized = value.dropLast().lowercased()
+        let starters = [
+            "please wait", "wait", "stop", "go", "come in", "follow me",
+            "turn left", "turn right", "go ahead", "hold on", "hold this",
+            "look here", "listen", "enter", "leave", "sit down", "stand up",
+            "check in", "check out", "thank you", "of course", "i agree",
+            "that's right", "that’s right", "okay", "ok", "sure", "welcome"
+        ]
+        return starters.contains { normalized == $0 || normalized.hasPrefix($0 + " ") }
+    }
+
     static func candidates(in characters: [Character], after start: Int, language: AppLanguage, simultaneous: Bool = false) -> [Int] {
         // Scope grammar work per partial. Unusually long/ambiguous clauses can still
         // be delivered by the existing sentence/final paths without truncating text.

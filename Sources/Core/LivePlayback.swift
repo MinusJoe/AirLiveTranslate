@@ -184,30 +184,38 @@ struct StreamSpeechLead {
     mutating func next(original: String, language: AppLanguage) -> String? {
         guard offered == nil, !interrupted, !original.isEmpty, latest.hasPrefix(previous),
               previous.hasPrefix(sent), previous.count > sent.count,
-              !SpeechBrief.protected(original), !original.contains(where: { "?!？！".contains($0) }) else { return nil }
+              !original.contains(where: { "?!？！".contains($0) }) else { return nil }
         let remaining = latest.dropFirst(sent.count)
         let body = remaining.drop { $0.isWhitespace || ",，;；、".contains($0) }
         let offset = latest.distance(from: latest.startIndex, to: body.startIndex)
         let stable = previous.count - offset
-        guard stable >= 6, !SpeechBrief.protected(String(body)),
-              !body.contains(where: { "?!？！：:「」“”《》\"<>[]{}".contains($0) }) else { return nil }
+        guard stable >= 6 else { return nil }
         let chars = Array(body.prefix(256))
         var cuts = ClauseBoundary.candidates(in: chars, after: 0, language: language, simultaneous: true)
         let newline = chars.firstIndex(where: \.isNewline)
         if let newline { cuts.append(newline) }
         for i in chars.indices where "。；;".contains(chars[i]) { cuts.append(i + 1) }
-        if language == .english, let dot = chars.firstIndex(of: "."), dot >= 4,
-           chars.dropFirst(dot + 1).first?.isWhitespace == true,
-           let word = String(chars.prefix(dot)).split(whereSeparator: \.isWhitespace).last,
-           word.count >= 4 { cuts.append(dot + 1) }
+        if language == .english,
+           let dot = chars.firstIndex(where: { ".!?".contains($0) }),
+           chars.dropFirst(dot + 1).first?.isWhitespace == true {
+            let short = String(chars.prefix(dot + 1))
+            let word = String(chars.prefix(dot)).split(whereSeparator: \.isWhitespace).last
+            if ClauseBoundary.isShortStandalone(short, language: .english) || word?.count ?? 0 >= 4 {
+                cuts.append(dot + 1)
+            }
+        }
         for cut in Set(cuts).sorted() where cut > 0 && cut < stable && cut <= 128 {
             let head = String(chars.prefix(cut)).trimmingCharacters(in: .whitespacesAndNewlines)
             let bare = head.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
-            guard bare.filter(\.isLetter).count >= 6, chars.dropFirst(cut).filter(\.isLetter).count >= 3,
+            let short = ClauseBoundary.isShortStandalone(head, language: language)
+            guard (bare.filter(\.isLetter).count >= 6 || short), chars.dropFirst(cut).filter(\.isLetter).count >= 3,
                   !head.contains(where: \.isNewline),
+                  !SpeechBrief.protected(bare),
                   !ClauseBoundary.needsMoreContext(bare, language: language),
-                  !head.dropLast().contains(where: { ".…".contains($0) }) else { continue }
-            if language == .english && bare.split(whereSeparator: \.isWhitespace).count < 3 { continue }
+                  !head.dropLast().contains(where: { ".…?!。！？".contains($0) }) else { continue }
+            if language == .english,
+               bare.split(whereSeparator: \.isWhitespace).count < 3,
+               !short { continue }
             offered = String(latest.prefix(offset + cut))
             target = language
             modelBoundary = cut == newline || (cut < chars.count && chars[cut].isNewline)

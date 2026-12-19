@@ -55,7 +55,8 @@ struct ListeningSchedule: Equatable, Sendable {
             let delay = job.queuedAtUptime - job.committedAtUptime
             if delay.isFinite { load = max(load, min(6, delay)) }
         }
-        return SpeechPacing.rate(base: base, queuedSeconds: load, adaptive: canAccelerate)
+        return SpeechPacing.rate(base: base, queuedSeconds: load, adaptive: canAccelerate,
+                                 sourcePace: job.sourcePace)
     }
 
     static func keepListening(after error: Error, simultaneous: Bool, remote: Bool, automaticLanguage: Bool) -> Bool {

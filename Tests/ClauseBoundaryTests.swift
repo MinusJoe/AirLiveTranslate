@@ -190,6 +190,24 @@ final class ClauseBoundaryTests: XCTestCase {
         }
     }
 
+    func testShortImperativesCommitAtTerminalPunctuationWithoutWaitingForSentence() {
+        for phrase in ["Please wait.", "Turn left.", "Follow me.", "Go ahead."] {
+            var engine = StreamingCommitter(language: .english, simultaneous: true, speed: .fast)
+            let text = phrase + " We can continue."
+            let boundary = TextAudioBoundary(characterOffset: phrase.count, audioEnd: 0.8)
+            let partial = RecognitionUpdate(text: text, isFinal: false, start: 0, end: 1.2,
+                                            boundaries: [boundary])
+            let result = engine.process(partial, now: 1.2)
+            XCTAssertEqual(result.segments.map(\.segment.text), [phrase], phrase)
+        }
+        XCTAssertFalse(ClauseBoundary.isShortStandalone("No.", language: .english))
+        XCTAssertFalse(ClauseBoundary.isShortStandalone("Gate 12.", language: .english))
+        XCTAssertTrue(ClauseBoundary.isShortStandalone("请稍等。", language: .chinese))
+        XCTAssertTrue(ClauseBoundary.isShortStandalone("少々お待ちください。", language: .japanese))
+        XCTAssertTrue(ClauseBoundary.isShortStandalone("잠시만요.", language: .korean))
+        XCTAssertFalse(ClauseBoundary.isShortStandalone("不可以。", language: .chinese))
+    }
+
     func testFastContinuousSpeechEmitsAClauseWithoutPauseOrPunctuation() {
         for (language, first, next) in [
             (AppLanguage.english, "we finished the first round of testing", " and we can start"),
@@ -208,6 +226,27 @@ final class ClauseBoundaryTests: XCTestCase {
             XCTAssertEqual(final.segments.first?.segment.start, 2)
             XCTAssertEqual(final.confirmedIDs, early.segments.map { $0.segment.id })
         }
+    }
+
+    func testTerminalSentenceCanCommitWithoutWordTimingAfterStablePrefix() {
+        var engine = StreamingCommitter(language: .english, simultaneous: true, speed: .fast)
+        let first = RecognitionUpdate(text: "The room is ready. The", isFinal: false,
+                                     start: 0, end: 1.0)
+        let second = RecognitionUpdate(text: "The room is ready. The deposit is", isFinal: false,
+                                      start: 0, end: 1.6)
+        XCTAssertTrue(engine.process(first, now: 1).segments.isEmpty)
+        let result = engine.process(second, now: 1.6)
+        XCTAssertEqual(result.segments.map(\.segment.text), ["The room is ready."])
+    }
+
+    func testStableSourcePrefixRollsAtAConnectorWithoutWaitingForFinal() {
+        var engine = StreamingCommitter(language: .english, simultaneous: true, speed: .fast)
+        let first = RecognitionUpdate(text: "The room is ready and the client", isFinal: false, start: 0, end: 1.0)
+        let second = RecognitionUpdate(text: "The room is ready and the client is waiting outside", isFinal: false,
+                                      start: 0, end: 1.7)
+        XCTAssertTrue(engine.process(first, now: 1).segments.isEmpty)
+        let result = engine.process(second, now: 1.7)
+        XCTAssertEqual(result.segments.map(\.segment.text), ["The room is ready"])
     }
 
     func testHoldConditionsListsNumbersAndIncompletePredicates() {

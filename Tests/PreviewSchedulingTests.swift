@@ -70,6 +70,17 @@ final class PreviewSchedulingTests: XCTestCase {
         XCTAssertEqual(StreamSpeechLead.presentation("我们使用 Swift\nUI", language: .chinese), "我们使用 Swift UI")
     }
 
+    func testSafeLeadCanPlayBeforeSensitiveTailArrives() {
+        var lead = StreamSpeechLead()
+        let source = "The room is ready and the deposit is 150 dollars."
+        XCTAssertNil(lead.observe("The room is ready and", original: source, language: .english))
+        XCTAssertEqual(lead.observe("The room is ready. The deposit", original: source, language: .english),
+                       "The room is ready.")
+        lead.scheduled(at: 2)
+        XCTAssertEqual(lead.reconcile("The room is ready. The deposit is 150 dollars."),
+                       .tail("The deposit is 150 dollars."))
+    }
+
     func testLocalTaggerRequiresIndependentPredicateAndObject() {
         XCTAssertTrue(LocalClauseAdvisor.complete([.subject, .verb, .other, .subject]))
         XCTAssertFalse(LocalClauseAdvisor.complete([.subject, .other, .object]))

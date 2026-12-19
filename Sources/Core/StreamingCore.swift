@@ -217,22 +217,70 @@ struct StreamingCommitter {
         let committedCount = committedPrefix.count
         guard committedCount <= characters.count else { return batch }
         batch.draft = ClauseBoundary.fragment(String(characters.dropFirst(committedCount)))
+        func canEstimateBoundary(_ offset: Int) -> Bool {
+            guard simultaneous, speed != .accurate, let earlier,
+                  update.end - earlier.end >= evidence.advance,
+                  earlier.text.hasPrefix(String(characters[..<offset])) else { return false }
+            let phrase = String(characters[committedCount..<offset])
+            let bare = phrase.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+            guard (bare.filter(\.isLetter).count >= 6 || ClauseBoundary.isShortStandalone(phrase, language: language)),
+                  !WhisperLivePolicy.sensitive(bare),
+                  !ClauseBoundary.needsMoreContext(bare, language: language) else { return false }
+            return true
+        }
+        func rollingBoundary(_ offset: Int) -> Bool {
+            guard simultaneous, speed != .accurate, let earlier,
+                  update.end - earlier.end >= evidence.advance,
+                  offset > committedCount + 6 else { return false }
+            let prior = Array(earlier.text)
+            guard offset <= prior.count, offset <= characters.count,
+                  String(prior.prefix(offset)) == String(characters.prefix(offset)) else { return false }
+            let phrase = String(characters[committedCount..<offset]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let bare = phrase.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
+            let tail = characters[offset..<characters.count]
+            guard bare.filter(\.isLetter).count >= 12,
+                  tail.filter(\.isLetter).count >= 3,
+                  !WhisperLivePolicy.sensitive(bare),
+                  !ClauseBoundary.needsMoreContext(bare, language: language) else { return false }
+            return true
+        }
         let sentence = sentenceBoundary(in: characters, after: committedCount) { offset in
             guard simultaneous else { return true }
             guard let time = reliableEnd(at: offset, text: characters, boundaries: update.boundaries)
-                    ?? previousCompletePrefix(at: offset) else { return false }
+                    ?? previousCompletePrefix(at: offset) else {
+                return canEstimateBoundary(offset) || rollingBoundary(offset)
+            }
             return time > max(update.start, committedThrough) && update.end - time >= evidence.sentenceTail
         }
+        let rollingOffset: Int? = {
+            guard simultaneous, speed != .accurate, let earlier,
+                  update.end - earlier.end >= evidence.advance else { return nil }
+            let prior = Array(earlier.text)
+            let stableLimit = min(prior.count, characters.count)
+            guard stableLimit > committedCount + 6,
+                  String(prior.prefix(stableLimit)) == String(characters.prefix(stableLimit)) else { return nil }
+            let stable = String(characters.prefix(stableLimit))
+            let connectors = [" and ", " but ", " so ", " then ", " however ",
+                              " meanwhile ", " therefore "]
+            let cuts = connectors.compactMap { connector -> Int? in
+                guard let range = stable.range(of: connector, options: .caseInsensitive) else { return nil }
+                return stable.distance(from: stable.startIndex, to: range.lowerBound)
+            }
+            return cuts.max()
+        }()
         var candidates = ClauseBoundary.candidates(in: characters, after: committedCount, language: language, simultaneous: simultaneous)
         if simultaneous, language == .english, candidates.isEmpty, sentence == nil,
            characters.count - committedCount <= 384,
            let cut = pace?.semanticAdvisor.candidate(String(characters.dropFirst(committedCount))) {
             candidates.append(committedCount + cut)
         }
+        if sentence == nil, let rollingOffset, rollingBoundary(rollingOffset) {
+            candidates.append(rollingOffset)
+        }
         let clause = candidates.first { offset in
             guard offset < (sentence ?? Int.max),
                   let time = reliableEnd(at: offset, text: characters, boundaries: update.boundaries) ?? previousCompletePrefix(at: offset)
-            else { return false }
+            else { return rollingBoundary(offset) }
             return time > max(update.start, committedThrough) && update.end - time >= evidence.clauseTail
         }
         guard let boundary = clause ?? sentence else {
@@ -253,7 +301,11 @@ struct StreamingCommitter {
             candidateCount += 1
         }
         let precedingEnd = previousCompletePrefix(at: boundary)
-        guard let audioEnd = reliableEnd(at: boundary, text: characters, boundaries: update.boundaries) ?? precedingEnd,
+        let measuredAudioEnd = reliableEnd(at: boundary, text: characters, boundaries: update.boundaries) ?? precedingEnd
+        let estimatedAudioEnd = measuredAudioEnd == nil && (canEstimateBoundary(boundary) || rollingBoundary(boundary))
+            ? update.end - (rollingBoundary(boundary) ? evidence.clauseTail : evidence.sentenceTail) : nil
+        let isEstimated = measuredAudioEnd == nil && estimatedAudioEnd != nil
+        guard let audioEnd = measuredAudioEnd ?? estimatedAudioEnd,
               audioEnd > max(update.start, committedThrough), update.end - audioEnd >= evidence.sentenceTail else {
             firstTimedObservation = nil
             timedCandidate = nil
@@ -262,7 +314,9 @@ struct StreamingCommitter {
         // Require advancing audio, not repeated callbacks at a single timestamp.
         var agreed = false
         if simultaneous {
-            if let first = timedCandidate, abs(first.audioEnd - audioEnd) <= evidence.alignmentTolerance {
+            if isEstimated {
+                agreed = true
+            } else if let first = timedCandidate, abs(first.audioEnd - audioEnd) <= evidence.alignmentTolerance {
                 agreed = update.end - first.inputEnd >= evidence.advance && update.end - audioEnd >= evidence.confirmationTail
                     && characters[boundary...].contains(where: \.isLetter)
             } else { timedCandidate = (audioEnd, update.end) }
@@ -390,10 +444,9 @@ struct StreamingCommitter {
             let letters = candidate.filter(\.isLetter).count
             let cjk = candidate.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value) }
             let words = candidate.split(whereSeparator: { $0.isWhitespace }).count
-            if language == .english, words <= 2,
-               ["yes", "thank you", "of course", "i agree", "that's right", "that’s right"].contains(
-                candidate.dropLast().trimmingCharacters(in: .whitespacesAndNewlines).lowercased()),
-               usable(index + 1) { return index + 1 }
+            if simultaneous, ClauseBoundary.isShortStandalone(candidate, language: language), usable(index + 1) {
+                return index + 1
+            }
             if letters >= 6 && (cjk || words >= 3) && usable(index + 1) { return index + 1 }
         }
         return nil
@@ -425,6 +478,9 @@ struct SpeechJob: Identifiable, Sendable {
     let committedAtUptime: TimeInterval
     let queuedAtUptime: TimeInterval
     let estimatedSeconds: Double
+    /// Normalized source speech pace. One is ordinary conversational speed.
+    /// This stays internal and never changes captions or status messages.
+    let sourcePace: Double? = nil
 }
 
 struct SpeechPlaybackQueue {
@@ -477,11 +533,25 @@ enum SpeechPacing {
         }
         return max(0.6, Double(text.filter { !$0.isWhitespace && !$0.isPunctuation }.count) / 5)
     }
-    static func rate(base: Float, queuedSeconds: Double, adaptive: Bool) -> Float {
+    static func rate(base: Float, queuedSeconds: Double, adaptive: Bool, sourcePace: Double? = nil) -> Float {
         let base = min(0.6, max(0.35, base))
         guard adaptive else { return base }
         let uplift = min(0.12, max(0, queuedSeconds - 2) * 0.012)
-        return min(0.65, base + Float(uplift))
+        let sourceUplift = sourcePace.map { min(0.08, max(0, $0 - 1) * 0.04) } ?? 0
+        return min(0.65, base + Float(uplift) + Float(sourceUplift))
+    }
+
+    static func sourcePace(text: String, language: AppLanguage?, duration: Double) -> Double? {
+        guard duration.isFinite, duration >= 0.6, let language else { return nil }
+        if language == .chinese || language == .japanese || language == .korean {
+            let count = text.filter(\.isLetter).count
+            guard count > 0 else { return nil }
+            return Double(count) / duration / 6
+        }
+        let words = text.split(whereSeparator: \.isWhitespace)
+            .filter { $0.contains(where: \.isLetter) }.count
+        guard words > 0 else { return nil }
+        return Double(words) / duration / 3.2
     }
 }
 

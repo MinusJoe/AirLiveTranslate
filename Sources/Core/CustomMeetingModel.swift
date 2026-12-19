@@ -292,11 +292,11 @@ struct CustomMeetingModel: Sendable {
         if from == to { return TranslationStreamResult(text: text, usedEvents: false) }
         let path = connection.api == .responses ? "responses" : "chat/completions"
         let prompt = translationPrompt(from: from, to: to, hints: hints, instructions: instructions)
+        let effectivePrompt = semanticBreaks ? prompt + "\n" + Self.semanticInstructions : prompt
         let started = ProcessInfo.processInfo.systemUptime
         var fallback = mode
         if mode == .events {
-            let streamingPrompt = semanticBreaks ? prompt + "\n" + Self.semanticInstructions : prompt
-            let body = try payload(instructions: streamingPrompt, input: text, streaming: true)
+            let body = try payload(instructions: effectivePrompt, input: text, streaming: true)
             let request = try self.request(path, body: body, streaming: true)
             do {
                 return try await readTranslation(request, canRetry: true, onPartial: onPartial)
@@ -309,7 +309,11 @@ struct CustomMeetingModel: Sendable {
         }
         // Apply the same byte limits, refusal checks and redirect policy
         // even if this provider only accepts a single JSON response.
-        var body = try payload(instructions: prompt, input: text, streaming: false)
+        // Keep semantic segmentation instructions on the compatibility retry.
+        // Some providers reject events but accept a buffered response. Losing
+        // the instruction here silently turns short-clause mode into sentence
+        // mode on the second request.
+        var body = try payload(instructions: effectivePrompt, input: text, streaming: false)
         if fallback == .omitParameter { body.removeValue(forKey: "stream") }
         let request = try self.request(path, body: body)
         if mode != .events { return try await readTranslation(request, canRetry: false, onPartial: nil) }

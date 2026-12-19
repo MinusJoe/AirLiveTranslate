@@ -43,6 +43,11 @@ final class ListeningScheduleTests: XCTestCase {
                                               adaptive: true, simultaneous: true, strategy: .catchUp)
         XCTAssertGreaterThan(fast, 0.5)
         XCTAssertLessThan(fast, 0.55)
+        let rapid = SpeechJob(id: UUID(), captionID: UUID(), language: .english, text: "译文",
+                              committedAtUptime: 0, queuedAtUptime: 0, estimatedSeconds: 1, sourcePace: 2)
+        let rapidRate = ListeningSchedule.voiceRate(job: rapid, base: 0.5, following: 0,
+                                                    adaptive: true, simultaneous: true, strategy: .catchUp)
+        XCTAssertEqual(rapidRate, 0.54, accuracy: 0.001)
     }
 
     func testRemoteErrorsDoNotStopNormalCaptureOrSwallowCancellation() {

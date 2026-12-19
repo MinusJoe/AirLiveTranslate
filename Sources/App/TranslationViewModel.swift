@@ -2174,7 +2174,13 @@ final class TranslationViewModel: ObservableObject {
             guard let self, !Task.isCancelled, self.speechEpoch.accepts(playback), self.epoch.accepts(token) else { return }
             let started = ProcessInfo.processInfo.systemUptime
             do {
-                try await self.audio.speak(lead, language: row.targetLanguage, rate: Float(self.speakingRate),
+                let sourcePace = SpeechPacing.sourcePace(text: segment.text, language: segment.sourceLanguage,
+                                                         duration: segment.end - segment.start)
+                let rate = SpeechPacing.rate(base: Float(self.speakingRate),
+                                             queuedSeconds: self.speechQueue.estimatedDuration,
+                                             adaptive: self.adaptiveRateEnabled,
+                                             sourcePace: sourcePace)
+                try await self.audio.speak(lead, language: row.targetLanguage, rate: rate,
                                            onFirstBufferScheduled: { [weak self] in
                     guard let self, self.speechEpoch.accepts(playback), self.epoch.accepts(token),
                           self.activeTranslationID == id else { return }
@@ -2386,7 +2392,9 @@ final class TranslationViewModel: ObservableObject {
                         } else { spoken = text }
                         self.enqueueSpeech(SpeechJob(id: UUID(), captionID: segment.id, language: destination, text: spoken,
                                                      committedAtUptime: segment.committedAtUptime, queuedAtUptime: now,
-                                                     estimatedSeconds: SpeechPacing.estimatedDuration(text: spoken, language: destination)), token: token)
+                                                     estimatedSeconds: SpeechPacing.estimatedDuration(text: spoken, language: destination),
+                                                     sourcePace: SpeechPacing.sourcePace(text: segment.text, language: from,
+                                                                                         duration: segment.end - segment.start)), token: token)
                     }
                     self.activeTranslationID = nil
                 }
@@ -2495,10 +2503,9 @@ final class TranslationViewModel: ObservableObject {
                             guard self.epoch.accepts(token), self.speechEpoch.accepts(playbackToken),
                                   !self.invalidatedIDs.contains(id) else { return }
                         }
-                        if spoken != job.text {
-                            let label = self.playbackStrategy == .concise ? "AI 精简播报" : "智能追赶"
+                        if spoken != job.text, self.playbackStrategy == .concise {
                             self.update(id) { row in
-                                let note = label + "，字幕和重播保留完整译文。"
+                                let note = "AI 精简播报，字幕和重播保留完整译文。"
                                 row.note = [row.note, note].compactMap { $0 }.joined(separator: " · ")
                             }
                         }

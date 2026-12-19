@@ -79,7 +79,16 @@ private final class MeetingMockService: URLProtocol, @unchecked Sendable {
             let streaming = body["stream"] as? Bool == true
             let acceptsEvents = request.value(forHTTPHeaderField: "Accept")?.contains("text/event-stream") == true
             let prompt = (body["instructions"] as? String) ?? messages?.first?["content"] ?? ""
-            if path.hasPrefix("/semantic/"), streaming, acceptsEvents,
+            if path.hasPrefix("/semantic-fallback/"), streaming {
+                status = 400
+                json = ["error": ["param":"stream", "code":"unsupported_value"]]
+            } else if path.hasPrefix("/semantic-fallback/"), !streaming,
+                      prompt.contains(CustomMeetingModel.semanticInstructions),
+                      (body["input"] as? String ?? messages?.last?["content"]) == "Welcome back" {
+                let value = "欢迎回来。\n房间已经准备好了。"
+                json = ["status":"completed",
+                        "output":[["type":"message", "content":[["type":"output_text", "text":value]]]]]
+            } else if path.hasPrefix("/semantic/"), streaming, acceptsEvents,
                prompt.contains(CustomMeetingModel.semanticInstructions),
                (body["input"] as? String ?? messages?.last?["content"]) == "Welcome back" {
                 if path.hasSuffix("/responses") {
@@ -212,6 +221,16 @@ private final class MeetingMockService: URLProtocol, @unchecked Sendable {
 }
 
 final class CustomMeetingModelTests: XCTestCase {
+    @MainActor
+    func testBufferedCompatibilityRetryKeepsSemanticBreakInstructions() async throws {
+        let api = client(.responses, base: "https://example.invalid/semantic-fallback")
+        defer { api.session.invalidateAndCancel() }
+        let reply = try await api.translateStreaming("Welcome back", from: .english, to: .chinese,
+                                                     semanticBreaks: true)
+        XCTAssertEqual(reply.text, "欢迎回来。\n房间已经准备好了。")
+        XCTAssertFalse(reply.usedEvents)
+    }
+
     func testSemanticInstructionsOnBothStreamingTransports() async throws {
         for kind in MeetingAPI.allCases {
             let api = client(kind, base: "https://example.invalid/semantic")
