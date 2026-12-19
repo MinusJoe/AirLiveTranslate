@@ -203,11 +203,23 @@ final class InterfaceAppearanceTests: XCTestCase {
         XCTAssertEqual(restored.dialogue.phase, .idle)
     }
 
+    func testChangingHomeLanguagePreservesFixedEnglishListening() throws {
+        let suite = "VoxTranslate.fixedListening." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let live = TranslationViewModel(defaults: defaults)
+        live.selectHomeLanguage(.japanese)
+        XCTAssertEqual(live.direction, .fixed(.standard))
+        XCTAssertEqual(live.dialogue.homeLanguage, .japanese)
+        XCTAssertEqual(live.state, .idle)
+    }
+
     func testDirectionsShareHomeLanguageWithoutStartingAudio() throws {
         let suite = "DuoWave.languages." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let live = TranslationViewModel(defaults: defaults)
+        live.selectDirection(.automatic(.chinese))
         live.dialogue.selectLanguage(.japanese)
         live.selectHomeLanguage(.japanese)
         XCTAssertEqual(live.direction, .automatic(.japanese, home: .japanese))
