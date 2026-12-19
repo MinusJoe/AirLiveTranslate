@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100">
+  <defs>
+    <linearGradient id="m3-coat" x1=".15" y1="0" x2=".85" y2="1">
+      <stop stop-color="#555760"/><stop offset=".25" stop-color="#282936"/><stop offset=".69" stop-color="#111221"/><stop offset="1" stop-color="#080810"/>
+    </linearGradient>
+    <linearGradient id="m3-edge" x1=".1" y1="0" x2=".7" y2="1">
+      <stop stop-color="#a2a5af"/><stop offset=".35" stop-color="#363742"/><stop offset=".7" stop-color="#161625"/><stop offset="1" stop-color="#585a72"/>
+    </linearGradient>
+  </defs>
+  <rect x="4" y="4" width="92" height="92" rx="31" fill="url(#m3-coat)" stroke="url(#m3-edge)" stroke-width="2"/>
+  <path d="M18 58C30 57 27 30 40 30C52 30 39 69 50 69C58 69 61 30 72 30C80 30 75 49 81 50" fill="none" stroke="#fafbff" stroke-width="9" stroke-linecap="round"/>
+  <circle cx="80" cy="66" r="5" fill="#93f6ce"/>
+</svg>
