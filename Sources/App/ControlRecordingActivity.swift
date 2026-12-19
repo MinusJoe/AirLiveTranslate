@@ -15,7 +15,8 @@ final class ControlRecordingActivity {
     var sessionID: String? { activity?.attributes.sessionID }
 
     var permitsCapture: Bool {
-        guard ActivityAuthorizationInfo().areActivitiesEnabled, let activity else { return false }
+        guard startedFromControl else { return false }
+        guard let activity else { return true }
         return activity.activityState == .active || activity.activityState == .stale
     }
 
@@ -41,18 +42,20 @@ final class ControlRecordingActivity {
         lastState = nil
         observer = Task {
             guard !Task.isCancelled else { return }
-            if item.activityState == .dismissed || item.activityState == .ended { onDismiss(id); return }
+            // Dismissing the island changes only its presentation. A control-started
+            // audio session keeps running until the user pauses it.
+            if item.activityState == .dismissed || item.activityState == .ended { return }
             for await state in item.activityStateUpdates {
                 guard !Task.isCancelled else { return }
-                if state == .dismissed || state == .ended { onDismiss(id); return }
+                if state == .dismissed || state == .ended { return }
             }
         }
         authorizationObserver = Task {
             guard !Task.isCancelled else { return }
-            if !authorization.areActivitiesEnabled { onDismiss(id); return }
+            if !authorization.areActivitiesEnabled { return }
             for await enabled in authorization.activityEnablementUpdates {
                 guard !Task.isCancelled else { return }
-                if !enabled { onDismiss(id); return }
+                if !enabled { return }
             }
         }
         return id
