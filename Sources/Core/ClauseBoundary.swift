@@ -1,4 +1,73 @@
 import Foundation
+#if canImport(NaturalLanguage)
+import NaturalLanguage
+#endif
+
+/// Local lexical tagging supplies additional candidates, never permission
+/// to publish speech. Results still need matching ASR readings and timing.
+final class LocalClauseAdvisor: @unchecked Sendable {
+    private let lock = NSLock()
+    private var busy = false
+    private var last: (text: String, cut: Int?)?
+
+    func candidate(_ text: String) -> Int? {
+        guard (28...384).contains(text.count),
+              text.range(of: #"(?i)\s(?:and|then|but|meanwhile|so)\s+\w+\s+\w+"#, options: .regularExpression) != nil,
+              !WhisperLivePolicy.sensitive(text) else { return nil }
+        return lock.withLock {
+            if let last, last.text == text { return last.cut }
+            let match = last.flatMap { text.hasPrefix($0.text) ? $0.cut : nil }
+            guard !busy, match == nil else { return match }
+            busy = true
+            Task.detached(priority: .userInitiated) { [weak self] in
+                let cut = Self.tag(text)
+                guard let self else { return }
+                self.lock.withLock {
+                    self.last = (text, cut)
+                    self.busy = false
+                }
+            }
+            return nil
+        }
+    }
+
+    enum Role { case subject, verb, object, other }
+    static func complete(_ roles: [Role]) -> Bool {
+        guard let verb = roles.firstIndex(of: .verb), verb > 0,
+              roles[..<verb].contains(.subject), let last = roles.last else { return false }
+        return last == .subject || last == .object
+    }
+
+    private static func tag(_ text: String) -> Int? {
+        #if canImport(NaturalLanguage)
+        guard NLTagger.availableTagSchemes(for: .word, language: .english).contains(.lexicalClass) else { return nil }
+        let tagger = NLTagger(tagSchemes: [.lexicalClass])
+        let range = text.startIndex..<text.endIndex
+        tagger.string = text
+        tagger.setLanguage(.english, range: range)
+        var parts: [(word: String, role: Role, end: String.Index)] = []
+        tagger.enumerateTags(in: range, unit: .word, scheme: .lexicalClass, options: [.omitWhitespace, .omitPunctuation]) { tag, span in
+            let role: Role
+            if tag == .noun || tag == .pronoun { role = .subject }
+            else if tag == .verb { role = .verb }
+            else if tag == .adjective { role = .object }
+            else { role = .other }
+            parts.append((text[span].lowercased(), role, span.upperBound))
+            return true
+        }
+        for i in parts.indices where i >= 4 && parts.count >= i + 4 {
+            guard ["and", "then", "but", "meanwhile", "so"].contains(parts[i].word),
+                  complete(parts[..<i].map(\.role)), complete(parts[(i+1)...].map(\.role)) else { continue }
+            let edge = parts[i-1].end
+            let left = String(text[..<edge])
+            guard !ClauseBoundary.needsMoreContext(left, language: .english),
+                  !left.contains(where: { ".!?:;".contains($0) }) else { continue }
+            return text.distance(from: text.startIndex, to: edge)
+        }
+        #endif
+        return nil
+    }
+}
 
 /// Candidate cuts inside a sentence. The caller still checks recognizer stability
 /// and word-level audio timing before sending any of these to translation or TTS.
@@ -27,6 +96,12 @@ enum ClauseBoundary {
     private static let englishStandaloneThat = rule(#"^(?:(?:and|but|so|then)\s+)?that\s+(?:(?:sounds|looks|seems)\s+(?:good|great|fine|perfect|right|reasonable)|is\s+(?:fine|correct|right)|works(?:\s+for\s+(?:me|us))?)[.!?]?$"#)
     // Hold sensitive clauses for sentence punctuation or final recognition.
     private static let englishSensitive = rule(#"[$£¥€]|\b(?:no|not|never|neither|nor|without|cannot|[a-z]+n['’]t|dollars?|euros?|pounds?|cents?|yen|usd|eur|gbp|paid|pays?|costs?|charges?)\b|\b(?:deposit|price|fee|total|rate)\s+(?:is|was|will\s+be)\s+\S"#)
+    // A complete action with an object, followed by an explanation.
+    // Keep the causal connector on the right for the next translation.
+    private static let actionObject = rule(#"^(?:i think\s+)?(?:i|we|you|they)\s+(?:(?:should|can|will|need to|have to|plan to)\s+)?(?:change|move|confirm|book|cancel|reschedule|update|send|review|finish|reserve|collect|check|return|extend|discuss|take|bring)\s+(?:the|a|an|our|your|my|this|their)\s+(?:[a-z-]+\s+){0,3}(?:schedule|meeting|booking|reservation|flight|contract|report|project|presentation|documents?|tickets?|room|car|train|luggage|keys?|passport|plan|agenda|trip|stay|payment|address|appointment)$"#)
+    private static let explanation = rule(#"\b(?:because|since|so that)\s+(?:(?:the|our|your|my|their)\s+\w+|i|you|they|he|she|we|it)\s+(?:is|are|has|have|was|were|will|can|need|needs|won['’]t|cannot|can['’]t|[a-z]{3,}ed)\s+\w+"#)
+    private static let chineseExplanation = rule(#"(?:因为|因為|所以|接下来|接下來|然后|然後)(?:我们|我們|他们|他們|您|我|你|他|她|客户|客戶|酒店|航班|会议|會議|房间|房間|这|這)\p{Han}{2,}"#)
+    private static let chineseNextAction = rule(#"(?:您|请您|請您|客人|酒店|前台|司机|司機)(?:现在|現在|已经|已經|还|還|也|就|再)?(?:可以|会|會|需要|负责|負責|安排|准备|準備|开始|開始|提供|前往|出示)\p{Han}"#)
     private static let englishWelcome = rule(#"^(?:welcome\s+to\s+(?:(?:the|our)\s+)?[a-z]+(?:\s+[a-z]+){0,3}|thank\s+you\s+for\s+(?:calling|coming|waiting))$"#)
     // With an explicit comma we can act on the beginning of the next
     // proposition without waiting for its verb and object to arrive.
@@ -96,8 +171,8 @@ enum ClauseBoundary {
         let text = String(characters.dropFirst(start).prefix(512))
         let restarts: [NSRegularExpression]
         switch language {
-        case .english: restarts = simultaneous ? [englishRestart, englishContrast, englishTopicRestart] : [englishRestart]
-        case .chinese: restarts = [chineseRestart]
+        case .english: restarts = simultaneous ? [englishRestart, englishContrast, englishTopicRestart, explanation] : [englishRestart]
+        case .chinese: restarts = simultaneous ? [chineseRestart, chineseExplanation, chineseNextAction] : [chineseRestart]
         case .japanese: restarts = [japaneseRestart]
         case .korean where simultaneous: restarts = [koreanRestart]
         default: restarts = []
@@ -130,15 +205,21 @@ enum ClauseBoundary {
                 let standaloneThat = simultaneous && matches(englishStandaloneThat, clause)
                 let hasSeparator = left[cut...].contains { ",;".contains($0) }
                 let greeting = simultaneous && hasSeparator && matches(englishWelcome, clause)
+                let action = simultaneous && matches(actionObject, clause) && !WhisperLivePolicy.sensitive(clause)
+                let reason = simultaneous && matches(explanation, String(text[range]))
+                if reason && !(action || matches(englishStandaloneEnd, clause)) { continue }
                 guard words.count >= 3, matches(englishPredicate, clause) || matches(englishPresentObject, clause)
-                        || standaloneThat || greeting || (simultaneous && matches(englishTopicRestart, clause)),
+                        || standaloneThat || greeting || action || (simultaneous && matches(englishTopicRestart, clause)),
                       standaloneThat || !matches(englishDependent, clause),
                       !simultaneous || !matches(englishSensitive, clause),
                       !matches(englishOpenEnd, clause) else { continue }
                 let marker = text[range].lowercased().split(whereSeparator: \.isWhitespace).first
                 let explicit = ["and", "but", "so", "then", "however", "meanwhile", "whereas"].contains(String(marker ?? ""))
-                guard explicit || hasSeparator || matches(englishStandaloneEnd, clause) else { continue }
+                guard explicit || hasSeparator || action || matches(englishStandaloneEnd, clause) else { continue }
             case .chinese:
+                if matches(chineseExplanation, String(text[range])) || matches(chineseNextAction, String(text[range])) {
+                    guard !WhisperLivePolicy.sensitive(clause), matches(chineseStandaloneEnd, clause) else { continue }
+                }
                 guard !matches(chineseDependent, clause),
                       matches(chineseStandaloneEnd, clause) || (matches(chinesePredicate, clause) && !clause.hasSuffix("的")) else { continue }
             case .japanese:

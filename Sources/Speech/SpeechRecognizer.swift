@@ -58,6 +58,7 @@ final class SpeechRecognizer {
     }
 
     func start(variant: SpeechVariant, lowLatency: Bool, speed: InterpretationSpeed = .balanced, finiteTurn: Bool = false,
+               pace: ListeningPace? = nil,
                onLocale: @escaping @MainActor (String) -> Void,
                audio: BufferedMicrophoneAudio,
                onResult: @escaping @MainActor (RecognitionUpdate) -> Void,
@@ -89,6 +90,7 @@ final class SpeechRecognizer {
 
         resultsTask = Task { [weak self] in
             do {
+                var cadence = SystemPartialCadence()
                 for try await result in transcriber.results {
                     try Task.checkCancellation()
                     guard self?.generation == token else { return }
@@ -103,8 +105,11 @@ final class SpeechRecognizer {
                                                                 audioEnd: CMTimeGetSeconds(CMTimeRangeGetEnd(range))))
                         }
                     }
-                    onResult(RecognitionUpdate(text: String(result.text.characters), isFinal: result.isFinal,
-                                               start: start, end: end, boundaries: boundaries, capturedSeconds: audio.capturedSeconds))
+                    let update = RecognitionUpdate(text: String(result.text.characters), isFinal: result.isFinal,
+                                                   start: start, end: end, boundaries: boundaries,
+                                                   capturedSeconds: audio.capturedSeconds)
+                    if let pace, !cadence.shouldForward(update, accelerated: pace.accelerated(at: end)) { continue }
+                    onResult(update)
                 }
                 guard !Task.isCancelled, self?.generation == token, !finiteTurn else { return }
                 onError(PipelineError.message("语音分析已结束，请重新开始听译。"))

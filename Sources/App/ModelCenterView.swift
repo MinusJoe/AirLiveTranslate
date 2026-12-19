@@ -170,6 +170,8 @@ struct ModelCenterView: View {
             }
             ModelAssetRow(library: library, kind: .multilingual, name: "SenseVoice Small",
                           purpose: "面对面对话，识别指定的中、英、日、韩语。", revision: revision)
+            ModelAssetRow(library: library, kind: .silero, name: ModelResource.silero.title,
+                          purpose: "听译时在本机判断是否有人讲话，减少环境声误识别。", revision: revision)
             ModelAssetRow(library: library, kind: .speakers, name: "说话人识别",
                           purpose: "区分多人发言，也用于登记和匹配声纹。", revision: revision)
             NavigationLink {
@@ -395,6 +397,14 @@ private struct ResourceMatches: View {
         let regions = query.regions(in: variants)
         let automatic = includeAutomatic && !query.isEmpty ? query.languages(in: AppLanguage.allCases) : []
         let presets = includeAutomatic ? ModelResource.matchingWhisperPresets(search, matchesLanguage: !automatic.isEmpty) : []
+        let matchesVAD = includeAutomatic && !query.isEmpty &&
+            "Silero VAD 人声检测 语音活动检测 降噪".localizedCaseInsensitiveContains(search.trimmingCharacters(in: .whitespacesAndNewlines))
+        if matchesVAD {
+            Section {
+                ModelAssetRow(library: library, kind: .silero, name: ModelResource.silero.title,
+                              purpose: "听译时在本机判断是否有人讲话，减少环境声误识别。", revision: revision)
+            } header: { AudioSectionTitle("本机识别") }.surfaceRow()
+        }
         if let target, !languages.isEmpty {
             Section {
                 ForEach(languages) { source in
@@ -422,7 +432,7 @@ private struct ResourceMatches: View {
                 } else { AudioSectionTitle("自动识别") }
             }.surfaceRow()
         }
-        if !query.isEmpty && languages.isEmpty && regions.isEmpty && presets.isEmpty && !(includeAutomatic && revision == 0) {
+        if !query.isEmpty && !matchesVAD && languages.isEmpty && regions.isEmpty && presets.isEmpty && !(includeAutomatic && revision == 0) {
             NoLanguageMatches()
         }
     }

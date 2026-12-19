@@ -23,8 +23,12 @@ struct InterpretationTranslationSettings: View {
             } else if services.translationConnection(model.translationTool) != nil {
                 switch model.translationMode {
                 case .local: Text("只用本机，保留已选模型。")
-                case .provider: Text("模型边译边显示，译完再播。")
-                case .hybrid: Text("本机先预译，模型校正后播报。")
+                case .provider, .hybrid:
+                    if model.listeningTiming == .clause && model.playbackStrategy == .catchUp && model.interpretationSpeed != .accurate {
+                        Text("可用时先显示本机预译，耳机可提前播报稳定的模型译文。")
+                    } else {
+                        Text(model.translationMode == .hybrid ? "本机先预译，模型校正后播报。" : "模型边译边显示，译完再播。")
+                    }
                 }
             }
         }.surfaceRow()
@@ -104,6 +108,15 @@ struct ListeningPipelineDetails: View {
         let metrics = model.latestMetrics
         Group {
             LabeledContent("识别引擎", value: model.automaticSource ? model.speechPreset.label : "Apple Speech")
+            LabeledContent("识别精度", value: model.recognitionQuality.title)
+            if model.liveInput == .microphone { LabeledContent("环境降噪", value: model.noiseFilter.title) }
+            if model.listeningTiming == .clause {
+                LabeledContent("翻译节奏", value: metrics.accelerating && model.isRunning
+                    ? "正在追赶 · " + model.interpretationSpeed.responseTitle : model.interpretationSpeed.responseTitle)
+            }
+            if metrics.accentCorrections + metrics.shortenedForDelay > 0 {
+                Text("语境复核修正 \(metrics.accentCorrections) 段 · 追赶精简 \(metrics.shortenedForDelay) 段").font(.caption)
+            }
             if model.automaticSource {
                 Text("检测 \(signal.windows) 个语音窗 · 空结果 \(signal.emptyWindows) 个 · 定稿 \(signal.recognised) 条")
                     .font(.caption)

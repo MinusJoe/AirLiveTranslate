@@ -1,5 +1,90 @@
 import AVFAudio
+import Foundation
 import Speech
+import FluidAudio
+
+/// One per microphone generation. The converter has a single FIFO reader.
+/// Inference runs separately with a bounded backlog and private model state.
+final class LiveVoiceMonitor: @unchecked Sendable {
+    private struct Block: Sendable {
+        let index: Int
+        let samples: [Float]
+    }
+    private let channel = AsyncStream<Block>.makeStream(bufferingPolicy: .bufferingNewest(4))
+    private let converter: PCMConverter
+    private let lock = NSLock()
+    private var evidence = SileroEvidence()
+    private var pending: [Float] = []
+    private var index = 0
+    private var worker: Task<Void, Never>?
+    private var failed = false
+    private let mode: ListeningNoise
+    private let report: @MainActor @Sendable (String) -> Void
+
+    init?(mode: ListeningNoise, report: @escaping @MainActor @Sendable (String) -> Void) {
+        guard mode != .off, VadManager.sampleRate == 16000, VadManager.chunkSize == 4096,
+              let format = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1) else { return nil }
+        self.report = report
+        self.mode = mode
+        converter = PCMConverter(to: format)
+    }
+
+    @MainActor
+    func start(library: ModelLibrary, offline: Bool) {
+        let stream = channel.stream
+        worker = Task.detached(priority: .userInitiated) { [weak self] in
+            do {
+                let manager = try await library.loadVoiceDetector(offline: offline)
+                try Task.checkCancellation()
+                var state = VadStreamState.initial()
+                var expected = 0
+                var ready = false
+                for await block in stream {
+                    try Task.checkCancellation()
+                    if expected != block.index { state = .initial() }
+                    let result = try await manager.processStreamingChunk(block.samples, state: state)
+                    try Task.checkCancellation()
+                    guard let self else { return }
+                    state = result.state
+                    expected = block.index + 1
+                    self.lock.withLock { self.evidence.append(index: block.index, probability: result.probability) }
+                    if !ready {
+                        ready = true
+                        await self.report("Silero VAD")
+                    }
+                }
+            } catch {
+                if !Task.isCancelled { self?.disable() }
+            }
+        }
+    }
+
+    func consume(_ buffer: AVAudioPCMBuffer) {
+        guard !lock.withLock({ failed }) else { return }
+        do {
+            guard let mono = try converter.convert(buffer) else { return }
+            guard let samples = mono.floatChannelData?[0] else { disable(); return }
+            pending.append(contentsOf: UnsafeBufferPointer(start: samples, count: Int(mono.frameLength)))
+            while pending.count >= VadManager.chunkSize {
+                channel.continuation.yield(Block(index: index, samples: Array(pending.prefix(VadManager.chunkSize))))
+                pending.removeFirst(VadManager.chunkSize)
+                index += 1
+            }
+        } catch { disable() }
+    }
+
+    func rejects(_ update: RecognitionUpdate) -> Bool {
+        lock.withLock { !failed && evidence.isNoise(start: update.start, end: update.end, mode: mode) }
+    }
+
+    private func disable() {
+        lock.withLock { failed = true }
+        channel.continuation.finish()
+        Task { @MainActor [report] in report("基础检测 · Silero 暂不可用") }
+    }
+
+    deinit { channel.continuation.finish(); worker?.cancel() }
+}
 
 /// One tap and one consumer for the whole session. A single FIFO spans model warmup
 /// and live input, so switching to recognition cannot duplicate or reorder the opening.
@@ -17,7 +102,15 @@ final class BufferedMicrophoneAudio: @unchecked Sendable {
     private var inputEnded = false
     private var failure: PipelineError?
     private var savedSpeech: LivePlaybackRecorder?
+    private var monitor: LiveVoiceMonitor?
+
+    func attachVoiceMonitor(_ value: LiveVoiceMonitor) { lock.withLock { monitor = value } }
+    func detectedNoise(_ update: RecognitionUpdate) -> Bool {
+        let current = lock.withLock { monitor }
+        return current?.rejects(update) == true
+    }
     private var enhanceHeadset = false
+    private var noiseMode: ListeningNoise = .off
     private var appliedGain: Float = 1
 
     var headsetGain: Float {
@@ -32,6 +125,10 @@ final class BufferedMicrophoneAudio: @unchecked Sendable {
         defer { lock.unlock() }
         guard !closed, !inputEnded else { return }
         enhanceHeadset = true
+    }
+
+    func configureNoise(_ mode: ListeningNoise) {
+        lock.withLock { noiseMode = mode }
     }
 
     private func reportGain(_ gain: Float) {
@@ -139,24 +236,28 @@ final class BufferedMicrophoneAudio: @unchecked Sendable {
         fileprivate let queue: BufferedMicrophoneAudio
         fileprivate var signals: AsyncStream<Void>.Iterator
         fileprivate let savedSpeech: LivePlaybackRecorder?
+        fileprivate let monitor: LiveVoiceMonitor?
         fileprivate var gain: HeadsetGain?
         fileprivate var filters: [HeadsetHighPass]
+        fileprivate var envelope: ListeningNoiseEnvelope
+        fileprivate var detector = AdaptiveSpeechDetector()
 
         mutating func next() async throws -> AVAudioPCMBuffer? {
             guard let buffer = try await read() else { return nil }
             savedSpeech?.consume(buffer)
-            if gain != nil { improveSpeech(in: buffer) }
+            if !filters.isEmpty { improveSpeech(in: buffer) }
+            monitor?.consume(buffer)
             return buffer
         }
 
         /// Read-owned PCM only. Leave the tap, meter and optional replay audio untouched.
         private mutating func improveSpeech(in buffer: AVAudioPCMBuffer) {
-            guard let channels = buffer.floatChannelData, let state = gain else { return }
+            guard let channels = buffer.floatChannelData else { return }
             let count = Int(buffer.frameLength)
             let channelCount = Int(buffer.format.channelCount)
             let stride = buffer.format.isInterleaved ? channelCount : 1
             guard channelCount > 0, filters.count == channelCount, count > 0 else { return }
-            var next = state
+            var next = gain
             let rate = buffer.format.sampleRate
             for slice in HeadsetGain.ranges(frames: count, sampleRate: rate) {
                 var strongest = HeadsetChannelLevel()
@@ -175,19 +276,24 @@ final class BufferedMicrophoneAudio: @unchecked Sendable {
                     peak = max(peak, level.peak)
                 }
                 let seconds = Double(slice.count) / rate
-                let ramp = next.update(rms: strongest.rms, peak: strongest.peak, seconds: seconds,
-                                       inSpeechBand: strongest.inSpeechBand(seconds: seconds), allChannelPeak: peak)
-                guard max(ramp.start, ramp.end) > 1.001 else { continue }
-                let step = (ramp.end - ramp.start) / Float(max(1, slice.count - 1))
+                let noise = detector.noise(strongest, seconds: seconds, mode: envelope.mode)
+                let attenuation = envelope.update(noise: noise, seconds: seconds)
+                let ramp = next?.update(rms: strongest.rms, peak: strongest.peak, seconds: seconds,
+                                       inSpeechBand: strongest.inSpeechBand(seconds: seconds) &&
+                                           (envelope.mode == .off || !noise), allChannelPeak: peak) ?? (start: Float(1), end: Float(1))
+                let start = ramp.start * attenuation.start
+                let end = ramp.end * attenuation.end
+                guard start != 1 || end != 1 else { continue }
+                let step = (end - start) / Float(max(1, slice.count - 1))
                 for c in 0..<channelCount {
                     let data = buffer.format.isInterleaved ? channels[0].advanced(by: c) : channels[c]
                     for i in slice {
-                        data[i * stride] *= ramp.start + Float(i - slice.lowerBound) * step
+                        data[i * stride] *= start + Float(i - slice.lowerBound) * step
                     }
                 }
             }
             gain = next
-            queue.reportGain(next.factor)
+            if let next { queue.reportGain(next.factor) }
         }
 
         private mutating func read() async throws -> AVAudioPCMBuffer? {
@@ -212,10 +318,12 @@ final class BufferedMicrophoneAudio: @unchecked Sendable {
     func makeReader() -> Reader {
         lock.lock()
         defer { lock.unlock() }
-        let filters = enhanceHeadset
-            ? Array(repeating: HeadsetHighPass(sampleRate: format.sampleRate), count: Int(format.channelCount)) : []
-        return Reader(queue: self, signals: wake.stream.makeAsyncIterator(), savedSpeech: savedSpeech,
-                      gain: enhanceHeadset ? HeadsetGain() : nil, filters: filters)
+        let filters = enhanceHeadset || noiseMode != .off
+            ? Array(repeating: HeadsetHighPass(sampleRate: format.sampleRate, cutoff: noiseMode == .strong ? 105 : 80),
+                    count: Int(format.channelCount)) : []
+        return Reader(queue: self, signals: wake.stream.makeAsyncIterator(), savedSpeech: savedSpeech, monitor: monitor,
+                      gain: enhanceHeadset ? HeadsetGain() : nil, filters: filters,
+                      envelope: ListeningNoiseEnvelope(mode: noiseMode))
     }
 }
 

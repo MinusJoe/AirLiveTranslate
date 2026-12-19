@@ -15,7 +15,7 @@ struct LocalPreviewText: Equatable, Sendable {
         self.target = target
     }
 
-    // For coalescing work only. Display and reuse always require exact text.
+    // Coalescing is less restrictive than displaying a partial translation.
     func isPrefix(of next: LocalPreviewText) -> Bool {
         guard source == next.source, target == next.target, next.original.hasPrefix(original) else { return false }
         let tail = next.original.dropFirst(original.count)
@@ -24,10 +24,21 @@ struct LocalPreviewText: Equatable, Sendable {
         if original.last?.isNumber == true && (first.isNumber || ".,，．:：%％".contains(first)) { return false }
         return first.isWhitespace || first.isPunctuation || source == .chinese || source == .japanese
     }
+
+    func canRoll(into next: LocalPreviewText) -> Bool {
+        guard isPrefix(of: next), original != next.original,
+              !ClauseBoundary.needsMoreContext(original, language: source),
+              !WhisperLivePolicy.sensitive(next.original) else { return false }
+        let extensionText = next.original.dropFirst(original.count)
+        return extensionText.count <= 96 && !extensionText.contains(where: { "?!？！".contains($0) })
+            && extensionText.range(of: #"(?i)\b(?:but|however|instead|actually|rather|although)\b|但是|不过|然而|けど|しかし|하지만"#,
+                                   options: .regularExpression) == nil
+    }
 }
 
 /// Keep at most one speculative local translation in progress. A newer partial
-/// can replace a queued one, but only its exact translation may reach the UI.
+/// can replace a queued one. The display may retain a safe prefix while
+/// it grows, but only an exact source match may be reused on commit.
 @MainActor
 final class LocalPreviewTranslator {
     typealias Translate = @MainActor (LocalPreviewText) async throws -> String
@@ -38,6 +49,32 @@ final class LocalPreviewTranslator {
     private var pending: LocalPreviewText?
     private var task: Task<Void, Never>?
     private(set) var visible: LocalPreviewText?
+    private var anchors: [(input: LocalPreviewText, translated: String)] = []
+    private(set) var isIncremental = false
+    var onIncrement: (@MainActor () -> Void)?
+
+    private func increment(_ input: LocalPreviewText) -> (LocalPreviewText, String)? {
+        guard !anchors.isEmpty else { return nil }
+        let cuts = ClauseBoundary.candidates(in: Array(input.original), after: 0, language: input.source, simultaneous: true)
+        guard let anchor = anchors.last(where: { cuts.contains($0.input.original.count) && $0.input.canRoll(into: input) }),
+              let suffix = LocalPreviewText(ClauseBoundary.fragment(String(input.original.dropFirst(anchor.input.original.count))),
+                                            source: input.source, target: input.target) else { return nil }
+        return (suffix, anchor.translated)
+    }
+
+    private func show(_ input: LocalPreviewText, result: String, base: String?) {
+        visible = input
+        isIncremental = base != nil
+        if let base {
+            onIncrement?()
+            let separator = input.target == .chinese || input.target == .japanese ? "　" : " "
+            display(base + separator + result)
+        } else {
+            anchors.append((input, result))
+            if anchors.count > 4 { anchors.removeFirst() }
+            display(result)
+        }
+    }
 
     init(translate: @escaping Translate, cancelSession: @escaping @MainActor () -> Void,
          display: @escaping @MainActor (String) -> Void) {
@@ -48,8 +85,21 @@ final class LocalPreviewTranslator {
 
     @discardableResult
     func submit(_ input: LocalPreviewText) -> Task<Void, Never>? {
-        if visible == input { return nil }
-        if visible != nil { visible = nil; display("") }
+        if visible == input {
+            if pending != nil {
+                task?.cancel(); task = nil
+                cancelSession()
+                pending = nil
+                latest = input
+            }
+            return nil
+        }
+        if let shown = visible, !shown.canRoll(into: input) {
+            visible = nil
+            anchors.removeAll()
+            isIncremental = false
+            display("")
+        }
         if let pending {
             if pending.isPrefix(of: input) {
                 latest = input
@@ -62,9 +112,14 @@ final class LocalPreviewTranslator {
         task = Task { [weak self, translate] in
             var request = input
             while !Task.isCancelled {
-                let result = try? await translate(request)
+                let delta = self?.increment(request)
+                let result = try? await translate(delta?.0 ?? request)
                 guard let self, !Task.isCancelled, let current = self.latest else { return }
                 if current != request {
+                    if request.canRoll(into: current),
+                       let text = result?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
+                        self.show(request, result: text, base: delta?.1)
+                    }
                     request = current
                     self.pending = current
                     continue
@@ -72,13 +127,22 @@ final class LocalPreviewTranslator {
                 self.pending = nil
                 self.task = nil
                 if let text = result?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty {
-                    self.visible = current
-                    self.display(text)
+                    self.show(current, result: text, base: delta?.1)
+                } else if self.visible != nil {
+                    self.visible = nil
+                    self.anchors.removeAll()
+                    self.isIncremental = false
+                    self.display("")
                 }
                 return
             }
         }
         return task
+    }
+
+    func resumeLatestIfNeeded() {
+        guard task == nil, let latest, latest != visible else { return }
+        submit(latest)
     }
 
     func clear(release: Bool = false) {
@@ -88,8 +152,42 @@ final class LocalPreviewTranslator {
             cancelSession()
         }
         latest = nil
+        anchors.removeAll()
+        isIncremental = false
         pending = nil
         if visible != nil { visible = nil; display("") }
+    }
+}
+
+/// A short-lived language preference for speculative text only. Never
+/// relabel a competing language or reject an authoritative final reading.
+struct ListeningLanguageLock {
+    private(set) var preferred: AppLanguage?
+    private var previous: AppLanguage?
+    private var lastEnd = -Double.infinity
+    private var challenge: (language: AppLanguage, start: Double, end: Double)?
+
+    mutating func accepts(_ update: RecognitionUpdate, language: AppLanguage?) -> Bool {
+        if update.start - lastEnd > 8 { self = Self() }
+        guard let language, !update.text.isEmpty else {
+            if update.isFinal { challenge = nil }
+            return true
+        }
+        if update.isFinal {
+            guard update.end > lastEnd else { return true }
+            preferred = language == previous ? language : nil
+            lastEnd = update.end
+            previous = language
+            challenge = nil
+            return true
+        }
+        guard let preferred, preferred != language else { challenge = nil; return true }
+        if let challenge, challenge.language == language, challenge.start == update.start,
+           update.end - challenge.end >= 0.12 { return true }
+        if challenge?.language != language || challenge?.start != update.start {
+            challenge = (language, update.start, update.end)
+        }
+        return false
     }
 }
 
@@ -97,6 +195,7 @@ final class LocalPreviewTranslator {
 /// observation owns the window; previews never become separate, overlapping finals.
 struct AutomaticInterpretationStream {
     private let speed: InterpretationSpeed
+    private let pace: ListeningPace?
     private var start: Double?
     private var language: AppLanguage?
     private var committer: StreamingCommitter?
@@ -105,7 +204,10 @@ struct AutomaticInterpretationStream {
     private var finalEnd: Double = -.infinity
     var pendingIDs: [UUID] { (committer?.pendingIDs ?? []) + replaced }
 
-    init(speed: InterpretationSpeed = .balanced) { self.speed = speed }
+    init(speed: InterpretationSpeed = .balanced, pace: ListeningPace? = nil) {
+        self.speed = speed
+        self.pace = pace
+    }
 
     mutating func process(_ update: RecognitionUpdate, source: AppLanguage?, target: AppLanguage,
                           now: TimeInterval) -> CommitBatch {
@@ -122,7 +224,7 @@ struct AutomaticInterpretationStream {
             replaced.append(contentsOf: old)
             withdrawn += old.filter { revoked.insert($0).inserted }
             language = source
-            committer = source.map { StreamingCommitter(language: $0, simultaneous: true, speed: speed) }
+            committer = source.map { StreamingCommitter(timing: .clause, language: $0, speed: speed, pace: pace) }
         }
         var batch = CommitBatch(draft: update.isFinal ? "" : update.text)
         if source != nil, source != target, replaced.isEmpty, let committed = committer?.process(update, now: now) {
@@ -150,12 +252,16 @@ struct AutomaticInterpretationStream {
 /// completed window is still submitted in order regardless of this budget.
 struct SpeechPreviewCadence {
     private let speed: InterpretationSpeed
+    private let pace: ListeningPace?
     private var lastEnd: Double = -.infinity
     private var passCost = 0.0
     private var windowStart: Double?
     private var passes = 0
 
-    init(speed: InterpretationSpeed = .balanced) { self.speed = speed }
+    init(speed: InterpretationSpeed = .balanced, pace: ListeningPace? = nil) {
+        self.speed = speed
+        self.pace = pace
+    }
 
     mutating func shouldDecode(_ clip: TimedSpeechClip, capturedThrough: Double, windowLimit: Int) -> Bool {
         let duration = clip.end - clip.start
@@ -169,7 +275,7 @@ struct SpeechPreviewCadence {
         }
         // These are minimum gaps. All three modes back off on a slow model
         // and reserve enough time for the final hypothesis.
-        let timing = speed.preview
+        let timing = (pace?.response(speed, at: clip.end) ?? speed).preview
         let first = min(1.0, max(timing.first, passCost * 0.9))
         let interval = passes == 0 ? 0 : (passes == 1 ? max(timing.secondGap, passCost * 1.15)
                                                         : max(timing.laterGap, passCost * 1.85))
@@ -195,6 +301,7 @@ struct TimedHypothesis: Sendable {
     let boundaries: [TextAudioBoundary]
     let nextLanguageHint: String?
     var languageSwitch: SpeechLanguageSwitch?
+    var reviewed = false
 
     func update(for clip: TimedSpeechClip, final: Bool) -> RecognitionUpdate {
         let times = boundaries.map { TextAudioBoundary(characterOffset: $0.characterOffset, audioEnd: clip.start + $0.audioEnd) }
@@ -233,9 +340,10 @@ actor SpeechPreviewWorker {
         self.receive = receive
     }
 
-    init(speed: InterpretationSpeed = .balanced, decodeLive: @escaping DecodeLive, captured: @escaping @Sendable () -> Double,
+    init(speed: InterpretationSpeed = .balanced, pace: ListeningPace? = nil,
+         decodeLive: @escaping DecodeLive, captured: @escaping @Sendable () -> Double,
          canSplit: @escaping CanSplit = { false }, onWindow: @escaping OnWindow, receive: @escaping Receive) {
-        self.cadence = SpeechPreviewCadence(speed: speed)
+        self.cadence = SpeechPreviewCadence(speed: speed, pace: pace)
         self.decode = decodeLive
         self.captured = captured
         self.canSplit = canSplit
@@ -320,7 +428,8 @@ actor SpeechPreviewWorker {
                 }
                 let times = result?.update(for: clip, final: true).boundaries ?? []
                 let update = RecognitionUpdate(text: result?.text ?? "", isFinal: true, start: clip.start, end: clip.end,
-                                               boundaries: times, capturedSeconds: capturedThrough)
+                                               boundaries: times, capturedSeconds: capturedThrough,
+                                               reviewed: result?.reviewed == true)
                 let separated = await MainActor.run { [receive, onWindow, canSplit] in
                     guard !Task.isCancelled else { return false }
                     // Check the actual committer immediately before delivery.
@@ -340,7 +449,7 @@ actor SpeechPreviewWorker {
                     tail = TimedHypothesis(text: last.update.text, source: last.source,
                                            boundaries: [], nextLanguageHint: nil)
                 }
-                overlap = WhisperContinuity(clip, hypothesis: tail, windowLimit: windowLimit)
+                overlap = WhisperContinuity(clip, hypothesis: tail, windowLimit: clip.windowLimit ?? windowLimit)
             }
         }
         if let partial, finalTask == nil {

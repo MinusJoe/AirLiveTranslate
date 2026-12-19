@@ -13,7 +13,23 @@ The default direction is English → Chinese. Tap the direction in Listening to 
 | 中文 ⇄ 日语 | 译成日语 | 译成日语 | 译成中文 |
 | 韩语 ⇄ 日语 | 译成日语 | 译成日语 | 译成韩语 |
 
-Use Settings → Listening and Replay to choose clause-first or sentence-first translation, a single translation service and playback behavior. Clause-first mode offers Fast, Balanced and Accurate responsiveness. Sentence-first mode waits for final recognition, including forced endpoints in continuous audio. Only clause-first mode shows provisional translation drafts.
+Use Settings → Listening and Replay to select recognition quality, translation timing and playback. High recognition quality and Fast translation work together. High uses normal Apple partial reporting or stricter automatic language and speech checks. It can reject short or unclear speech. The first translation still depends on the recognizer producing usable words.
+
+Clause-first timing offers Fast, Balanced and Conservative responses. Balanced temporarily speeds up under pressure. The live scheduler can shorten the next automatic recognition window without changing the confidence floor. Sentence-first timing waits for final recognition, including forced endpoints in continuous audio.
+
+Clause-first drafts use available on-device resources. Safe extensions keep the previous draft visible while the next one is prepared. A revision can retract it. The configured service receives committed text only. The English context check uses a small local list of common confusions and recent glossary matches. It retains the original caption and marks repairs.
+
+Microphone noise filtering is independent of headphone listening modes. Start with Standard. Strong can reduce persistent rumble but may miss quiet speech. Off retains the basic automatic speech detector. The meter and original replay use the unfiltered recording. Catch-up can trim fillers, repeated statements and introductory wording from delayed speech. Full captions and replays remain available.
+
+During clause-first listening, a recent local translation can serve as the displayed prefix when a stable independent clause grows. Only the suffix is requested for that draft. A stitched draft cannot replace a committed translation. Automatic recognition briefly holds conflicting language previews after two matching finals. Every new final can switch languages immediately. With accent review on, High checks weak Whisper spans within the available time budget. Fixed-language Apple Speech reconciles partial readings with the system final.
+
+With clause-first timing, the local English lexical tagger can suggest additional boundaries between complete propositions. It runs asynchronously and each suggestion still needs matching recognition and timing evidence. A configured streaming translator is asked to put independent thoughts on separate lines in the existing request. This feature sends no extra requests and no raw audio or speculative source drafts.
+
+Fast or Balanced response with Catch-up playback can play successive stable clauses through idle headphones while the translation is still streaming. Only confirmed source text is eligible. Protected facts and ambiguous boundaries wait. Each scheduled clause advances the playback position once. The final contributes the remaining text. A provider may still revise speech after it becomes audible. If this happens the corrected caption remains available for full replay.
+
+Standard and Strong microphone filtering start Silero VAD v6.2.1 in parallel with listening. Model Center shows the download and supports manual preparation. Travel local-only mode only attempts local loading. The detector runs on-device using 256 ms windows. Its queue is bounded separately from the recognition audio. Missing, incomplete and uncertain evidence retains the basic checks. Turning off filtering or using app playback skips Silero.
+
+Settings → More Settings → Listening Diagnostics shows the last 60 timings in memory. Translation latency runs from the estimated audio endpoint to the completed translation. Playback latency ends at the first scheduled audio buffer. It excludes sound transport and is available only for captions with scheduled audio. Percentiles use the available samples for each metric. Diagnostics do not store utterance text or recordings.
 
 ## 从哪里开始
 

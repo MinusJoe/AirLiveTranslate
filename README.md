@@ -2,6 +2,8 @@
 
 VoxTranslate is an iPhone app for live speech translation, bilingual conversations and travel. Releases through 0.1.25 (Build 33) use the name DuoWave. The app keeps its existing bundle identifiers, saved data and update feed.
 
+**VoxTranslate 0.1.28** separates recognition quality from translation speed. Clause-first listening can play successive stable clauses through headphones while a streaming model finishes translating. Microphone listening adds on-device Silero VAD with a fallback during setup. Find recent timing measurements in Listening Diagnostics.
+
 **VoxTranslate 0.1.27** opens the assistant at full height and defaults to English-to-Chinese listening on fresh installs. Choose clause-first or sentence-first timing without switching translation providers. Stable English clauses can be translated at a comma while the speaker continues.
 
 **VoxTranslate 0.1.26** filters non-speech before multilingual previews and checks language and decoding confidence before translation. The taller assistant supports TingTing and Ink icons, searchable local history, editing a question into a new conversation and local travel calculations. Review expense, map and reminder drafts before taking action.

@@ -116,8 +116,8 @@ struct ListeningTimingControls: View {
         if inSettings { timing.pickerStyle(.segmented) }
         else { timing }
         if model.listeningTiming == .clause {
-            Picker("响应速度", selection: Binding(get: { model.interpretationSpeed }, set: model.selectInterpretationSpeed)) {
-                ForEach(InterpretationSpeed.allCases) { speed in Text(speed.title).tag(speed) }
+            Picker("翻译响应", selection: Binding(get: { model.interpretationSpeed }, set: model.selectInterpretationSpeed)) {
+                ForEach(InterpretationSpeed.allCases) { speed in Text(speed.responseTitle).tag(speed) }
             }
         }
     }
@@ -131,7 +131,7 @@ private struct ListeningReplaySettings: View {
     private var explanation: String {
         switch model.playbackStrategy {
         case .complete: return "逐句播报。积压超过约 90 秒后可补听。"
-        case .catchUp: return "积压时略过填充词和重复句，可跟随语速加快。"
+        case .catchUp: return "积压时自动精简译音，字幕和重播保留全文。"
         case .concise:
             if model.briefingService == nil {
                 return "未启用在线翻译，将播放完整译文。"
@@ -152,8 +152,19 @@ private struct ListeningReplaySettings: View {
             Section {
                 ListeningTimingControls(model: model, inSettings: true)
                     .disabled(!model.canConfigure)
-            } header: { AudioSectionTitle("翻译时机") } footer: {
-                Text(model.canConfigure ? model.listeningTiming.hint : "暂停后可切换翻译时机。")
+                Picker("识别精度", selection: Binding(get: { model.recognitionQuality }, set: model.selectRecognitionQuality)) {
+                    ForEach(ListeningQuality.allCases) { Text($0.title).tag($0) }
+                }.disabled(!model.canConfigure)
+                if model.liveInput == .microphone {
+                    Picker("环境降噪", selection: Binding(get: { model.noiseFilter }, set: model.selectNoiseFilter)) {
+                        ForEach(ListeningNoise.allCases) { Text($0.title).tag($0) }
+                    }.disabled(!model.canConfigure)
+                }
+            } header: { AudioSectionTitle("识别与翻译") } footer: {
+                Text(model.canConfigure ? model.listeningTiming.hint : "暂停后可修改。")
+                if model.liveInput == .microphone && model.noiseFilter == .strong {
+                    Text("远处或轻声讲话容易漏听时，改用标准。")
+                }
             }.surfaceRow()
             InterpretationTranslationSettings(model: model, services: model.modelPreferences)
             ListeningAssistSection().disabled(!model.canConfigure)
@@ -235,7 +246,6 @@ private struct AdvancedListeningSettings: View {
                     NavigationLink {
                         LiveRecognitionSettings(model: model)
                     } label: { LabeledContent("识别模型", value: model.speechPreset.label) }
-                    Toggle("口音增强复核", isOn: $model.accentAssist).disabled(!model.canConfigure)
                 } else if model.availableVariants.isEmpty {
                     LabeledContent("识别地区", value: "暂无可选地区")
                 } else {
@@ -243,6 +253,7 @@ private struct AdvancedListeningSettings: View {
                         LabeledContent("识别地区", value: model.sourceVariant.name)
                     }.disabled(!model.canConfigure)
                 }
+                Toggle("口音与语境复核", isOn: $model.accentAssist).disabled(!model.canConfigure)
                 Button(model.resourcesReady ? "重新检查语言资源" : "准备离线语言") { model.requestPreparation() }
                     .disabled(!model.canConfigure)
                 if model.state == .preparing || model.state == .failed {
@@ -275,6 +286,7 @@ private struct AdvancedListeningSettings: View {
             }.surfaceRow()
             Section {
                 NavigationLink("设备状态") { ListeningDeviceStatus(model: model) }
+                NavigationLink("听译诊断") { ListeningPerformance(model: model) }
                 NavigationLink("控制中心听译") { ListeningControlStatus(model: model) }
             }.surfaceRow()
         }
@@ -364,6 +376,60 @@ struct ListeningDeviceStatus: View {
                       message: "戴好双耳，手机放远，在面前播放英文。仅测 10 秒耳机电平，不保留录音。",
                       action: "测试", icon: .headphoneOutput) { model.checkHeadsetSignal() }
         .toolbar(.visible, for: .navigationBar)
+    }
+}
+
+private struct ListeningPerformance: View {
+    @ObservedObject var model: TranslationViewModel
+
+    private func time(_ label: String, _ seconds: Double?) -> some View {
+        LabeledContent(label) {
+            if let seconds { Text("\(seconds * 1000, specifier: "%.0f") ms").monospacedDigit() }
+            else { Text("—") }
+        }
+    }
+
+    var body: some View {
+        let metrics = model.latestMetrics
+        let history = metrics.latency
+        List {
+            Section {
+                if let sample = history.latest {
+                    time("语音结束到分句提交", sample.commit - sample.endpoint)
+                    time("等待翻译", sample.began - sample.commit)
+                    time("模型首字", sample.firstToken.map { $0 - sample.began })
+                    time("完整翻译", sample.final.map { $0 - sample.began })
+                    time("语音结束到译文", sample.final.map { $0 - sample.endpoint })
+                    time("语音结束到首段译音排队", sample.audio.map { $0 - sample.endpoint })
+                } else { Text("听译后显示耗时").foregroundStyle(.secondary) }
+            } header: { AudioSectionTitle("最近一段") } footer: {
+                Text("从识别标记的语音结束时刻估算。译音统计到音频排队，不含耳机传输。")
+            }.surfaceRow()
+            Section {
+                time("译文中位数", history.percentile(0.5, audio: false))
+                time("译文 P90", history.percentile(0.9, audio: false))
+                time("译音中位数", history.percentile(0.5, audio: true))
+                time("译音 P90", history.percentile(0.9, audio: true))
+            } header: { AudioSectionTitle("近期耗时") } footer: {
+                Text("最近 60 段中，已出译文 \(history.samples.filter { $0.final != nil }.count) 段，已排队译音 \(history.samples.filter { $0.audio != nil }.count) 段。P90 表示九成样本在此时间内完成。")
+            }.surfaceRow()
+            Section {
+                LabeledContent("增量预译", value: "\(metrics.incrementalDrafts) 次")
+                LabeledContent("流式预播", value: "\(metrics.streamedLeads) 段")
+                LabeledContent("模型语义分段", value: "\(metrics.modelBreaks) 次")
+                if model.liveInput == .microphone {
+                    LabeledContent("人声检测", value: metrics.voiceDetector)
+                    LabeledContent("过滤环境声", value: "\(metrics.rejectedNoise) 段")
+                }
+                LabeledContent("语境修正", value: "\(metrics.accentCorrections) 段")
+                if model.automaticSource {
+                    LabeledContent("语种切换待确认", value: "\(metrics.heldLanguageChanges) 次")
+                    LabeledContent("语音二次复核", value: "\(metrics.reviewedWindows) 段")
+                }
+                LabeledContent("待译 / 待播", value: "\(model.pendingCount) / \(model.pendingSpeechCount)")
+            } header: { AudioSectionTitle("处理统计") }.surfaceRow()
+        }
+        .settingsList().navigationTitle("听译诊断").navigationBarTitleDisplayMode(.inline)
     }
 }
 

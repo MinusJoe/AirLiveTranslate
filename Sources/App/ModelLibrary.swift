@@ -1,10 +1,11 @@
 import Foundation
 import Combine
 import FluidAudio
+import CoreML
 import Translation
 
 enum ModelResource: Hashable, Sendable {
-    case multilingual, whisper(WhisperPreset), speakers, speech(SpeechVariant), translation(AppLanguage, AppLanguage)
+    case multilingual, whisper(WhisperPreset), speakers, silero, speech(SpeechVariant), translation(AppLanguage, AppLanguage)
     static let worldSpeech: Self = .whisper(.base)
 
     static func matchingWhisperPresets(_ search: String, matchesLanguage: Bool) -> [WhisperPreset] {
@@ -18,6 +19,7 @@ enum ModelResource: Hashable, Sendable {
         case .whisper(let preset): return "models.verified.whisperkit-1.1.1-" + preset.rawValue
         case .multilingual: return "models.verified.sensevoice-small-fp16-v1"
         case .speakers: return "models.verified.pyannote-wespeaker-v2"
+        case .silero: return "models.verified.silero-vad-6.2.1"
         case .speech, .translation: return nil
         }
     }
@@ -26,6 +28,7 @@ enum ModelResource: Hashable, Sendable {
         case .multilingual: return "SenseVoice Small · FP16"
         case .whisper(let preset): return preset.label + " · 多语种"
         case .speakers: return "Pyannote 分段 + WeSpeaker v2"
+        case .silero: return "Silero VAD · v6.2.1"
         case .speech(let variant): return "Apple 语音识别 · " + variant.name
         case .translation(let from, let to): return "Apple 翻译 · \(from.name) → \(to.name)"
         }
@@ -135,6 +138,8 @@ final class ModelLibrary: ObservableObject {
     private var manualDeadline: Task<Void, Never>?
     private var versions: [ModelResource: UUID] = [:]
     private let speakerLoad = SharedModelLoad<DiarizerModels>()
+    private let vadLoad = SharedModelLoad<VadManager>()
+    private var vadManager: VadManager?
     private let recognizerLoad = SharedModelLoad<SenseVoiceManager>()
     private let worldLoad = WhisperLoadSlot<WhisperSpeech>()
     private struct WeakRecognizer { weak var model: WhisperSpeech? }
@@ -179,6 +184,33 @@ final class ModelLibrary: ObservableObject {
     private func beginLoading(_ kind: ModelResource) -> UUID {
         let local = states[kind] == .cached || states[kind] == .installed
         return begin(kind, label: local ? "正在加载本地文件" : "正在检查模型文件")
+    }
+
+    nonisolated private static var sileroFile: URL {
+        MLModelConfigurationUtils.defaultModelsDirectory(for: .vad).appendingPathComponent(ModelNames.VAD.sileroVadFile)
+    }
+
+    func loadVoiceDetector(offline: Bool = false) async throws -> VadManager {
+        if let vadManager { return vadManager }
+        if offline {
+            // Bypass the model hub entirely in local-only travel mode.
+            let manager = try await Task.detached(priority: .utility) {
+                let model = try MLModel(contentsOf: Self.sileroFile, configuration: MLModelConfiguration())
+                return VadManager(vadModel: model)
+            }.value
+            vadManager = manager
+            states[.silero] = .installed
+            return manager
+        }
+        return try await vadLoad.run {
+            let id = self.beginLoading(.silero)
+            do {
+                let manager = try await VadManager(progressHandler: self.handler(.silero, id))
+                self.vadManager = manager
+                self.finish(.silero, id)
+                return manager
+            } catch { throw self.failure(.silero, id, error) }
+        }
     }
 
     func loadSpeakers() async throws -> DiarizerModels {
@@ -310,6 +342,7 @@ final class ModelLibrary: ObservableObject {
         case .whisper(let preset): _ = try? worldTask(preset)
         case .multilingual: Task { _ = try? await loadMultilingual() }
         case .speakers: Task { _ = try? await loadSpeakers() }
+        case .silero: Task { _ = try? await loadVoiceDetector() }
         case .speech(let variant): Task { try? await installSpeech(variant) }
         case .translation(let from, let to):
             guard manualPair == nil else { return }
@@ -368,7 +401,7 @@ final class ModelLibrary: ObservableObject {
                 case .supported: status = .missing
                 default: status = .unavailable("系统不支持这个语言对")
                 }
-            case .multilingual, .whisper, .speakers:
+            case .multilingual, .whisper, .speakers, .silero:
                 let cached = await Task.detached(priority: .utility) { Self.cached(kind) }.value
                 let verified = kind.verificationKey.map { UserDefaults.standard.bool(forKey: $0) } ?? false
                 status = cached ? (verified ? .installed : .cached) : .missing
@@ -406,6 +439,9 @@ final class ModelLibrary: ObservableObject {
     }
 
     nonisolated private static func cached(_ kind: ModelResource) -> Bool {
+        if kind == .silero {
+            return FileManager.default.fileExists(atPath: sileroFile.appendingPathComponent("coremldata.bin").path)
+        }
         if case .whisper(let preset) = kind { return WhisperSpeech.hasLocalAssets(preset) }
         if kind == .multilingual {
             return SenseVoiceModels.modelsExist(at: MLModelConfigurationUtils.defaultModelsDirectory(for: .senseVoiceSmall))

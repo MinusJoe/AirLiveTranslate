@@ -11,6 +11,29 @@ final class BufferedMicrophoneTests: XCTestCase {
         return b
     }
 
+    func testNoiseProcessingPreservesCaptureAndDoesNotTruncateTheStream() async throws {
+        let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let original = try block(format, frames: 8_000)
+        let data = try XCTUnwrap(original.floatChannelData)[0]
+        for index in 0..<8_000 { data[index] = index.isMultiple(of: 2) ? 0.1 : -0.1 }
+        for mode in ListeningNoise.allCases {
+            let queue = BufferedMicrophoneAudio(format: format)
+            XCTAssertNil(queue.append(original))
+            queue.configureNoise(mode)
+            queue.finishInput()
+            var reader = queue.makeReader()
+            let result = try await reader.next()
+            let filtered = try XCTUnwrap(result)
+            let samples = try XCTUnwrap(filtered.floatChannelData)[0]
+            XCTAssertEqual(filtered.frameLength, original.frameLength)
+            XCTAssertEqual(data[7_998], 0.1)
+            let floor: Float = mode == .off ? 1 : mode == .strong ? 0.18 : 0.52
+            XCTAssertEqual(samples[7_998], 0.1 * floor, accuracy: 0.001)
+            let end = try await reader.next()
+            XCTAssertNil(end)
+        }
+    }
+
     func testDelayedAnalyzerConsumesTheOpeningAndConcurrentLiveSpeechInOrder() async throws {
         let fmt = try XCTUnwrap(AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 48_000,
                                               channels: 1, interleaved: false))

@@ -139,7 +139,13 @@ def package(app, destination, download_base=DEFAULT_DOWNLOAD_BASE):
         'sha256': hashlib.sha256(destination.read_bytes()).hexdigest(),
         'bytes': destination.stat().st_size,
     }
-    if summary['version'] == '0.1.27':
+    if summary['version'] == '0.1.28':
+        summary['notes'] = (
+            'Choose recognition quality and translation speed independently. Hear successive stable clauses '
+            'with supported streaming models. On-device Silero VAD helps filter background noise. '
+            'See Listening Diagnostics for timing details. Sign the app and both extensions with your existing team and bundle ID.'
+        )
+    elif summary['version'] == '0.1.27':
         summary['notes'] = (
             'The assistant opens at full height. Listening defaults to English to Chinese and preserves saved '
             'language choices. Choose shorter clauses for earlier translation or wait for finalized speech. '

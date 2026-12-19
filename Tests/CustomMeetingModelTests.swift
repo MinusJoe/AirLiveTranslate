@@ -79,7 +79,18 @@ private final class MeetingMockService: URLProtocol, @unchecked Sendable {
             let streaming = body["stream"] as? Bool == true
             let acceptsEvents = request.value(forHTTPHeaderField: "Accept")?.contains("text/event-stream") == true
             let prompt = (body["instructions"] as? String) ?? messages?.first?["content"] ?? ""
-            if path.hasPrefix("/prices/") {
+            if path.hasPrefix("/semantic/"), streaming, acceptsEvents,
+               prompt.contains(CustomMeetingModel.semanticInstructions),
+               (body["input"] as? String ?? messages?.last?["content"]) == "Welcome back" {
+                if path.hasSuffix("/responses") {
+                    stream([#"{"type":"response.output_text.delta","delta":"欢迎回来。\n房间已经准备好了。"}"#,
+                            #"{"type":"response.completed","response":{"status":"completed"}}"#], url: url)
+                } else {
+                    stream([#"{"choices":[{"delta":{"content":"欢迎回来。\n房间已经准备好了。"},"finish_reason":"stop"}]}"#,
+                            "[DONE]"], url: url)
+                }
+                return
+            } else if path.hasPrefix("/prices/") {
                 let input = body["input"] as? String ?? messages?.last?["content"] ?? ""
                 let lines = try? JSONDecoder().decode([PriceAnalysisRequest.Line].self, from: Data(input.utf8))
                 let allowed = [PriceAnalysisRequest.Line(number: 2, text: "Coffee €3.20")]
@@ -201,6 +212,16 @@ private final class MeetingMockService: URLProtocol, @unchecked Sendable {
 }
 
 final class CustomMeetingModelTests: XCTestCase {
+    func testSemanticInstructionsOnBothStreamingTransports() async throws {
+        for kind in MeetingAPI.allCases {
+            let api = client(kind, base: "https://example.invalid/semantic")
+            defer { api.session.invalidateAndCancel() }
+            let reply = try await api.translateStreaming("Welcome back", from: .english, to: .chinese, semanticBreaks: true)
+            XCTAssertTrue(reply.usedEvents)
+            XCTAssertEqual(reply.text, "欢迎回来。\n房间已经准备好了。")
+        }
+    }
+
     @MainActor private final class Transcript {
         var snapshots: [String] = []
     }

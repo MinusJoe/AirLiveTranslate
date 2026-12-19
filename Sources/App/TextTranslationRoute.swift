@@ -210,7 +210,8 @@ final class TextTranslationPool {
                                                canUseLocal: canSwitch, fetch: {
                     try self.checkActive()
                     return try await model.translateStreaming(text, from: pair.source, to: pair.target, hints: hints,
-                                                              instructions: self.instructions, mode: self.streamMode, totalBudget: budget.total,
+                                                              instructions: self.instructions, semanticBreaks: self.simultaneous && listening != nil,
+                                                              mode: self.streamMode, totalBudget: budget.total,
                                                               onIncompatible: { mode in
                         guard !self.closed, !Task.isCancelled else { return }
                         self.streamMode = mode

@@ -13,6 +13,169 @@ private actor LanguageProbe {
 }
 
 final class PreviewSchedulingTests: XCTestCase {
+    func testMultipleSemanticBreaksWhileEarlierSpeechIsPlaying() throws {
+        let source = "Our guests have arrived and their luggage is ready for collection."
+        let first = "客人已经抵达酒店"
+        let second = "行李已经送到大厅"
+        let third = "前台正在准备房卡"
+        let final = [first, second, third, "请稍等。"].joined(separator: "\n")
+        var stream = StreamSpeechLead()
+        XCTAssertNil(stream.observe(first + "\n行李", original: source, language: .chinese))
+        XCTAssertEqual(stream.observe(first + "\n行李已经", original: source, language: .chinese), first)
+        XCTAssertTrue(stream.modelBoundary)
+        XCTAssertNil(stream.next(original: source, language: .chinese))
+        stream.scheduled(at: 10)
+        stream.push(first + "\n" + second + "\n前台")
+        stream.push(first + "\n" + second + "\n" + third + "\n请")
+        stream.push(final)
+        XCTAssertEqual(stream.next(original: source, language: .chinese), second)
+        XCTAssertEqual(stream.reconcile(final), .tail(second + "\n" + third + "\n请稍等。"))
+        stream.scheduled(at: 11)
+        XCTAssertEqual(stream.next(original: source, language: .chinese), third)
+        stream.scheduled(at: 12)
+        XCTAssertEqual(stream.scheduledAt, 10)
+        XCTAssertNil(stream.next(original: source, language: .chinese))
+        XCTAssertEqual(stream.reconcile(final), .tail("请稍等。"))
+        XCTAssertEqual(stream.reconcile(first + second + third + "请稍等。"), .tail("请稍等。"))
+        XCTAssertEqual(StreamSpeechLead.presentation(final, language: .chinese), first + second + third + "请稍等。")
+        XCTAssertEqual(stream.reconcile("客人仍在路上。"), .corrected)
+    }
+
+    func testRepeatedClausesAdvanceByPositionAndInterruptionsDoNotReplay() {
+        var stream = StreamSpeechLead()
+        let source = "Please wait here."
+        let repeated = "Please wait here."
+        let full = repeated + " " + repeated + " We are checking."
+        stream.push(repeated + " Ple")
+        stream.push(repeated + " " + repeated + " We")
+        XCTAssertEqual(stream.next(original: source, language: .english), repeated)
+        stream.scheduled(at: 4)
+        stream.push(full)
+        XCTAssertEqual(stream.next(original: source, language: .english), repeated)
+        XCTAssertEqual(stream.reconcile(full), .tail(repeated + " We are checking."))
+        stream.scheduled(at: 5)
+        XCTAssertEqual(stream.reconcile(full), .tail("We are checking."))
+        stream.interrupt()
+        XCTAssertEqual(stream.reconcile(full), .corrected)
+    }
+
+    func testModelBreaksCannotForceAnIncompleteClauseOrPriceIntoSpeech() {
+        for pair in [("We have decided to", "move the meeting"), ("A room costs $80", "including breakfast"),
+                     ("This is not allowed", "under these rules"), ("If your car is ready", "please wait")] {
+            var stream = StreamSpeechLead()
+            stream.push(pair.0 + "\n" + pair.1)
+            stream.push(pair.0 + "\n" + pair.1 + " here")
+            XCTAssertNil(stream.next(original: "Please listen carefully", language: .english))
+        }
+        XCTAssertEqual(StreamSpeechLead.presentation("我们使用 Swift\nUI", language: .chinese), "我们使用 Swift UI")
+    }
+
+    func testLocalTaggerRequiresIndependentPredicateAndObject() {
+        XCTAssertTrue(LocalClauseAdvisor.complete([.subject, .verb, .other, .subject]))
+        XCTAssertFalse(LocalClauseAdvisor.complete([.subject, .other, .object]))
+        XCTAssertFalse(LocalClauseAdvisor.complete([.verb, .object, .subject]))
+        XCTAssertFalse(LocalClauseAdvisor.complete([.subject, .verb, .other]))
+    }
+
+    @MainActor
+    func testIncrementalDraftUsesOnlyStableClauseAndCannotBecomeAnExactCacheEntry() async throws {
+        var requests: [String] = []
+        var displays: [String] = []
+        let worker = LocalPreviewTranslator(translate: { input in
+            requests.append(input.original)
+            return requests.count == 1 ? "房间准备好了" : "请进"
+        }, cancelSession: {}, display: { displays.append($0) })
+        let first = try XCTUnwrap(LocalPreviewText("Your room is ready", source: .english, target: .chinese))
+        let task = try XCTUnwrap(worker.submit(first))
+        await task.value
+        let next = try XCTUnwrap(LocalPreviewText("Your room is ready, you can enter", source: .english, target: .chinese))
+        let more = try XCTUnwrap(worker.submit(next))
+        await more.value
+        XCTAssertEqual(requests, [first.original, "you can enter"])
+        XCTAssertTrue(worker.isIncremental)
+        XCTAssertEqual(displays.last, "房间准备好了　请进")
+        worker.clear()
+        XCTAssertFalse(worker.isIncremental)
+        let fresh = try XCTUnwrap(worker.submit(next))
+        await fresh.value
+        XCTAssertEqual(requests.last, next.original)
+    }
+
+    func testLanguageLockDebouncesSpeculationWithoutBlockingRealSwitches() {
+        var lock = ListeningLanguageLock()
+        func read(_ language: AppLanguage, _ start: Double, _ end: Double, final: Bool) -> Bool {
+            lock.accepts(.init(text: "speech", isFinal: final, start: start, end: end), language: language)
+        }
+        XCTAssertTrue(read(.english, 0, 2, final: true))
+        XCTAssertTrue(read(.english, 2, 4, final: true))
+        XCTAssertEqual(lock.preferred, .english)
+        XCTAssertFalse(read(.japanese, 4, 4.6, final: false))
+        XCTAssertFalse(read(.japanese, 4, 4.6, final: false))
+        XCTAssertTrue(read(.japanese, 4, 4.9, final: false))
+        XCTAssertTrue(read(.korean, 4, 5, final: true))
+        XCTAssertNil(lock.preferred)
+        XCTAssertTrue(read(.korean, 5, 6, final: true))
+        XCTAssertEqual(lock.preferred, .korean)
+        XCTAssertTrue(read(.english, 16, 17, final: false))
+        XCTAssertNil(lock.preferred)
+    }
+
+    func testLeadReconciliationSeparatesQueuedAndActuallyScheduledPlayback() {
+        var lead = StreamSpeechLead()
+        let original = "The room is ready and the luggage has arrived."
+        let head = "房间已经准备好了。"
+        let final = head + "行李已经送到了。"
+        XCTAssertNil(lead.observe(head + "行李", original: original, language: .chinese))
+        XCTAssertEqual(lead.observe(head + "行李已经", original: original, language: .chinese), head)
+        XCTAssertEqual(lead.reconcile(final), .full)
+        lead.scheduled(at: 10)
+        XCTAssertNil(lead.observe(final, original: original, language: .chinese))
+        XCTAssertEqual(lead.reconcile(final), .tail("行李已经送到了。"))
+        XCTAssertEqual(lead.reconcile(head), .complete)
+        XCTAssertEqual(lead.reconcile("房间没有准备好。"), .corrected)
+        lead.interrupt()
+        XCTAssertEqual(lead.reconcile(final), .corrected)
+    }
+
+    func testLeadHoldsSensitiveFactsAndUnstableOrUnfinishedText() {
+        for source in ["Do not enter", "Gate 17", "Is it ready?", "The fee is higher"] {
+            var lead = StreamSpeechLead()
+            XCTAssertNil(lead.observe("The room is ready. Please", original: source, language: .english))
+            XCTAssertNil(lead.observe("The room is ready. Please enter", original: source, language: .english))
+        }
+        var lead = StreamSpeechLead()
+        XCTAssertNil(lead.observe("The room is ready. Please", original: "房间好了", language: .english))
+        XCTAssertNil(lead.observe("The room is closed. Please wait", original: "房间好了", language: .english))
+        XCTAssertEqual(lead.observe("The room is closed. Please wait outside", original: "房间好了", language: .english),
+                       "The room is closed.")
+    }
+
+    func testLatencyMatchingKeepsOnlyFirstAudioAndBoundsHistory() throws {
+        var history = ListeningLatency()
+        var segment = SpeechSegment(text: "Welcome", start: 0, end: 1, committedAtUptime: 11)
+        segment.audioEndUptime = 10
+        history.begin(segment, at: 11.25)
+        history.record(.token, id: segment.id, at: 11.5)
+        history.record(.audio, id: segment.id, at: 12)
+        history.record(.audio, id: segment.id, at: 16)
+        history.record(.final, id: UUID(), at: 18)
+        XCTAssertNil(history.latest?.final)
+        history.record(.final, id: segment.id, at: 13)
+        XCTAssertEqual(history.percentile(0.5, audio: true), 2)
+        XCTAssertEqual(history.percentile(0.9, audio: false), 3)
+        history.discard([segment.id])
+        XCTAssertNil(history.latest)
+        for n in 1...61 {
+            var item = SpeechSegment(text: "test", start: 0, end: 1, committedAtUptime: 0)
+            item.audioEndUptime = 0
+            history.begin(item, at: 0)
+            history.record(.final, id: item.id, at: Double(n))
+        }
+        XCTAssertEqual(history.samples.count, 60)
+        XCTAssertEqual(history.percentile(0.9, audio: false), 55)
+        XCTAssertNil(history.percentile(0.9, audio: true))
+    }
+
     @MainActor
     func testContinuousMicrophoneWindowEmitsHotelClauseBeforeForcedFinal() async throws {
         var windower = UtteranceWindower(fast: true)
@@ -38,6 +201,30 @@ final class PreviewSchedulingTests: XCTestCase {
                                    source: .english, target: .chinese, now: finalClip.end)
         XCTAssertEqual(final.confirmedIDs, early.map(\.segment.id))
         XCTAssertEqual(final.segments.map(\.segment.text), ["your room is ready for you."])
+    }
+
+    @MainActor
+    func testRollingDraftSurvivesSafeGrowthButClearsOnContradiction() async throws {
+        var rendered: [String] = []
+        let worker = LocalPreviewTranslator(translate: { $0.original }, cancelSession: {},
+                                            display: { rendered.append($0) })
+        func input(_ text: String) throws -> LocalPreviewText {
+            try XCTUnwrap(LocalPreviewText(text, source: .english, target: .chinese))
+        }
+        let first = try input("Welcome to our hotel")
+        let task = try XCTUnwrap(worker.submit(first))
+        await task.value
+        let next = try input("Welcome to our hotel lobby")
+        let second = try XCTUnwrap(worker.submit(next))
+        XCTAssertEqual(worker.visible, first)
+        await second.value
+        XCTAssertEqual(rendered, [first.original, next.original])
+        XCTAssertFalse(next.canRoll(into: try input(next.original + " but wait")))
+        XCTAssertFalse(next.canRoll(into: try input(next.original + " 123")))
+        let revised = try XCTUnwrap(worker.submit(input(next.original + " not the restaurant")))
+        XCTAssertNil(worker.visible)
+        XCTAssertEqual(rendered.last, "")
+        await revised.value
     }
 
     @MainActor

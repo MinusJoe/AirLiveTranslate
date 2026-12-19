@@ -283,6 +283,7 @@ struct CustomMeetingModel: Sendable {
     /// of that parameter permits a single non-streaming request.
     func translateStreaming(_ text: String, from: AppLanguage, to: AppLanguage,
                             hints: TranslationHints? = nil, instructions: String = "",
+                            semanticBreaks: Bool = false,
                             mode: TranslationStreamMode = .events,
                             totalBudget: TimeInterval = 12,
                             onIncompatible: TranslationIncompatibilityHandler? = nil,
@@ -294,7 +295,8 @@ struct CustomMeetingModel: Sendable {
         let started = ProcessInfo.processInfo.systemUptime
         var fallback = mode
         if mode == .events {
-            let body = try payload(instructions: prompt, input: text, streaming: true)
+            let streamingPrompt = semanticBreaks ? prompt + "\n" + Self.semanticInstructions : prompt
+            let body = try payload(instructions: streamingPrompt, input: text, streaming: true)
             let request = try self.request(path, body: body, streaming: true)
             do {
                 return try await readTranslation(request, canRetry: true, onPartial: onPartial)
@@ -328,6 +330,13 @@ struct CustomMeetingModel: Sendable {
     }
 
     private enum StreamFailure: Error { case unsupportedParameter(TranslationStreamMode) }
+
+    static let semanticInstructions = """
+        Translate for simultaneous listening. Identify completed thoughts by meaning, even without punctuation. \
+        Deliver each complete, independently speakable translated clause on its own line in order. \
+        Keep punctuation. Keep conditions, negation, amounts, units and names with what they modify. \
+        If a boundary is uncertain keep the parts together. Never summarize, repeat, label or number lines.
+        """
 
     static func fallbackMode(_ status: Int, body: Data) -> TranslationStreamMode? {
         guard status == 400 || status == 422, body.count <= 8192,

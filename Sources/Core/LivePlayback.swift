@@ -138,6 +138,124 @@ final class OriginalSpeechArchive: @unchecked Sendable {
     }
 }
 
+/// Keep one in-flight utterance and the two latest cumulative provider
+/// readings. Only scheduled audio advances the cursor. The translated text,
+/// including all earlier clauses, remains available for explicit replay.
+struct StreamSpeechLead {
+    enum Remainder: Equatable { case full, tail(String), complete, corrected }
+    private var previous = ""
+    private var latest = ""
+    private var sent = ""
+    private var offered: String?
+    private var target: AppLanguage?
+    private(set) var scheduledAt: Double?
+    private(set) var interrupted = false
+    private(set) var modelBoundary = false
+    var isPending: Bool { offered != nil }
+
+    static func presentation(_ value: String, language: AppLanguage) -> String {
+        guard value.contains(where: \.isNewline) else { return value }
+        let lines = value.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+        var text = ""
+        for line in lines where !line.isEmpty {
+            if let last = text.last, let first = line.first,
+               (language != .chinese && language != .japanese) || (last.isASCII && first.isASCII) {
+                text.append(" ")
+            }
+            text.append(line)
+        }
+        return text
+    }
+
+    mutating func push(_ partial: String) {
+        guard !interrupted else { return }
+        let text = partial.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard latest != text else { return }
+        guard text.count <= ReplayPolicy.maximumCaptionCharacters else { interrupt(); return }
+        previous = latest
+        latest = text
+    }
+
+    mutating func observe(_ partial: String, original: String, language: AppLanguage) -> String? {
+        push(partial)
+        return next(original: original, language: language)
+    }
+
+    mutating func next(original: String, language: AppLanguage) -> String? {
+        guard offered == nil, !interrupted, !original.isEmpty, latest.hasPrefix(previous),
+              previous.hasPrefix(sent), previous.count > sent.count,
+              !SpeechBrief.protected(original), !original.contains(where: { "?!？！".contains($0) }) else { return nil }
+        let remaining = latest.dropFirst(sent.count)
+        let body = remaining.drop { $0.isWhitespace || ",，;；、".contains($0) }
+        let offset = latest.distance(from: latest.startIndex, to: body.startIndex)
+        let stable = previous.count - offset
+        guard stable >= 6, !SpeechBrief.protected(String(body)),
+              !body.contains(where: { "?!？！：:「」“”《》\"<>[]{}".contains($0) }) else { return nil }
+        let chars = Array(body.prefix(256))
+        var cuts = ClauseBoundary.candidates(in: chars, after: 0, language: language, simultaneous: true)
+        let newline = chars.firstIndex(where: \.isNewline)
+        if let newline { cuts.append(newline) }
+        for i in chars.indices where "。；;".contains(chars[i]) { cuts.append(i + 1) }
+        if language == .english, let dot = chars.firstIndex(of: "."), dot >= 4,
+           chars.dropFirst(dot + 1).first?.isWhitespace == true,
+           let word = String(chars.prefix(dot)).split(whereSeparator: \.isWhitespace).last,
+           word.count >= 4 { cuts.append(dot + 1) }
+        for cut in Set(cuts).sorted() where cut > 0 && cut < stable && cut <= 128 {
+            let head = String(chars.prefix(cut)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let bare = head.trimmingCharacters(in: .punctuationCharacters.union(.whitespaces))
+            guard bare.filter(\.isLetter).count >= 6, chars.dropFirst(cut).filter(\.isLetter).count >= 3,
+                  !head.contains(where: \.isNewline),
+                  !ClauseBoundary.needsMoreContext(bare, language: language),
+                  !head.dropLast().contains(where: { ".…".contains($0) }) else { continue }
+            if language == .english && bare.split(whereSeparator: \.isWhitespace).count < 3 { continue }
+            offered = String(latest.prefix(offset + cut))
+            target = language
+            modelBoundary = cut == newline || (cut < chars.count && chars[cut].isNewline)
+            return head
+        }
+        return nil
+    }
+
+    mutating func scheduled(at time: Double) {
+        guard let offered, !interrupted else { return }
+        sent = offered
+        self.offered = nil
+        if scheduledAt == nil { scheduledAt = time }
+    }
+
+    mutating func interrupt() { interrupted = true; offered = nil }
+
+    private func matches(_ prefix: String, _ normalized: String) -> Bool {
+        guard normalized.hasPrefix(prefix) else { return false }
+        if let first = normalized.dropFirst(prefix.count).first, first.isLetter, prefix.last?.isLetter == true,
+           first.isASCII || prefix.last?.isASCII == true { return false }
+        return true
+    }
+
+    func stillMatches(_ value: String) -> Bool {
+        matches(offered ?? sent, value.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    func reconcile(_ final: String) -> Remainder {
+        guard scheduledAt != nil else { return .full }
+        let normalized = final.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !interrupted else { return .corrected }
+        let rest: String
+        if matches(sent, normalized) {
+            rest = String(normalized.dropFirst(sent.count))
+        } else if let target {
+            // Some providers collapse line breaks in their terminal snapshot.
+            // Do not relax punctuation, numbers, casing or word boundaries.
+            let delivered = Self.presentation(sent, language: target)
+            let complete = Self.presentation(normalized, language: target)
+            guard matches(delivered, complete) else { return .corrected }
+            rest = String(complete.dropFirst(delivered.count))
+        } else { return .corrected }
+        let tail = ClauseBoundary.fragment(rest)
+        return tail.contains(where: { $0.isLetter || $0.isNumber }) ? .tail(tail) : .complete
+    }
+}
+
 enum SimultaneousPlayback: String, CaseIterable, Identifiable {
     case complete = "完整翻译"
     case catchUp = "智能追赶"
@@ -172,6 +290,22 @@ enum SimultaneousPlayback: String, CaseIterable, Identifiable {
 
     private static let hesitation = try? NSRegularExpression(
         pattern: #"(?i)(^|[，,。.!?！？；;]\s*)(?:(?:uh+|um+|erm+|呃+|额+|えーと)[,，]\s*)+"#)
+
+    /// Only the spoken copy is shortened. Avoid rephrasing facts, questions
+    /// or negation. Do not wait for a network summary in catch-up mode.
+    static func catchUpText(_ text: String, original: String?, backlog: Double) -> String {
+        guard backlog.isFinite, backlog >= 2, let original,
+              !SpeechBrief.protected(original), !SpeechBrief.protected(text),
+              !original.contains(where: { "?!？！".contains($0) }),
+              !text.contains(where: { "?!？！".contains($0) }) else { return text }
+        let clean = reducedFillers(text, backlog: backlog)
+        guard backlog >= 4 else { return clean }
+        let shortened = clean.replacingOccurrences(of:
+            #"(?i)^(?:(?:you know|as i was saying|what i mean is|in other words|basically|well)[,，]\s*|(?:怎么说呢|这么说吧|也就是说|换句话说|简单来说|总的来说|实际上呢|那么呢)[，,]\s*)+"#,
+            with: "", options: .regularExpression)
+        guard shortened.filter(\.isLetter).count >= 4 else { return clean }
+        return shortened
+    }
 }
 
 /// The model selects complete source sentences only. No generated words enter

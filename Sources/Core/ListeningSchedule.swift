@@ -16,21 +16,18 @@ struct ListeningSchedule: Equatable, Sendable {
             pace = .behind
             return
         }
-        let duration = segment.end - segment.start
-        var fast = false
-        if duration.isFinite, duration >= 0.8, let language = segment.sourceLanguage {
-            switch language {
-            case .english:
-                let count = segment.text.split(whereSeparator: \.isWhitespace)
-                    .filter { $0.contains(where: \.isLetter) }.count
-                fast = count >= 5 && Double(count) / duration >= 3.2
-            case .chinese, .japanese:
-                let count = segment.text.filter(\.isLetter).count
-                fast = count >= 7 && Double(count) / duration >= 6
-            default: break
-            }
-        }
+        let fast = Self.isRapid(segment.text, language: segment.sourceLanguage, duration: segment.end - segment.start)
         pace = fast || pending > 0 || age >= 0.9 || queuedAudio >= 2 ? .fast : .regular
+    }
+
+    static func isRapid(_ text: String, language: AppLanguage?, duration: Double) -> Bool {
+        guard duration.isFinite, duration >= 0.8, let language else { return false }
+        if language == .chinese || language == .japanese {
+            let count = text.filter(\.isLetter).count
+            return count >= 7 && Double(count) / duration >= 6
+        }
+        let words = text.split(whereSeparator: \.isWhitespace).filter { $0.contains(where: \.isLetter) }.count
+        return words >= 5 && Double(words) / duration >= 3.2
     }
 
     /// These are soft deadlines only. The service worker checks that a

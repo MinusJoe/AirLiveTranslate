@@ -75,11 +75,14 @@ enum WhisperLivePolicy {
 
     static func mayRefine(text: String, average: Float, language: AppLanguage?,
                           duration: Double, elapsed: Double, captureLag: Double,
-                          speed: InterpretationSpeed = .balanced) -> Bool {
+                          speed: InterpretationSpeed = .balanced, weakest: Float? = nil) -> Bool {
         let budget = speed.refinementBudget
+        // One uncertain acoustic segment can be hidden by several easy ones.
+        let weakSpan = speed == .accurate && (weakest ?? average) < -0.68
         guard let language, AppLanguage.eastAsianModelLanguages.contains(language),
               duration >= 0.60, duration <= Double(speed.window.limitSeconds) + 0.05,
-              average.isFinite, average < -0.68,
+              average.isFinite, (weakest ?? average).isFinite,
+              weakSpan || average < (speed == .accurate ? -0.50 : -0.68),
               elapsed >= 0, elapsed < budget.elapsed, captureLag <= budget.lag,
               (3...200).contains(text.count) else { return false }
         return !sensitive(text)
@@ -110,9 +113,79 @@ enum WhisperLivePolicy {
         return true
     }
 
-    fileprivate static func sensitive(_ text: String) -> Bool {
+    static func sensitive(_ text: String) -> Bool {
         if !KeyInformationHighlighter.highlights(in: text).isEmpty { return true }
         return text.range(of: #"(?i)\p{N}|\p{Sc}|\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|[a-z]+teen|[a-z]+ty|hundred|thousand|million|billion|half|without|except|unless|if|only|until|before|after|never|none|no|not|cannot)\b|n['’]t\b|[零〇一二三四五六七八九十两兩百千万萬億亿半未别別不没沒非禁无無否]|ない|ません|아니|않|없|금지|못|(?<!\p{L})안(?!\p{L})"#,
                           options: .regularExpression) != nil
+    }
+}
+
+/// Only repair a known phonetic confusion when the topic independently
+/// supports it. The original transcript, timing and audio remain unchanged.
+enum ListeningContextRepair {
+    private struct Rule {
+        let scene: TranslationScene
+        let cues: [String]
+        let heard: String
+        let intended: String
+    }
+    private static let rules: [Rule] = [
+        Rule(scene: .hotel, cues: ["hotel", "lobby", "room key", "reception"], heard: "front disk", intended: "front desk"),
+        Rule(scene: .hotel, cues: ["hotel", "lobby", "room service"], heard: "wake up coal", intended: "wake-up call"),
+        Rule(scene: .airport, cues: ["airport", "passport", "flight", "gate"], heard: "boarding past", intended: "boarding pass"),
+        Rule(scene: .airport, cues: ["airport", "luggage", "flight"], heard: "baggage clam", intended: "baggage claim"),
+        Rule(scene: .rental, cues: ["rental", "vehicle", "car hire"], heard: "fuel police", intended: "fuel policy"),
+        Rule(scene: .meeting, cues: ["meeting", "agenda", "minutes"], heard: "meeting minits", intended: "meeting minutes"),
+        Rule(scene: .dining, cues: ["restaurant", "menu", "waiter"], heard: "main coarse", intended: "main course")
+    ]
+
+    static func repair(_ text: String, source: AppLanguage?, target: AppLanguage, recent: [String],
+                       preferences: TranslationPreferences) -> (text: String, note: String)? {
+        guard preferences.usesContext, source == .english, text.count <= 600,
+              !WhisperLivePolicy.sensitive(text) else { return nil }
+        let previous = recent.suffix(2).map { String($0.suffix(220)) }.joined(separator: "\n")
+        let context = previous + "\n" + text
+        // A custom term needs both a recent exact occurrence and a single
+        // plausible sound substitution. Never guess between competing terms.
+        let terms = preferences.terms.filter { $0.source == AppLanguage.english.rawValue && $0.target == target.rawValue }
+        let lexicon = Set(terms.map(\.term).filter { term in
+            (6...32).contains(term.count) && term.allSatisfy({ $0.isASCII && $0.isLetter }) &&
+            previous.localizedCaseInsensitiveContains(term) && !WhisperLivePolicy.sensitive(term) &&
+            TranslationPreferences.match(term)?.firstMatch(in: previous, range: NSRange(previous.startIndex..., in: previous)) != nil
+        })
+        if !lexicon.isEmpty {
+            for word in text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) where (6...32).contains(word.count) {
+                let heard = word.lowercased()
+                guard !terms.contains(where: { $0.term.lowercased() == heard }) else { continue }
+                let candidates = lexicon.filter { term in
+                    guard term.count == heard.count else { return false }
+                    let changes = zip(heard, term.lowercased()).filter { $0.0 != $0.1 }
+                    guard changes.count == 1, let pair = changes.first else { return false }
+                    return ["rl", "bv", "fv", "td", "sz", "pb", "kg"].contains {
+                        $0.contains(pair.0) && $0.contains(pair.1)
+                    }
+                }
+                if candidates.count == 1, let term = candidates.first {
+                    return (text.replacingCharacters(in: word.startIndex..<word.endIndex, with: term),
+                            "语境复核 · \(word) → \(term)")
+                }
+            }
+        }
+        for rule in rules {
+            guard text.localizedCaseInsensitiveContains(rule.heard) else { continue }
+            guard preferences.scene == rule.scene || (preferences.scene == .automatic &&
+                rule.cues.contains(where: { cue in
+                    TranslationPreferences.match(cue)?.firstMatch(in: context,
+                        range: NSRange(context.startIndex..., in: context)) != nil
+                })) else { continue }
+            guard !WhisperLivePolicy.sensitive(rule.intended), !terms.contains(where: {
+                !$0.term.isEmpty && text.localizedCaseInsensitiveContains($0.term)
+            }), let pattern = TranslationPreferences.match(rule.heard),
+            let hit = pattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+            let range = Range(hit.range, in: text) else { continue }
+            return (text.replacingCharacters(in: range, with: rule.intended),
+                    "语境复核 · \(text[range]) → \(rule.intended)")
+        }
+        return nil
     }
 }

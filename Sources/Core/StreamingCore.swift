@@ -12,6 +12,11 @@ struct RecognitionUpdate: Sendable {
     let end: Double
     var boundaries: [TextAudioBoundary] = []
     var capturedSeconds: Double?
+    var reviewed = false
+
+    var silenced: Self {
+        Self(text: "", isFinal: isFinal, start: start, end: end, capturedSeconds: capturedSeconds)
+    }
 }
 
 struct CommittedSegment: Sendable {
@@ -84,6 +89,7 @@ struct StreamingCommitter {
     let simultaneous: Bool
     let language: AppLanguage
     private let speed: InterpretationSpeed
+    private var pace: ListeningPace?
     let stabilitySeconds: TimeInterval
     let confirmations: Int
     private var finalizedThrough: Double = -.infinity
@@ -101,9 +107,10 @@ struct StreamingCommitter {
     private var priorPartial: RecognitionUpdate? { recentPreviews.last }
     var pendingIDs: [UUID] { committedIDs }
 
-    init(timing: ListeningTiming, language: AppLanguage, speed: InterpretationSpeed) {
+    init(timing: ListeningTiming, language: AppLanguage, speed: InterpretationSpeed, pace: ListeningPace? = nil) {
         let early = timing == .clause
         self.init(lowLatencyEnabled: early, language: language, simultaneous: early, speed: speed)
+        self.pace = pace
     }
 
     init(lowLatencyEnabled: Bool = true, language: AppLanguage = .english, simultaneous: Bool = false,
@@ -173,7 +180,7 @@ struct StreamingCommitter {
         let characters = Array(update.text)
         let earlier = priorPartial
         let observations = recentPreviews
-        let evidence = speed.evidence
+        let evidence = (pace?.response(speed, at: update.end) ?? speed).evidence
         if simultaneous {
             if let last = recentPreviews.last, last.end == update.end { recentPreviews.removeLast() }
             if let last = recentPreviews.last, last.end > update.end { recentPreviews.removeAll() }
@@ -216,7 +223,12 @@ struct StreamingCommitter {
                     ?? previousCompletePrefix(at: offset) else { return false }
             return time > max(update.start, committedThrough) && update.end - time >= evidence.sentenceTail
         }
-        let candidates = ClauseBoundary.candidates(in: characters, after: committedCount, language: language, simultaneous: simultaneous)
+        var candidates = ClauseBoundary.candidates(in: characters, after: committedCount, language: language, simultaneous: simultaneous)
+        if simultaneous, language == .english, candidates.isEmpty, sentence == nil,
+           characters.count - committedCount <= 384,
+           let cut = pace?.semanticAdvisor.candidate(String(characters.dropFirst(committedCount))) {
+            candidates.append(committedCount + cut)
+        }
         let clause = candidates.first { offset in
             guard offset < (sentence ?? Int.max),
                   let time = reliableEnd(at: offset, text: characters, boundaries: update.boundaries) ?? previousCompletePrefix(at: offset)
@@ -487,12 +499,62 @@ struct FirstInterpretationTiming: Sendable {
     }
 
     mutating func scheduled(id: UUID, at time: TimeInterval) {
-        guard self.id == id, playbackSeconds == nil, time.isFinite, time - audioEnd >= captionSeconds else { return }
+        guard self.id == id, playbackSeconds == nil, time.isFinite, time >= audioEnd else { return }
         playbackSeconds = time - audioEnd
     }
 }
 
+/// Only timings and opaque in-session IDs. Keep the same source endpoint
+/// for recognition, translation and first audio, including early playback.
+struct ListeningLatency: Sendable {
+    struct Sample: Sendable {
+        let id: UUID
+        let endpoint: Double
+        let commit: Double
+        let began: Double
+        var firstToken: Double?
+        var final: Double?
+        var audio: Double?
+    }
+    private(set) var samples: [Sample] = []
+    var latest: Sample? { samples.last { $0.final != nil || $0.audio != nil } }
+    mutating func begin(_ segment: SpeechSegment, at time: Double) {
+        guard let end = segment.audioEndUptime, end.isFinite, end <= segment.committedAtUptime,
+              segment.committedAtUptime <= time, time.isFinite else { return }
+        samples.append(Sample(id: segment.id, endpoint: end, commit: segment.committedAtUptime, began: time))
+        if samples.count > 60 { samples.removeFirst() }
+    }
+    enum Event { case token, final, audio }
+    mutating func record(_ event: Event, id: UUID, at time: Double) {
+        guard let i = samples.lastIndex(where: { $0.id == id }), time.isFinite, time >= samples[i].began else { return }
+        switch event {
+        case .token: if samples[i].firstToken == nil { samples[i].firstToken = time }
+        case .final: samples[i].final = time
+        case .audio: if samples[i].audio == nil { samples[i].audio = time }
+        }
+    }
+    mutating func discard(_ ids: Set<UUID>) { samples.removeAll { ids.contains($0.id) } }
+    func percentile(_ fraction: Double, audio: Bool) -> Double? {
+        let values = samples.compactMap { sample in
+            (audio ? sample.audio : sample.final).map { $0 - sample.endpoint }
+        }.sorted()
+        guard !values.isEmpty, (0...1).contains(fraction) else { return nil }
+        return values[max(0, Int(ceil(Double(values.count) * fraction)) - 1)]
+    }
+}
+
 struct ProcessingMetrics: Sendable {
+    var latency = ListeningLatency()
+    var streamedLeads = 0
+    var modelBreaks = 0
+    var rejectedNoise = 0
+    var voiceDetector = "基础检测"
+    var reviewedWindows = 0
+    var heldLanguageChanges = 0
+    var incrementalDrafts = 0
+    var accelerating = false
+    var accentCorrections = 0
+    var shortenedForDelay = 0
     var firstModelTextSeconds: Double?
     var streamUpdates = 0
     var synthesisSeconds: Double?

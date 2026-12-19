@@ -41,6 +41,7 @@ actor MultilingualSpeech {
 
     func listen(to fifo: BufferedMicrophoneAudio, fast: Bool, simultaneous: Bool,
                 speed: InterpretationSpeed = .balanced, farField: Bool = false, accentAssist: Bool = false,
+                quality: ListeningQuality = .standard, noiseMode: ListeningNoise = .standard, pace: ListeningPace? = nil,
                 canSplit: @escaping SpeechPreviewWorker.CanSplit = { false },
                 onWindow: @escaping SpeechPreviewWorker.OnWindow = { _ in },
                 receive: @escaping SpeechPreviewWorker.Receive) async throws {
@@ -51,15 +52,19 @@ actor MultilingualSpeech {
         var reader = fifo.makeReader()
         let timing: InterpretationSpeed = simultaneous ? speed : .balanced
         var windower = UtteranceWindower(fast: fast, farField: farField, simultaneous: simultaneous,
-                                         speed: timing, automaticListening: true)
+                                         speed: timing, automaticListening: true,
+                                         quality: quality, noiseMode: noiseMode, pace: pace)
         let worker: SpeechPreviewWorker?
         if case .whisper(let engine) = backend {
-            worker = SpeechPreviewWorker(speed: timing, decodeLive: { clip, hint, context, final in
+            worker = SpeechPreviewWorker(speed: timing, pace: pace, decodeLive: { clip, hint, context, final in
                 guard let evidence = clip.liveEvidence else { return nil }
+                if !final, fifo.detectedNoise(.init(text: "", isFinal: false, start: clip.start, end: clip.end)) {
+                    return nil
+                }
                 let options = WhisperSpeech.LiveOptions(evidence: evidence, continuation: simultaneous ? context : nil,
                                                        accentAssist: accentAssist,
                                                        captureLag: { max(0, fifo.capturedSeconds - clip.end) },
-                                                       speed: timing, canSplit: canSplit)
+                                                       speed: quality.recognition, canSplit: canSplit)
                 guard let result = try await engine.recognize(clip.samples, alignWords: !final,
                                                               previewLanguage: hint, live: options),
                       evidence.acceptsLiveText(result.text, language: result.source) else { return nil }

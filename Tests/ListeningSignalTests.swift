@@ -3,6 +3,64 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class ListeningSignalTests: XCTestCase {
+    func testSileroFiltersOnlyCoveredLowConfidenceAudioAndKeepsUncertainSpeech() {
+        var evidence = SileroEvidence()
+        for i in 0...3 { evidence.append(index: i, probability: 0.02) }
+        XCTAssertTrue(evidence.isNoise(start: 0, end: 1, mode: .standard))
+        XCTAssertFalse(evidence.isNoise(start: 0, end: 1, mode: .off))
+        XCTAssertFalse(evidence.isNoise(start: 0, end: 1.2, mode: .strong))
+        XCTAssertFalse(evidence.isNoise(start: 0.2, end: 0.52, mode: .strong))
+        evidence.append(index: 4, probability: 0.10)
+        XCTAssertFalse(evidence.isNoise(start: 0, end: 1.25, mode: .standard))
+        XCTAssertTrue(evidence.isNoise(start: 0, end: 1.25, mode: .strong))
+        evidence.append(index: 5, probability: 0.95)
+        XCTAssertFalse(evidence.isNoise(start: 0, end: 1.5, mode: .strong))
+    }
+
+    func testSileroDropsStaleEvidenceAcrossMissingChunksAndSessions() {
+        var evidence = SileroEvidence()
+        evidence.append(index: 0, probability: 0)
+        evidence.append(index: 1, probability: .nan)
+        evidence.append(index: 2, probability: 0)
+        XCTAssertFalse(evidence.isNoise(start: 0, end: 0.75, mode: .strong))
+        for i in 3...270 { evidence.append(index: i, probability: 0) }
+        XCTAssertFalse(evidence.isNoise(start: 0, end: 1, mode: .strong))
+        XCTAssertTrue(evidence.isNoise(start: 68, end: 69, mode: .strong))
+        XCTAssertFalse(SileroEvidence().isNoise(start: 68, end: 69, mode: .strong))
+    }
+
+    func testLoudHissCannotLockOutQuietVoicedOnset() {
+        var detector = AdaptiveSpeechDetector()
+        var hiss = HeadsetChannelLevel()
+        var quiet = HeadsetChannelLevel()
+        for index in 0..<320 {
+            hiss.add(index.isMultiple(of: 2) ? 0.09 : -0.09)
+            let phase = 2 * Double.pi * 200 * Double(index) / 16_000
+            quiet.add(Float(0.0015 * (cos(phase) + 0.6 * cos(2 * phase))))
+        }
+        for _ in 0..<60 { _ = detector.noise(hiss, seconds: 0.02, mode: .strong) }
+        XCTAssertFalse(detector.noise(quiet, seconds: 0.02, mode: .strong))
+    }
+
+    func testStationaryBackgroundIsLearnedButChangingSpeechReopensImmediately() {
+        func frame(_ strength: Double) -> HeadsetChannelLevel {
+            var level = HeadsetChannelLevel()
+            for index in 0..<320 {
+                let x = 2 * Double.pi * 200 * Double(index) / 16_000
+                level.add(Float(strength * (cos(x) + 0.6 * cos(2 * x))))
+            }
+            return level
+        }
+        for mode in ListeningNoise.allCases {
+            var detector = AdaptiveSpeechDetector()
+            let motor = frame(0.01)
+            XCTAssertFalse(detector.noise(motor, seconds: 0.02, mode: mode))
+            for _ in 0..<40 { _ = detector.noise(motor, seconds: 0.02, mode: mode) }
+            XCTAssertEqual(detector.noise(motor, seconds: 0.02, mode: mode), mode != .off)
+            XCTAssertFalse(detector.noise(frame(0.015), seconds: 0.02, mode: mode))
+        }
+    }
+
     private var weak: [Float] {
         (0..<320).map { i -> Float in
             switch i % 16 {

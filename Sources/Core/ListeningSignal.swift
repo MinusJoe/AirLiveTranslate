@@ -1,5 +1,33 @@
 import Foundation
 
+/// Time-indexed evidence for an independent recognition stream. Missing
+/// packets, an incomplete final chunk and ambiguous audio all pass through.
+struct SileroEvidence {
+    static let seconds = 4096.0 / 16000
+    private var scores: [Int: Float] = [:]
+    private var newest = -1
+    mutating func append(index: Int, probability: Float) {
+        guard index >= 0, index > newest, (0...1).contains(probability) else { return }
+        if index != newest + 1 { scores.removeAll(keepingCapacity: true) }
+        newest = index
+        scores[index] = probability
+        scores.removeValue(forKey: index - 256)
+    }
+
+    func isNoise(start: Double, end: Double, mode: ListeningNoise) -> Bool {
+        guard mode != .off, start >= 0, end > start, end < 1e9, end - start >= 0.52,
+              end - start <= 30, end <= Double(newest + 1) * Self.seconds + 0.035 else { return false }
+        let lower = Int(start / Self.seconds)
+        let upper = min(newest, Int(ceil(end / Self.seconds)) - 1)
+        guard upper > lower else { return false }
+        let floor: Float = mode == .strong ? 0.17 : 0.065
+        for index in lower...upper {
+            guard let score = scores[index], score < floor else { return false }
+        }
+        return true
+    }
+}
+
 /// Butterworth high-pass for low-frequency rumble before estimating weak speech.
 /// One instance per channel, retained across buffers. No frame look-ahead.
 struct HeadsetHighPass: Sendable {
@@ -9,9 +37,9 @@ struct HeadsetHighPass: Sendable {
     private var x1 = 0.0, x2 = 0.0, y1 = 0.0, y2 = 0.0
     private var primed = false
 
-    init(sampleRate: Double) {
+    init(sampleRate: Double, cutoff: Double = 80) {
         // Keep the corner below most speech fundamentals, including low voices.
-        let k = tan(Double.pi * 80 / max(8_000, sampleRate))
+        let k = tan(Double.pi * cutoff / max(8_000, sampleRate))
         let damping = sqrt(2.0) * k
         b = 1 / (1 + damping + k * k)
         a1 = 2 * (k * k - 1) * b
@@ -53,10 +81,75 @@ struct HeadsetChannelLevel {
     }
 
     var rms: Float { count == 0 ? 0 : Float(sqrt(energy / Double(count))) }
+    var crossingFraction: Float { count > 1 ? Float(crossings) / Float(count - 1) : 0 }
+    func likelyNoise(seconds: Double) -> Bool {
+        guard seconds > 0, rms.isFinite, rms > 0 else { return true }
+        return !inSpeechBand(seconds: seconds) || Double(crossings) < seconds * 120 ||
+            peak <= rms * 1.5 || peak >= rms * 11
+    }
     func inSpeechBand(seconds: Double) -> Bool {
         // The downstream 16 kHz detector requires fewer than 128 sign
         // changes per 20 ms. Apply the equivalent bound at the input rate.
         crossings > 0 && Double(crossings) < seconds * 6_400
+    }
+}
+
+/// Learn stationary backgrounds from the recognition copy. A change of
+/// speech shape or a rise above the floor opens the gate without lookahead.
+struct AdaptiveSpeechDetector: Sendable {
+    private var floor: Float = 0
+    private var reference: Float = 0
+    private var crossing: Float = 0
+    private var steady = 0.0
+    private var hangover = 0.0
+
+    mutating func noise(_ level: HeadsetChannelLevel, seconds: Double, mode: ListeningNoise) -> Bool {
+        guard mode != .off, seconds > 0, seconds.isFinite, level.rms.isFinite else { return false }
+        let power = level.rms
+        let changes = level.crossingFraction
+        let same = abs(power - reference) <= max(0.00001, reference * 0.075)
+            && abs(changes - crossing) < 0.015
+        if same { steady = min(2, steady + seconds) }
+        else { steady = 0; reference = power; crossing = changes }
+        let stationary = steady >= (mode == .strong ? 0.32 : 0.56)
+        let shaped = !level.likelyNoise(seconds: seconds)
+        if !shaped || stationary || power < floor {
+            // Limit learning from impulses. Forget a loud environment quickly.
+            let rate = Float(1 - exp(-seconds / (power < floor ? 0.09 : 0.45)))
+            floor += (min(0.025, power) - floor) * rate
+        }
+        let weak = floor > 0.0001 && power < floor * (mode == .strong ? 1.30 : 1.08)
+        if shaped && !stationary && (!weak || (!same && level.peak > power * 1.6)) {
+            hangover = 0.08
+            return false
+        }
+        hangover = max(0, hangover - seconds)
+        return hangover == 0
+    }
+}
+
+/// Conservative attenuation on the recognition copy only. Preserve onsets
+/// and isolated consonants. A new speech-like frame releases the reduction.
+struct ListeningNoiseEnvelope: Sendable {
+    let mode: ListeningNoise
+    private var duration = 0.0
+    private var gain: Float = 1
+
+    init(mode: ListeningNoise) { self.mode = mode }
+
+    mutating func update(noise: Bool, seconds: Double) -> (start: Float, end: Float) {
+        guard mode != .off, seconds.isFinite, seconds > 0 else { return (1, 1) }
+        let previous = gain
+        duration = noise ? min(1, duration + seconds) : 0
+        if !noise {
+            gain = 1
+            return (max(0.85, previous), 1)
+        }
+        let strong = mode == .strong
+        let floor: Float = strong ? 0.18 : 0.52
+        let target: Float = duration >= (strong ? 0.10 : 0.16) ? floor : 1
+        gain += (target - gain) * Float(1 - exp(-seconds / 0.045))
+        return (previous, gain)
     }
 }
 

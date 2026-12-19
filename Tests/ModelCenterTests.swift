@@ -3,6 +3,13 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class ModelCenterTests: XCTestCase {
+    func testVoiceDetectionIsVisibleAndNeverARequiredLanguageDownload() {
+        XCTAssertTrue(ModelResource.silero.title.contains("Silero"))
+        XCTAssertNotNil(ModelResource.silero.verificationKey)
+        XCTAssertFalse(ModelResource.live(variant: .englishUS, target: .chinese,
+                                          localTranslation: true).contains(.silero))
+    }
+
     @MainActor
     func testAssistantUsesSavedDefaultButHonorsOfflineAndExplicitOptOut() throws {
         let suite = "DuoWave.assistant." + UUID().uuidString

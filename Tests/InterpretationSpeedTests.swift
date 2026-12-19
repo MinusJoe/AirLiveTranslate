@@ -9,6 +9,98 @@ final class InterpretationSpeedTests: XCTestCase {
     private let prefix = "The room is ready"
     private let tail = " but breakfast starts at seven"
 
+    func testLegacySpeedIsReadOnlyOnceWhenRestoringRecognitionQuality() throws {
+        let name = "ListeningMigration." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        defaults.set("accurate", forKey: "live.interpretationSpeed")
+        XCTAssertEqual(ListeningQuality.restored(defaults), .high)
+        defaults.set("fast", forKey: "live.interpretationSpeed")
+        XCTAssertEqual(ListeningQuality.restored(defaults), .high)
+        defaults.removeObject(forKey: ListeningQuality.key)
+        XCTAssertEqual(ListeningQuality.restored(defaults), .standard)
+        defaults.set("accurate", forKey: "live.interpretationSpeed")
+        XCTAssertEqual(ListeningQuality.restored(defaults), .standard)
+    }
+
+    func testAdaptiveCadenceRecoversAndNeverOverridesExplicitTranslationSpeed() {
+        let pace = ListeningPace()
+        let fast = RecognitionUpdate(text: "we are moving quickly right now", isFinal: false, start: 0, end: 1.4)
+        pace.observe(fast, language: .english, pending: 0, audio: 0)
+        XCTAssertEqual(pace.response(.balanced, at: 2), .fast)
+        XCTAssertEqual(pace.response(.accurate, at: 2), .accurate)
+        XCTAssertEqual(pace.response(.balanced, at: 4), .balanced)
+        XCTAssertEqual(pace.response(.fast, at: 4), .fast)
+        let slow = RecognitionUpdate(text: "Welcome", isFinal: true, start: 4, end: 6)
+        pace.observe(slow, language: .english, pending: 2, audio: 0)
+        XCTAssertTrue(pace.accelerated(at: 7))
+        XCTAssertFalse(ListeningPace().accelerated(at: 7))
+        XCTAssertTrue(ListeningSchedule.isRapid("我们现在马上出发", language: .chinese, duration: 1))
+    }
+
+    func testPartialCoalescingKeepsBoundariesCorrectionsAndFinals() {
+        var cadence = SystemPartialCadence()
+        func reading(_ text: String, _ end: Double, final: Bool = false) -> RecognitionUpdate {
+            .init(text: text, isFinal: final, start: 0, end: end)
+        }
+        XCTAssertTrue(cadence.shouldForward(reading("Welcome", 1), accelerated: false))
+        XCTAssertFalse(cadence.shouldForward(reading("Welcome to", 1.06), accelerated: false))
+        XCTAssertTrue(cadence.shouldForward(reading("Welcome to", 1.06), accelerated: true))
+        XCTAssertTrue(cadence.shouldForward(reading("Welcome to Paris,", 1.07), accelerated: false))
+        XCTAssertTrue(cadence.shouldForward(reading("Welcome to London", 1.08), accelerated: false))
+        XCTAssertTrue(cadence.shouldForward(reading("Welcome to London", 1.08, final: true), accelerated: false))
+    }
+
+    func testNoiseEnvelopePreservesOnsetAndRecoversOnSpeech() {
+        for mode in ListeningNoise.allCases {
+            var envelope = ListeningNoiseEnvelope(mode: mode)
+            XCTAssertEqual(envelope.update(noise: true, seconds: 0.02).end, 1)
+            for _ in 0..<30 { _ = envelope.update(noise: true, seconds: 0.02) }
+            let floor: Float = mode == .off ? 1 : mode == .strong ? 0.18 : 0.52
+            XCTAssertEqual(envelope.update(noise: true, seconds: 0.02).end, floor, accuracy: 0.001)
+            let speech = envelope.update(noise: false, seconds: 0.02)
+            XCTAssertGreaterThanOrEqual(speech.start, 0.85)
+            XCTAssertEqual(speech.end, 1)
+        }
+    }
+
+    func testContextRepairNeedsEvidencePreservesOriginalAndRespectsDirection() throws {
+        var prefs = TranslationPreferences()
+        func repair(_ text: String, recent: [String] = [], target: AppLanguage = .chinese) -> String? {
+            ListeningContextRepair.repair(text, source: .english, target: target,
+                                          recent: recent, preferences: prefs)?.text
+        }
+        let heard = "Please ask at the front disk."
+        XCTAssertNil(repair(heard))
+        prefs.scene = .hotel
+        var segment = SpeechSegment(text: heard, start: 0, end: 2)
+        segment.contextCorrection = try XCTUnwrap(repair(heard))
+        XCTAssertEqual(segment.translationInput, "Please ask at the front desk.")
+        XCTAssertEqual(segment.text, heard)
+        XCTAssertNil(repair("Do not ask at the front disk."))
+        XCTAssertNil(repair("Please ask at front disk 17."))
+        prefs.terms = [.init(from: .english, to: .chinese, term: "Valencia", equivalent: "瓦伦西亚")]
+        XCTAssertNil(repair("Visit Balencia"))
+        XCTAssertEqual(repair("Visit Balencia", recent: ["In Valencia"]), "Visit Valencia")
+        XCTAssertNil(repair("Visit Balencia", recent: ["In Valencia"], target: .japanese))
+        prefs.usesContext = false
+        XCTAssertNil(repair(heard))
+    }
+
+    func testCatchUpOnlyShortensUnprotectedSpeechUnderPressure() {
+        let message = "Basically, the room is ready."
+        func spoken(_ original: String, _ backlog: Double) -> String {
+            SimultaneousPlayback.catchUpText(message, original: original, backlog: backlog)
+        }
+        XCTAssertEqual(spoken("The room is ready.", 1), message)
+        XCTAssertEqual(spoken("The room is ready.", 4), "the room is ready.")
+        for original in ["Gate 12", "It is not ready.", "Is the room ready?"] {
+            XCTAssertEqual(spoken(original, 8), message)
+        }
+        let protected = "Basically, use gate 12."
+        XCTAssertEqual(SimultaneousPlayback.catchUpText(protected, original: message, backlog: 9), protected)
+    }
+
     private func clip(_ seconds: Double) -> TimedSpeechClip {
         let frames = Int((seconds * 16_000).rounded())
         return TimedSpeechClip(samples: [Float](repeating: 0.1, count: frames), endFrame: Int64(frames))
@@ -202,6 +294,23 @@ final class InterpretationSpeedTests: XCTestCase {
     }
 
     #if os(iOS)
+    @MainActor
+    func testHighQualityAndFastTranslationPersistTogether() throws {
+        let name = "ListeningControls." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let model = TranslationViewModel(defaults: defaults)
+        model.selectRecognitionQuality(.high)
+        model.selectInterpretationSpeed(.fast)
+        model.selectNoiseFilter(.strong)
+        let restored = TranslationViewModel(defaults: defaults)
+        XCTAssertEqual(restored.recognitionQuality, .high)
+        XCTAssertEqual(restored.interpretationSpeed, .fast)
+        XCTAssertEqual(restored.noiseFilter, .strong)
+        XCTAssertFalse(SpeechRecognizer.reportingOptions(lowLatency: true, speed: restored.recognitionQuality.recognition)
+            .contains(.fastResults))
+    }
+
     @MainActor
     func testFixedLocaleReportingAndPreferencePersistenceDoNotChangePlaybackOrOrdinaryPreference() throws {
         let name = "InterpretationSpeed." + UUID().uuidString

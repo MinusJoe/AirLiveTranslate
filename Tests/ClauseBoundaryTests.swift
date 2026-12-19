@@ -2,6 +2,35 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class ClauseBoundaryTests: XCTestCase {
+    func testContinuousExplanationKeepsConnectorAndTranslatesOnlyNewWords() {
+        let head = "I think we should change the meeting schedule"
+        let reason = "because the client won't be available until next Friday"
+        let text = head + " " + reason
+        let boundary = TextAudioBoundary(characterOffset: head.count, audioEnd: 2)
+        var engine = StreamingCommitter(timing: .clause, language: .english, speed: .fast)
+        let pass = RecognitionUpdate(text: head, isFinal: false, start: 0, end: 2.05, boundaries: [boundary])
+        XCTAssertTrue(engine.process(pass, now: 2.05).segments.isEmpty)
+        let next = RecognitionUpdate(text: text, isFinal: false, start: 0, end: 4, boundaries: [boundary])
+        let early = engine.process(next, now: 4)
+        XCTAssertEqual(early.segments.map(\.segment.text), [head])
+        let final = engine.process(.init(text: text, isFinal: true, start: 0, end: 5), now: 5)
+        XCTAssertEqual(final.confirmedIDs, early.segments.map(\.segment.id))
+        XCTAssertEqual(final.segments.map(\.segment.text), [reason])
+    }
+
+    func testCausalSplitRequiresClosedActionAndFollowingPredicate() {
+        for text in ["We should change the meeting schedule because the client",
+                     "If we confirm the booking because the client is late",
+                     "We cannot change the meeting because the client is late",
+                     "We should take the train and a taxi"] {
+            XCTAssertTrue(ClauseBoundary.candidates(in: Array(text), after: 0, language: .english,
+                                                    simultaneous: true).isEmpty, text)
+        }
+        let left = "酒店已经确认了"
+        XCTAssertEqual(ClauseBoundary.candidates(in: Array(left + "接下来我们办理入住"), after: 0,
+                                                 language: .chinese, simultaneous: true), [left.count])
+    }
+
     func testStableEnglishCommaPrecedesTheNextVerbAndFinalDoesNotRepeatIt() throws {
         let left = "Your room is ready"
         var early = StreamingCommitter(timing: .clause, language: .english, speed: .balanced)

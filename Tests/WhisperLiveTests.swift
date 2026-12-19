@@ -128,6 +128,17 @@ final class WhisperLiveTests: XCTestCase {
         XCTAssertNil(partial.removeBorrowedPrefix(from: text("room key", words: words), words: words))
     }
 
+    func testHighQualityReviewsAWeakSpanOnlyWithinTheTimeBudget() {
+        func allows(_ speed: InterpretationSpeed, _ lag: Double) -> Bool {
+            WhisperLivePolicy.mayRefine(text: "Please hold my bags", average: -0.31,
+                                        language: .english, duration: 2, elapsed: 0.2,
+                                        captureLag: lag, speed: speed, weakest: -0.76)
+        }
+        XCTAssertTrue(allows(.accurate, 0.1))
+        XCTAssertFalse(allows(.balanced, 0.1))
+        XCTAssertFalse(allows(.accurate, 0.8))
+    }
+
     func testRefinementRequiresTimeAndNeverSubstitutesNumbersOrNegation() {
         func allowed(_ value: String, elapsed: Double = 0.1, lag: Double = 0.1, confidence: Float = -0.8) -> Bool {
             WhisperLivePolicy.mayRefine(text: value, average: confidence, language: .english, duration: 2,

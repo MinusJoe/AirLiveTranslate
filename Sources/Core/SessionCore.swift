@@ -235,6 +235,8 @@ struct SpeechSegment: Identifiable, Equatable, Sendable {
     let committedAtUptime: TimeInterval
     var audioEndUptime: TimeInterval?
     var localTranslation: String?
+    var contextCorrection: String?
+    var translationInput: String { contextCorrection ?? text }
 
     var sourceLanguage: AppLanguage?
     var targetLanguage: AppLanguage?

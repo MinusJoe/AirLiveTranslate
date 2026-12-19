@@ -83,6 +83,7 @@ actor WhisperSpeech {
     private struct DecodePass {
         let hypothesis: TimedHypothesis
         let average: Float
+        let weakest: Float
         let words: [TimedWord]
         let usedFallback: Bool
     }
@@ -119,7 +120,7 @@ actor WhisperSpeech {
         let average = segments.reduce(Float(0)) { $0 + $1.avgLogprob } / Float(segments.count)
         let value = TimedHypothesis(text: text, source: source, boundaries: boundaries,
                                     nextLanguageHint: average >= -0.8 ? hint : nil)
-        return DecodePass(hypothesis: value, average: average, words: words,
+        return DecodePass(hypothesis: value, average: average, weakest: segments.map(\.avgLogprob).min() ?? average, words: words,
                           usedFallback: segments.contains { $0.temperature > 0 })
     }
 
@@ -220,14 +221,18 @@ actor WhisperSpeech {
                WhisperLivePolicy.mayRefine(text: first.hypothesis.text, average: first.average, language: source,
                                             duration: Double(samples.count) / 16_000,
                                             elapsed: ProcessInfo.processInfo.systemUptime - started,
-                                            captureLag: live.captureLag(), speed: live.speed) {
+                                            captureLag: live.captureLag(), speed: live.speed, weakest: first.weakest) {
                 let retry = try? await decode(samples, tag: tag, source: source, hint: nil,
                                               timed: false, live: true, fallbacks: 0, temperature: 0.20, evidence: evidence)
                 try Task.checkCancellation()
-                if let retry, WhisperLivePolicy.preferRetry(original: first.hypothesis.text, average: first.average,
+                var reviewed = first.hypothesis
+                if let retry, retry.weakest >= first.weakest,
+                   WhisperLivePolicy.preferRetry(original: first.hypothesis.text, average: first.average,
                                                             retry: retry.hypothesis.text, retryAverage: retry.average) {
-                    return retry.hypothesis
+                    reviewed = retry.hypothesis
                 }
+                reviewed.reviewed = true
+                return reviewed
             }
             return first.hypothesis
         }

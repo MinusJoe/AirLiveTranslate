@@ -124,6 +124,7 @@ struct TimedSpeechClip: Sendable {
     let endFrame: Int64
     var dialogue: DialogueRecognition? = nil
     var liveEvidence: DialogueSpeechEvidence? = nil
+    var windowLimit: Int? = nil
     var start: Double { Double(endFrame - Int64(samples.count)) / 16_000 }
     var end: Double { Double(endFrame) / 16_000 }
 }
@@ -165,6 +166,10 @@ struct UtteranceWindower {
     private let farField: Bool
     private let simultaneous: Bool
     private let speed: InterpretationSpeed
+    private let quality: ListeningQuality?
+    private let noiseMode: ListeningNoise?
+    private let pace: ListeningPace?
+    private var windowSpeed: InterpretationSpeed
     private var gate = HeadsetGate()
     private let dialogueControl: DialogueRecognitionControl?
     private let automaticListening: Bool
@@ -175,26 +180,31 @@ struct UtteranceWindower {
 
     init(enrollment: Bool = false, fast: Bool = false, farField: Bool = false, simultaneous: Bool = false,
          speed: InterpretationSpeed = .balanced, dialogue: DialogueRecognitionControl? = nil,
-         automaticListening: Bool = false) {
+         automaticListening: Bool = false, quality: ListeningQuality? = nil,
+         noiseMode: ListeningNoise? = nil, pace: ListeningPace? = nil) {
         self.enrollment = enrollment
         self.fast = fast
         self.farField = !enrollment && farField
         self.simultaneous = !enrollment && simultaneous
         self.speed = speed
+        self.quality = quality
+        self.noiseMode = noiseMode
+        self.pace = pace
+        self.windowSpeed = quality?.recognition ?? speed
         self.dialogueControl = enrollment || simultaneous ? nil : dialogue
         self.automaticListening = automaticListening && !enrollment && dialogue == nil
     }
 
     var maximumSeconds: Int {
         if let activeDialogue { return activeDialogue.window.seconds }
-        if simultaneous { return speed.window.limitSeconds }
+        if simultaneous { return windowSpeed.window.limitSeconds }
         return enrollment ? 9 : fast ? 4 : 7
     }
 
     private var quietLimit: Int {
         if let activeDialogue { return activeDialogue.window.pause }
         guard simultaneous else { return enrollment ? 50 : fast ? 15 : 23 }
-        let plan = speed.window
+        let plan = windowSpeed.window
         return audio.count >= (plan.limitSeconds - 1) * 16_000 ? plan.breathFrames : plan.quietFrames
     }
 
@@ -205,9 +215,11 @@ struct UtteranceWindower {
     }
 
     private func liveClip(allowShortTail: Bool) -> TimedSpeechClip? {
-        guard let evidence = frameGate.liveEvidence(speed: speed, voiced: voicedFrames,
-                                                    continuation: allowShortTail && followsHardCut) else { return nil }
-        return TimedSpeechClip(samples: audio, endFrame: processedFrames, liveEvidence: evidence)
+        guard let evidence = frameGate.liveEvidence(speed: noiseMode?.gate ?? speed, voiced: voicedFrames,
+                                                    continuation: allowShortTail && followsHardCut,
+                                                    quality: quality) else { return nil }
+        return TimedSpeechClip(samples: audio, endFrame: processedFrames, liveEvidence: evidence,
+                               windowLimit: maximumSeconds)
     }
 
     mutating func append(_ samples: [Float]) -> [[Float]] {
@@ -243,7 +255,15 @@ struct UtteranceWindower {
                 if lead.count > 8 { lead.removeFirst() }
                 continue
             }
-            if audio.isEmpty { audio = lead.flatMap { $0 }; lead.removeAll(keepingCapacity: true) }
+            if audio.isEmpty {
+                // Freeze segmentation until the end of this utterance. Never
+                // reduce the decoder's acceptance thresholds to catch up.
+                if automaticListening, simultaneous, let quality {
+                    let ahead = pace?.accelerated(at: Double(processedFrames) / 16_000) == true
+                    windowSpeed = ahead ? (quality == .high ? .balanced : .fast) : quality.recognition
+                }
+                audio = lead.flatMap { $0 }; lead.removeAll(keepingCapacity: true)
+            }
             audio.append(contentsOf: frame)
             if voiced { voicedFrames += 1; quietFrames = 0 } else { quietFrames += 1 }
             // Prefer a real breath just before the cap over cutting mid-word.

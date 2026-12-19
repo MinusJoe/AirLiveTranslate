@@ -20,6 +20,37 @@ final class DialogueRecognitionTests: XCTestCase {
         }
     }
 
+    func testHighConfidenceIsIndependentOfTranslationAndAdaptiveWindowLength() throws {
+        let pace = ListeningPace()
+        pace.observe(.init(text: "Welcome", isFinal: true, start: 0, end: 1), language: .english,
+                     pending: 0, audio: 4)
+        for speed in InterpretationSpeed.allCases {
+            var window = UtteranceWindower(simultaneous: true, speed: speed, automaticListening: true,
+                                           quality: .high, noiseMode: .standard, pace: pace)
+            XCTAssertEqual(window.maximumSeconds, 5)
+            XCTAssertTrue(window.appendTimed(harmonicFrames(18)).isEmpty)
+            let evidence = try XCTUnwrap(window.partialClip?.liveEvidence)
+            XCTAssertEqual(evidence.speed, .accurate)
+            XCTAssertFalse(evidence.acceptsLanguage(0.83))
+            XCTAssertEqual(window.maximumSeconds, 4)
+            let clip = try XCTUnwrap(window.appendTimed(harmonicFrames(190)).first)
+            XCTAssertEqual(clip.windowLimit, 4)
+            XCTAssertEqual(clip.samples.count, 64_000)
+            XCTAssertEqual(window.maximumSeconds, 5)
+        }
+    }
+
+    func testNoiseStrengthControlsShortOnsetsWithoutChangingLanguageChecks() {
+        for filter in ListeningNoise.allCases {
+            var window = UtteranceWindower(simultaneous: true, speed: .fast, automaticListening: true,
+                                           quality: .high, noiseMode: filter)
+            _ = window.appendTimed(harmonicFrames(8))
+            let evidence = window.finishTimed()?.liveEvidence
+            if filter == .strong { XCTAssertNil(evidence) }
+            else { XCTAssertEqual(evidence?.speed, .accurate) }
+        }
+    }
+
     func testNoiseFramesDoNotOpenTextWindowsOnEitherInput() {
         let clicks = (0..<40).flatMap { index -> [Float] in
             index.isMultiple(of: 3) ? harmonicFrames(1) : silence

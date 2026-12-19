@@ -141,6 +141,7 @@ final class TravelPreparation: ObservableObject {
                         case .whisper(let preset): _ = try await library.loadWorldSpeech(preset)
                         case .multilingual: _ = try await library.loadMultilingual()
                         case .speakers: _ = try await library.loadSpeakers()
+                        case .silero: _ = try await library.loadVoiceDetector()
                         case .speech(let variant): try await library.installSpeech(variant)
                         }
                     } catch is CancellationError { throw CancellationError() }

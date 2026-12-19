@@ -178,7 +178,8 @@ struct DialogueFrameGate {
     /// on periodic frames themselves, not just a transient beside a steady hum.
     /// These counters only increase in strength within a window, so any
     /// published preview will also have a final to confirm or revoke it.
-    func liveEvidence(speed: InterpretationSpeed, voiced: Int, continuation: Bool) -> DialogueSpeechEvidence? {
+    func liveEvidence(speed: InterpretationSpeed, voiced: Int, continuation: Bool,
+                      quality: ListeningQuality? = nil) -> DialogueSpeechEvidence? {
         let policy = DialogueRecognition(speed: speed)
         let tail = continuation && voiced < policy.window.voiced
         let required = tail ? 3 : policy.window.voiced
@@ -192,7 +193,7 @@ struct DialogueFrameGate {
         guard voiced >= required, longest >= minRun, hasPair,
               periodicFrames >= max(3, required / 2), shapedPeriodic >= (tail ? 1 : 2),
               periodicHigh > periodicLow * variation, hasModulation || tail else { return nil }
-        return DialogueSpeechEvidence(speed: speed, seconds: Double(voiced) * 0.020)
+        return DialogueSpeechEvidence(speed: quality?.recognition ?? speed, seconds: Double(voiced) * 0.020)
     }
 
     func accepts(_ policy: DialogueRecognition, voiced: Int) -> Bool {
