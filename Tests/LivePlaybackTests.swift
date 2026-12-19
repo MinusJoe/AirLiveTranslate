@@ -69,6 +69,8 @@ final class LivePlaybackTests: XCTestCase {
         caption.translated = full
         caption.status = .briefed
         XCTAssertEqual(ReadingLine(caption: caption)?.note, "AI 精简播报")
+        caption.note = "智能追赶，字幕和重播保留完整译文。"
+        XCTAssertEqual(ReadingLine(caption: caption)?.note, caption.note)
         XCTAssertEqual(ReadingLine(caption: caption)?.text, full)
         XCTAssertTrue(ReplayPolicy.needsCatchUp(caption))
         XCTAssertEqual(ReplayPlan.make(from: [caption]).items.first?.text, full)

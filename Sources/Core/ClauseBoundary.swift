@@ -190,7 +190,10 @@ enum ClauseBoundary {
             }
         }
         let range = NSRange(text.startIndex..., in: text)
-        for match in restarts.flatMap({ $0.matches(in: text, range: range) }) {
+        let hits = restarts.flatMap { rule in
+            rule.matches(in: text, range: range).map { (rule, $0) }
+        }
+        for (rule, match) in hits {
             guard let range = Range(match.range, in: text) else { continue }
             let left = text[..<range.lowerBound]
             // Keep separators on the draft side: punctuation insertion at the cut
@@ -206,7 +209,7 @@ enum ClauseBoundary {
                 let hasSeparator = left[cut...].contains { ",;".contains($0) }
                 let greeting = simultaneous && hasSeparator && matches(englishWelcome, clause)
                 let action = simultaneous && matches(actionObject, clause) && !WhisperLivePolicy.sensitive(clause)
-                let reason = simultaneous && matches(explanation, String(text[range]))
+                let reason = rule === explanation
                 if reason && !(action || matches(englishStandaloneEnd, clause)) { continue }
                 guard words.count >= 3, matches(englishPredicate, clause) || matches(englishPresentObject, clause)
                         || standaloneThat || greeting || action || (simultaneous && matches(englishTopicRestart, clause)),
@@ -217,7 +220,7 @@ enum ClauseBoundary {
                 let explicit = ["and", "but", "so", "then", "however", "meanwhile", "whereas"].contains(String(marker ?? ""))
                 guard explicit || hasSeparator || action || matches(englishStandaloneEnd, clause) else { continue }
             case .chinese:
-                if matches(chineseExplanation, String(text[range])) || matches(chineseNextAction, String(text[range])) {
+                if rule === chineseExplanation || rule === chineseNextAction {
                     guard !WhisperLivePolicy.sensitive(clause), matches(chineseStandaloneEnd, clause) else { continue }
                 }
                 guard !matches(chineseDependent, clause),

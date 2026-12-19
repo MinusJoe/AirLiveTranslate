@@ -19,6 +19,11 @@ final class ClauseBoundaryTests: XCTestCase {
     }
 
     func testCausalSplitRequiresClosedActionAndFollowingPredicate() {
+        let ordinary = "我们已经完成了第一轮测试"
+        for simultaneous in [false, true] {
+            XCTAssertEqual(ClauseBoundary.candidates(in: Array(ordinary + "然后我们可以开始"), after: 0,
+                                                     language: .chinese, simultaneous: simultaneous), [ordinary.count])
+        }
         for text in ["We should change the meeting schedule because the client",
                      "If we confirm the booking because the client is late",
                      "We cannot change the meeting because the client is late",
