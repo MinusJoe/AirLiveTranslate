@@ -2,6 +2,8 @@
 
 VoxTranslate is an iPhone app for live speech translation, bilingual conversations and travel. Releases through 0.1.25 (Build 33) use the name DuoWave. The app keeps its existing bundle identifiers, saved data and update feed.
 
+**VoxTranslate 0.1.27** opens the assistant at full height and defaults to English-to-Chinese listening on fresh installs. Choose clause-first or sentence-first timing without switching translation providers. Stable English clauses can be translated at a comma while the speaker continues.
+
 **VoxTranslate 0.1.26** filters non-speech before multilingual previews and checks language and decoding confidence before translation. The taller assistant supports TingTing and Ink icons, searchable local history, editing a question into a new conversation and local travel calculations. Review expense, map and reminder drafts before taking action.
 
 **DuoWave 0.1.25** adds conversation Live Activities and Dynamic Island updates, speaker focus, transcript corrections, follow-up suggestions and a floating AI assistant. Drag the assistant to either edge or turn it off in Settings. It uses the existing assistant model and only receives selected text when you send a question.
@@ -29,13 +31,13 @@ Nearby conversations pair two iPhones using a QR code. Each device recognizes sp
 
 底部有「听译」「翻译」「工具」「模型」四页。记录、收藏和复习在「工具」右上角。「拍照换算」可识别价签，点「AI 分析」可按原文核对商品、税费和优惠条件。「旅行记账」支持扫小票核对后入账。打车地址卡和紧急求助卡支持大字离线展示。文字、图片框选、文档、音视频、跨 App 分享、同传策略、回听和对话建议的用法与限制见 [翻译工具与复测指南](docs/TRANSLATION_TOOLS.md)。
 
-首页只保留「听译」和「面对面」。新安装默认「自动识别 → 中文」和「均衡同传」。点听译方式可选常规听译、极速同传、均衡同传或准确同传。原来单独设定的语向和模型继续沿用。同传会在讲话继续时，把连续识别中已稳定的句子或分句送译，再按顺序播到耳机。固定语种使用系统的中间识别结果。自动语种用所选 Whisper 模型对当前音频窗口做增量复核，积压时优先处理完整窗口。语种或文本修订会撤回待播旧句，已开始播出的旧译文在字幕中更正。普通听译的「快速响应」偏好独立保存。
+Listening defaults to fixed English → Chinese and clause-first timing with balanced responsiveness. Explicitly saved language choices are preserved. Use the timing menu on the listening screen or Settings → Listening and Replay. Clause-first timing sends stable phrases early, including suitable English comma boundaries. Sentence-first timing waits for a recognizer final. Pauses and maximum window lengths can still divide a long sentence.
 
 同传使用本机翻译或混合模式时，固定语种和自动识别都能显示「预译 · 可能修订」。这段文字只供即时阅读，原文变化时会更新。耳机等分句稳定后才播，未确认的预译不会写入纪要。若语种尚未确定、讲话很短或设备繁忙，可能直接显示定稿。
 
 「模型」默认打开「模型服务」。点「添加提供商」，选 DeepSeek、Kimi 或 Kimi 国际版，填入该站点的 API Key，再点「设为默认」。也可选「自定义」填写 HTTPS 地址、协议和模型 ID。点「试译一句」只发送固定例句和翻译指令，结果只用于核对本次连接，不会带上字幕、术语或会议记录。
 
-「仅保存」不会切换服务。「设为默认」会保留按用途单独选择的模型。实时听译、面对面对话、会议总结可分别跟随默认或单独选择。同传、文字、图片、文档、音视频和实时相机可以沿用实时听译，也可以选择自己的模型。模型中心单列「当前同传」，旅行离线模式、同传本机极速和工具页仅本机的限制优先。
+Both timing choices use the same listening provider, translation style and playback settings. Changing timing never selects a new provider. The active legacy profile is retained when upgrading. The model center also manages the base translation profile used by other tools.
 
 「设置 → 听译与回听」可选择本机极速、模型流式或本机预译 + 模型校正。实时听译、同传、面对面的连续发言和文字翻译均支持 Responses 或 Chat Completions 流式译文。只有完整译句可以进入纪要、补听或耳机。弱网时可自动尝试已安装的本机语言包，20 秒后用下一条新内容尝试恢复服务。模型持续失败且没有本机结果时，同传保留原文。
 

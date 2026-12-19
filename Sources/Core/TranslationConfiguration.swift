@@ -8,8 +8,8 @@ enum TranslationTool: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var title: String {
         switch self {
-        case .live: "实时听译"
-        case .simultaneous: "同声传译"
+        case .live: "基础翻译"
+        case .simultaneous: "听译"
         case .dialogue: "面对面对话"
         case .text: "文字翻译"
         case .image: "图片与截图"

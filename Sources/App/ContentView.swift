@@ -24,7 +24,7 @@ private enum AirLiveSection: Hashable {
 /// The connection contains a Keychain reference, never a copied credential.
 private struct ListeningStart: Equatable {
     let input: LiveAudioInput
-    let mode: InterpretationMode
+    let mode: ListeningTiming
     let languageKey: String
     let profile: TranslationProfile
 }
@@ -425,12 +425,10 @@ struct ContentView: View {
 
     private var styleChoice: some View {
         Menu {
-            Picker("听译方式", selection: Binding(get: { model.listeningStyle }, set: model.selectListeningStyle)) {
-                ForEach(ListeningStyle.allCases) { style in Text(style.title).tag(style) }
-            }
+            ListeningTimingControls(model: model)
         } label: {
             HStack(spacing: 5) {
-                Text(model.listeningStyle.title)
+                Text(model.listeningTiming.title)
                 if model.canConfigure { Image(systemName: "chevron.down").font(.caption2) }
             }
             .font(.footnote.weight(.medium)).foregroundStyle(AudioTheme.accent)
@@ -439,8 +437,8 @@ struct ContentView: View {
             .frame(minHeight: AudioTheme.touchTarget).contentShape(Capsule())
         }
         .disabled(!model.canConfigure)
-        .accessibilityLabel("听译方式").accessibilityValue(model.listeningStyle.title)
-        .accessibilityHint(model.listeningStyle.hint)
+        .accessibilityLabel("翻译时机").accessibilityValue(model.listeningTiming.title)
+        .accessibilityHint(model.listeningTiming.hint)
     }
 
     private var emptyTitle: String {
@@ -754,7 +752,7 @@ struct ContentView: View {
     }
 
     private var currentStart: ListeningStart {
-        ListeningStart(input: model.liveInput, mode: model.interpretationMode,
+        ListeningStart(input: model.liveInput, mode: model.listeningTiming,
                        languageKey: model.languageKey, profile: model.liveProfile)
     }
 

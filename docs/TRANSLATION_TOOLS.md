@@ -4,7 +4,7 @@ This guide covers VoxTranslate, previously named DuoWave through build 33. Verif
 
 ## 本地开发版的听译方向
 
-首页点「自动识别 → 中文」可切换方向。已保存固定原文的用户先点「原文」改成自动识别。点「我的语言」选择一侧，再点「译成」下的语种选择另一侧。已开始听译时先暂停。
+The default direction is English → Chinese. Tap the direction in Listening to choose another fixed language or automatic recognition. The app preserves explicit choices on relaunch. Pause capture before changing direction or timing.
 
 | 选择 | 听到中文 | 听到英语 | 听到日语 |
 | --- | --- | --- | --- |
@@ -13,13 +13,13 @@ This guide covers VoxTranslate, previously named DuoWave through build 33. Verif
 | 中文 ⇄ 日语 | 译成日语 | 译成日语 | 译成中文 |
 | 韩语 ⇄ 日语 | 译成日语 | 译成日语 | 译成韩语 |
 
-切换听译方式不覆盖两种方式原有的服务设置。使用本机翻译时，可在模型中心检查双向语言包。语种不确定的片段不送译。场景提供常用中英短句、问题建议和模型上下文，不能替代翻译语言包。
+Use Settings → Listening and Replay to choose clause-first or sentence-first translation, a single translation service and playback behavior. Clause-first mode offers Fast, Balanced and Accurate responsiveness. Sentence-first mode waits for final recognition, including forced endpoints in continuous audio. Only clause-first mode shows provisional translation drafts.
 
 ## 从哪里开始
 
 | 入口 | 可以做什么 |
 | --- | --- |
-| 听译 | 常规听译和三档同传共用入口。点语向选择识别方式、目标语言和场景。切换底部页面可继续收音。 |
+| 听译 | Select translation timing, direction and scene. Audio capture continues when switching tabs. |
 | 翻译 | 粘贴、输入、自动判别语言、交换方向、朗读、复制、分享、回译。下方一排提供拍照、图片、文档和更多。输入时收起工具栏，关闭键盘后恢复。 |
 | 工具 | 拍照换算、旅行记账、打车地址卡、紧急求助卡、旅行包、汇率、分账、时差和单位换算。 |
 | 工具 → 记录 | 搜索原文、译文或例句，收藏、删除、复习。会议纪要可主动收藏到这里。 |
@@ -116,7 +116,7 @@ The history preference also controls automatic face-to-face saving. The app stor
    | [Kimi 国际版](https://platform.kimi.ai/docs/get-your-api-key) | api.moonshot.ai | `kimi-k3.1-pro` |
 
    DeepSeek 默认关闭思考，Kimi K3 默认选择低推理强度。切换站点后需重新填 Key。语音和声纹继续由本机处理，离线翻译包与关键词提示不需要在线模型。
-2. 「仅保存」可添加备用服务。「设为默认」只更新跟随默认的用途。「按用途设置」保留对话、总结、实时听译和各工具单独指定的服务或本机选择。同传、文字、图片与截图、文档、音视频、实时相机仍可沿用实时听译。只有确认「恢复默认」才重置单独分配，保留原有风格。
+2. Saving a provider leaves assignments unchanged. A default applies only to uses that follow it. Change the listening model directly in listening settings or the model center.
 3. 选中服务后，在模型菜单的「风格」里选择标准、直译、自然、商务、口语或自定义指令。指令最多 500 字，随文字交给选定服务。不要填写密码、密钥或隐私信息。切换到纯本机后不会发送指令。「翻译 → 翻译偏好 → 翻译页只用本机翻译」优先于翻译页的所有在线配置。
 4. 同传选「本机极速」时，已配置的提供商不会收到同传内容。需要本机预译或降级时，在「模型 → 本机资源」准备目标语言包。自动降级默认开启，可在「模型服务」关闭。网络失败、限流或服务过慢时仅尝试可用的本机翻译。成功切换后，冷却约 20 秒再用后续内容探测服务。没有语言包时不因首字慢而提前断流，仍受任务总时限约束。模型拒绝、凭证错误与主动取消不会被当作临时网络故障。
 5. 图片、文档和音视频以整段结果更新。切换语言或模型时，图片与文档只恢复相同配置的分段结果。音视频可复用转写，切换翻译配置后先保留旧字幕，整批完成时再替换。补译会跳过不支持的语言和本次缺包的语对，继续处理后面的字幕。取消任务或服务失败会结束本次批量请求。
@@ -124,7 +124,7 @@ The history preference also controls automatic face-to-face saving. The app stor
 
 ### 同传调度与网络异常
 
-「智能追赶」和「AI 精简同传」会根据短语语速、积压和等待时长调整在线模型的首字和中途停顿等待时间。完整翻译保持原来的等待策略。关闭自动切换后，等待仍受总时限限制。普通实时听译与同传单次在线请求总预算为 12 秒，长文字工具保留自己的时限。
+「智能追赶」和「AI 精简播报」会根据短语语速、积压和等待时长调整在线模型的首字和中途停顿等待时间。完整翻译保持原来的等待策略。关闭自动切换后，等待仍受总时限限制。普通实时听译与同传单次在线请求总预算为 12 秒，长文字工具保留自己的时限。
 
 混合模式在本机已得到完整结果时才会因模型慢而中止在线请求。如果开启自动降级，短暂网络故障后有本机结果时将使用它。缺少语言包时保留原文，后续新句继续请求。在线服务明确拒绝凭证、权限或服务地址时，停止本次会话向该端点发请求。修正后需重新开始。不会自动重传以前失败的片段。
 
@@ -184,10 +184,10 @@ The history preference also controls automatic face-to-face saving. The app stor
 
 ### 听译与回听
 
-- 在「设置 → 听译与回听」选择完整翻译、智能追赶或 AI 精简同传。完整模式增加等待容量，持续积压时仍可能有未播条目。智能模式在积压时收短停顿和重复。AI 模式需要在同传使用在线翻译时额外开启「在线精简」。只把译文发送给当前同传模型选择原有整句，可能额外计费。切换不同服务需重新启用。字幕和补听保留全文。
+- 在「设置 → 听译与回听」选择完整翻译、智能追赶或 AI 精简播报。完整模式增加等待容量，持续积压时仍可能有未播条目。智能模式在积压时收短停顿和重复。AI 模式需要在同传使用在线翻译时额外开启「在线精简」。只把译文发送给当前同传模型选择原有整句，可能额外计费。切换不同服务需重新启用。字幕和补听保留全文。
 - 精简只处理适用的多句内容。金额、否定、时限等敏感语句，模型不可用或超时，均优先播全文。
 - 原声默认关闭。征得同意后，在开始听译前开启「本次会话缓存原声」。只保留从 App 手动开启的麦克风听译最近 3 分钟，锁屏时也会随当前会话继续。控制中心、快捷指令、其他 App 音频和面对面对话不进入这份缓存。
-- 「设置 → 听译与回听」可选极速、均衡或准确。暂停后更改，下一次同传生效。普通听译、面对面对话、播报策略和回听倍速独立保存。
+- While paused, choose clause-first timing and set the desired responsiveness. Face-to-face recognition and replay speed remain independent.
 - 长按字幕或点耳机图标，可听原声、完整译音或逐句交替，选择 0.75×、1×、1.25×。实时听译和同传进行时，补听只接管耳机播放，收音与字幕继续。结束后或点「回到实时」时，恢复尚未发声且可在约 3 秒窗口内接续的译音。来不及播的内容保留为字幕，可以再补听。
 - 暂停状态下回听不会开启收音。耳机路由中断会停止补听。原声缓存过期时，交替回听会跳过相应条目。退出会话、关闭缓存或清空字幕会清除原声。控制中心和其他 App 音频来源只支持回听译音。
 

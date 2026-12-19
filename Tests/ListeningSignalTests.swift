@@ -142,7 +142,7 @@ final class ListeningSignalTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = TranslationViewModel(defaults: defaults)
-        model.selectInterpretationMode(.simultaneous)
+        model.selectTiming(.clause)
         XCTAssertEqual(model.effectiveTranslationMode, .local)
         XCTAssertTrue(model.enhanceHeadset)
         XCTAssertTrue(model.accentAssist)
@@ -157,9 +157,9 @@ final class ListeningSignalTests: XCTestCase {
         XCTAssertNil(restored.liveConnection)
         XCTAssertFalse(restored.enhanceHeadset)
         XCTAssertFalse(restored.accentAssist)
-        restored.selectInterpretationMode(.live)
-        XCTAssertNotNil(restored.liveConnection)
-        restored.selectInterpretationMode(.simultaneous)
+        restored.selectTiming(.sentence)
+        XCTAssertNil(restored.liveConnection)
+        restored.selectTiming(.clause)
         restored.selectTranslationMode(.hybrid)
         XCTAssertEqual(restored.liveConnection?.model, "fast")
     }

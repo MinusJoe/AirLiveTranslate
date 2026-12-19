@@ -209,14 +209,14 @@ final class InterpretationSpeedTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: name) }
         let model = TranslationViewModel(defaults: defaults)
         XCTAssertEqual(model.interpretationSpeed, .balanced)
-        model.lowLatencyEnabled = false
+        model.selectTiming(.sentence)
         model.playbackStrategy = .complete
         for speed in InterpretationSpeed.allCases {
             model.selectInterpretationSpeed(speed)
             let fresh = TranslationViewModel(defaults: defaults)
             XCTAssertEqual(fresh.interpretationSpeed, speed)
             XCTAssertEqual(fresh.playbackStrategy, .complete)
-            XCTAssertFalse(fresh.lowLatencyEnabled)
+            XCTAssertEqual(fresh.listeningTiming, .sentence)
             let reporting = SpeechRecognizer.reportingOptions(lowLatency: true, speed: speed)
             XCTAssertTrue(reporting.contains(.volatileResults))
             XCTAssertEqual(reporting.contains(.fastResults), speed != .accurate)

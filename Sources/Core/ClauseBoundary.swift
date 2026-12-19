@@ -28,6 +28,34 @@ enum ClauseBoundary {
     // Hold sensitive clauses for sentence punctuation or final recognition.
     private static let englishSensitive = rule(#"[$£¥€]|\b(?:no|not|never|neither|nor|without|cannot|[a-z]+n['’]t|dollars?|euros?|pounds?|cents?|yen|usd|eur|gbp|paid|pays?|costs?|charges?)\b|\b(?:deposit|price|fee|total|rate)\s+(?:is|was|will\s+be)\s+\S"#)
     private static let englishWelcome = rule(#"^(?:welcome\s+to\s+(?:(?:the|our)\s+)?[a-z]+(?:\s+[a-z]+){0,3}|thank\s+you\s+for\s+(?:calling|coming|waiting))$"#)
+    // With an explicit comma we can act on the beginning of the next
+    // proposition without waiting for its verb and object to arrive.
+    private static let commaRestart = rule(#"^(?:(?:and|but|so|then|however|meanwhile|also|next|now|otherwise|instead|finally|please)\b\s*)?(?:i|we|you|they|he|she|it|there|here|this|these|those|please|let['’]s|can|could|would|do|does|how|where|what|why|when|before|after|once|because|if|which|while|(?:(?:the|your|my|our|their)\s+)?[a-z]+\s+(?:is|are|will|can|has|starts?|opens?|runs?|comes?|leaves?|arrives?|includes?|offers?))\b"#)
+    private static let commaPredicate = rule(#"\b(?:we|they|i|you|he|she|it|the\s+\w+|your\s+\w+|our\s+\w+)\s+(?:[a-z]{3,}ed|would|could|should|need|want|offer|offers|include|includes|provide|provides|work|works|live|lives|prefer|like|love|stay|leave|fly|arrive|starts?|opens?|closes?|arrives?|leaves?|take|takes|recommend|suggest)\s+\S+"#)
+
+    private static func englishCommas(_ text: String, start: Int) -> [Int] {
+        var offsets: [Int] = []
+        for comma in text.indices where ",，".contains(text[comma]) {
+            let left = text[..<comma]
+            guard let last = left.lastIndex(where: { !$0.isWhitespace }), left[last].isLetter else { continue }
+            let clause = fragment(String(left))
+            let tail = text[text.index(after: comma)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clause.contains(where: { ",，".contains($0) || $0.isNumber }),
+                  !matches(englishSensitive, clause), !needsMoreContext(clause, language: .english),
+                  clause.split(whereSeparator: \.isWhitespace).count >= 3,
+                  matches(englishPredicate, clause) || matches(englishPresentObject, clause) ||
+                    matches(englishTopicRestart, clause) || matches(englishWelcome, clause) ||
+                    matches(englishStandaloneThat, clause) || matches(commaPredicate, clause) else { continue }
+            // A bare comma can only close a clearly finished thought.
+            let complete = matches(englishStandaloneEnd, clause) || matches(englishWelcome, clause) ||
+                matches(englishStandaloneThat, clause)
+            let transition = tail.lowercased().split(whereSeparator: \.isWhitespace).first
+            let strongRestart = ["but", "however", "meanwhile", "otherwise", "instead", "therefore"].contains(String(transition ?? ""))
+            guard tail.isEmpty ? complete : (strongRestart || matches(commaRestart, tail)) else { continue }
+            offsets.append(start + text.distance(from: text.startIndex, to: text.index(after: last)))
+        }
+        return offsets
+    }
     private static let koreanRestart = rule(#"(?:그리고|하지만|그런데|그래서|다만)\s+[가-힣]{2,}"#)
     private static let koreanEnding = rule(#"(?:습니다|입니다|합니다|됩니다|있어요|없어요|예요|이에요|해요|세요)$"#)
 
@@ -76,6 +104,7 @@ enum ClauseBoundary {
         }
         var offsets: [Int] = []
         if simultaneous {
+            if language == .english { offsets = englishCommas(text, start: start) }
             // The recognizer also supplies punctuation for locales without a clause grammar.
             for cut in text.indices where ";；؛".contains(text[cut]) {
                 let left = text[..<cut], right = text[text.index(after: cut)...]

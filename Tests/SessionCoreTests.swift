@@ -41,17 +41,31 @@ final class SessionCoreTests: XCTestCase {
         XCTAssertEqual(fixed.destination(for: .english), .english)
     }
 
-    func testFreshDirectionDefaultsToAutomaticButRespectsOldFixedSettings() throws {
+    func testFreshDirectionDefaultsToEnglishButRespectsExplicitSettings() throws {
         let suite = "live-directions-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        XCTAssertEqual(LiveDirection.restored(from: defaults), .automatic(.chinese))
+        XCTAssertEqual(LiveDirection.restored(from: defaults), .fixed(.standard))
         defaults.set(["zh-Hans", "en"], forKey: "live.languagePair")
         XCTAssertEqual(LiveDirection.restored(from: defaults), .fixed(.init(source: .chinese, target: .english)))
         defaults.set(true, forKey: "live.automaticSource")
         XCTAssertEqual(LiveDirection.restored(from: defaults), .automatic(.english))
         defaults.set(false, forKey: "live.automaticSource")
         XCTAssertEqual(LiveDirection.restored(from: defaults), .fixed(.init(source: .chinese, target: .english)))
+    }
+
+    func testTimingDefaultsAndMigratesWithoutChangingExplicitChoices() throws {
+        let suite = "listening-timing-" + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertEqual(ListeningTiming.restored(from: defaults), .clause)
+        defaults.set("live", forKey: "live.interpretationMode")
+        defaults.set(false, forKey: "live.lowLatency")
+        XCTAssertEqual(ListeningTiming.restored(from: defaults), .sentence)
+        defaults.set("simultaneous", forKey: "live.interpretationMode")
+        XCTAssertEqual(ListeningTiming.restored(from: defaults), .clause)
+        defaults.set(ListeningTiming.sentence.rawValue, forKey: ListeningTiming.key)
+        XCTAssertEqual(ListeningTiming.restored(from: defaults), .sentence)
     }
 
     func testAlternatingSpeechPreservesEachDestinationInMinutesPlaybackReplayAndLockScreen() throws {

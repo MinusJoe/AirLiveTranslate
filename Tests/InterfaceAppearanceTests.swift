@@ -90,26 +90,24 @@ final class InterfaceAppearanceTests: XCTestCase {
         XCTAssertNil(feedback.notice)
     }
 
-    func testSimultaneousModePersistsWithoutTakingAudioOrChangingOrdinaryFastResponse() throws {
-        let suite = "AirLiveSimultaneous." + UUID().uuidString
+    func testTimingPersistsWithoutChangingAudioOwnershipOrLanguage() throws {
+        let suite = "VoxTranslate.Timing." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = TranslationViewModel(defaults: defaults)
-        XCTAssertEqual(model.listeningStyle, .balanced)
-        model.selectListeningStyle(.regular)
-        XCTAssertEqual(model.interpretationMode, .live)
-        model.lowLatencyEnabled = false
-        model.selectInterpretationMode(.simultaneous)
+        XCTAssertEqual(model.listeningTiming, .clause)
+        XCTAssertEqual(model.interpretationSpeed, .balanced)
+        model.selectTiming(.sentence)
         let next = TranslationViewModel(defaults: defaults)
-        XCTAssertEqual(next.interpretationMode, .simultaneous)
-        XCTAssertFalse(next.lowLatencyEnabled)
+        XCTAssertEqual(next.listeningTiming, .sentence)
+        XCTAssertEqual(next.direction, .fixed(.standard))
         XCTAssertEqual(next.state, .idle)
         XCTAssertTrue(next.reserveDialogueAudio())
-        next.selectInterpretationMode(.live)
-        XCTAssertEqual(next.interpretationMode, .simultaneous)
+        next.selectTiming(.clause)
+        XCTAssertEqual(next.listeningTiming, .sentence)
         next.releaseDialogueAudio()
-        next.selectInterpretationMode(.live)
-        XCTAssertEqual(next.interpretationMode, .live)
+        next.selectTiming(.clause)
+        XCTAssertEqual(next.listeningTiming, .clause)
     }
 
     func testAutomaticInputSurvivesRelaunchAndCanReturnToAFixedPair() throws {
@@ -117,7 +115,7 @@ final class InterfaceAppearanceTests: XCTestCase {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let live = TranslationViewModel(defaults: defaults)
-        XCTAssertTrue(live.automaticSource)
+        XCTAssertFalse(live.automaticSource)
         live.selectDirection(.automatic(.english))
         XCTAssertEqual(live.target, .english)
         XCTAssertEqual(live.direction.destination(for: .english), .chinese)
@@ -131,24 +129,28 @@ final class InterfaceAppearanceTests: XCTestCase {
         XCTAssertEqual(restored.state, .idle)
     }
 
-    func testAllListeningStylesShareTheDirectionButKeepSeparateSpeedPreferences() throws {
+    func testTimingAndSpeedShareDirectionAndPersistIndependently() throws {
         let suite = "DuoWave.styles." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let live = TranslationViewModel(defaults: defaults)
         live.selectDirection(.automatic(.japanese))
-        for style in [ListeningStyle.fast, .balanced, .accurate, .regular] {
-            live.selectListeningStyle(style)
-            let restored = TranslationViewModel(defaults: defaults)
-            XCTAssertEqual(restored.listeningStyle, style)
-            XCTAssertEqual(restored.direction, .automatic(.japanese))
-            XCTAssertEqual(restored.state, .idle)
+        for speed in InterpretationSpeed.allCases {
+            live.selectInterpretationSpeed(speed)
+            for timing in ListeningTiming.allCases {
+                live.selectTiming(timing)
+                let restored = TranslationViewModel(defaults: defaults)
+                XCTAssertEqual(restored.listeningTiming, timing)
+                XCTAssertEqual(restored.interpretationSpeed, speed)
+                XCTAssertEqual(restored.direction, .automatic(.japanese))
+                XCTAssertEqual(restored.state, .idle)
+            }
         }
         XCTAssertEqual(live.interpretationSpeed, .accurate)
         XCTAssertTrue(live.reserveDialogueAudio())
-        live.selectListeningStyle(.fast)
+        live.selectTiming(.clause)
         live.selectDirection(.automatic(.english))
-        XCTAssertEqual(live.listeningStyle, .regular)
+        XCTAssertEqual(live.listeningTiming, .sentence)
         XCTAssertEqual(live.direction, .automatic(.japanese))
         live.releaseDialogueAudio()
     }
@@ -161,7 +163,7 @@ final class InterfaceAppearanceTests: XCTestCase {
         XCTAssertEqual(live.languagePair, .standard)
         XCTAssertEqual(live.captureSource, .automatic)
         XCTAssertEqual(live.outputSide, .both)
-        XCTAssertTrue(live.lowLatencyEnabled)
+        XCTAssertEqual(live.listeningTiming, .clause)
         live.sourceVariant = .englishUK
         let direction = LiveLanguagePair(source: .english, target: .japanese)
         live.selectLanguagePair(direction)

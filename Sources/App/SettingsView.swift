@@ -23,6 +23,9 @@ struct SettingsView: View {
                         Text("其他 App 播放声音").tag(LiveAudioInput.appPlayback)
                     }.disabled(!model.canConfigure)
                 }
+                NavigationLink { ListeningReplaySettings(model: model) } label: {
+                    LabeledContent("听译与回听", value: model.listeningTiming.title)
+                }
             } header: { AudioSectionTitle("听译") } footer: {
                 if !model.canConfigure { Text("暂停后可修改。") }
             }.surfaceRow()
@@ -40,7 +43,6 @@ struct SettingsView: View {
                     Label { Text("AI 助手悬浮球") } icon: { AssistantGlyph() }
                 }
                 AssistantIconPicker()
-                NavigationLink("听译与回听") { ListeningReplaySettings(model: model) }
                 if model.liveInput == .microphone && (model.inputActive || model.captureSource == .headset) {
                     NavigationLink { ListeningDeviceStatus(model: model) } label: {
                         LabeledContent("收音状态", value: model.inputActive ? model.snapshot.inputModeLabel : "检查设备")
@@ -100,6 +102,27 @@ private struct AssistantIconPicker: View {
     }
 }
 
+struct ListeningTimingControls: View {
+    @ObservedObject var model: TranslationViewModel
+    var inSettings = false
+
+    private var timing: some View {
+        Picker("翻译时机", selection: Binding(get: { model.listeningTiming }, set: model.selectTiming)) {
+            ForEach(ListeningTiming.allCases) { timing in Text(timing.title).tag(timing) }
+        }
+    }
+
+    var body: some View {
+        if inSettings { timing.pickerStyle(.segmented) }
+        else { timing }
+        if model.listeningTiming == .clause {
+            Picker("响应速度", selection: Binding(get: { model.interpretationSpeed }, set: model.selectInterpretationSpeed)) {
+                ForEach(InterpretationSpeed.allCases) { speed in Text(speed.title).tag(speed) }
+            }
+        }
+    }
+}
+
 private struct ListeningReplaySettings: View {
     @ObservedObject var model: TranslationViewModel
     @State private var askCapture = false
@@ -111,9 +134,9 @@ private struct ListeningReplaySettings: View {
         case .catchUp: return "积压时略过填充词和重复句，可跟随语速加快。"
         case .concise:
             if model.briefingService == nil {
-                return "同传未启用在线翻译，将播放完整译文。"
+                return "未启用在线翻译，将播放完整译文。"
             }
-            return "开启后将译文发给当前同传模型精简，可能额外计费。超时或涉及关键信息时播全文。"
+            return "开启后将译文发给当前听译模型精简，可能额外计费。超时或涉及关键信息时播全文。"
         }
     }
 
@@ -127,19 +150,17 @@ private struct ListeningReplaySettings: View {
     var body: some View {
         List {
             Section {
-                Picker("听译方式", selection: Binding(get: { model.listeningStyle }, set: model.selectListeningStyle)) {
-                    ForEach(ListeningStyle.allCases) { style in Text(style.title).tag(style) }
-                }.disabled(!model.canConfigure)
-            } footer: {
-                Text(model.listeningStyle.hint)
-                if !model.canConfigure { Text("暂停后可切换。") }
+                ListeningTimingControls(model: model, inSettings: true)
+                    .disabled(!model.canConfigure)
+            } header: { AudioSectionTitle("翻译时机") } footer: {
+                Text(model.canConfigure ? model.listeningTiming.hint : "暂停后可切换翻译时机。")
             }.surfaceRow()
             InterpretationTranslationSettings(model: model, services: model.modelPreferences)
             ListeningAssistSection().disabled(!model.canConfigure)
             Section {
                 Picker("播报策略", selection: $model.playbackStrategy) {
                     ForEach(SimultaneousPlayback.allCases) { strategy in
-                        Text(strategy.rawValue).tag(strategy)
+                        Text(strategy.title).tag(strategy)
                     }
                 }.disabled(!model.canConfigure)
                 if model.playbackStrategy == .concise, let service = model.briefingService {
@@ -151,7 +172,11 @@ private struct ListeningReplaySettings: View {
                 if model.playbackStrategy != .complete {
                     Toggle("播报跟随语速", isOn: $model.adaptiveRateEnabled).disabled(!model.canConfigure)
                 }
-            } header: { AudioSectionTitle("同声传译") } footer: { Text(explanation) }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("播报速度")
+                    Slider(value: $model.speakingRate, in: 0.35...0.6).accessibilityLabel("基础播报速度")
+                }.disabled(!model.canConfigure)
+            } header: { AudioSectionTitle("播报") } footer: { Text(explanation) }
             .surfaceRow()
             Section {
                 Toggle("本次会话缓存原声", isOn: Binding(
@@ -218,13 +243,6 @@ private struct AdvancedListeningSettings: View {
                         LabeledContent("识别地区", value: model.sourceVariant.name)
                     }.disabled(!model.canConfigure)
                 }
-                if model.interpretationMode == .simultaneous {
-                    NavigationLink { ListeningReplaySettings(model: model) } label: {
-                        LabeledContent("同声传译", value: model.playbackStrategy.rawValue)
-                    }
-                } else {
-                    Toggle("快速响应", isOn: $model.lowLatencyEnabled).disabled(!model.canConfigure)
-                }
                 Button(model.resourcesReady ? "重新检查语言资源" : "准备离线语言") { model.requestPreparation() }
                     .disabled(!model.canConfigure)
                 if model.state == .preparing || model.state == .failed {
@@ -240,14 +258,7 @@ private struct AdvancedListeningSettings: View {
                     if model.snapshot.output.supportsSingleEar || model.outputSide == .left { Text("左耳").tag(OutputSide.left) }
                     if model.snapshot.output.supportsSingleEar || model.outputSide == .right { Text("右耳").tag(OutputSide.right) }
                 }.disabled(!model.canConfigure)
-                if model.interpretationMode != .simultaneous || model.playbackStrategy != .complete {
-                    Toggle("播报跟随语速", isOn: $model.adaptiveRateEnabled).disabled(!model.canConfigure)
-                }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("播报速度")
-                    Slider(value: $model.speakingRate, in: 0.35...0.6).accessibilityLabel("基础播报速度")
-                }.disabled(!model.canConfigure)
-            } header: { AudioSectionTitle("耳机与播报") }.surfaceRow()
+            } header: { AudioSectionTitle("耳机") }.surfaceRow()
             Section {
                 Toggle("关键信息高亮与核对", isOn: $highlightInformation)
                 NavigationLink("汇率与单位换算") { ConversionSettingsView() }
@@ -318,13 +329,13 @@ struct ListeningDeviceStatus: View {
                 ListeningPipelineDetails(model: model)
                 LabeledContent("等待播报", value: "\(model.pendingSpeechCount) 段")
                 LabeledContent("累计未播报", value: "\(model.skippedAudioCount) 段")
-                if model.interpretationMode == .simultaneous {
+                if model.listeningTiming == .clause {
                     let metrics = model.latestMetrics
                     let previews = model.automaticSource ? "识别预览 \(metrics.automaticPreviews) 次 · " : ""
                     Text("\(previews)本机预译 \(metrics.localDraftsShown) 次 · 提前提交 \(metrics.earlyClauses) 段").font(.caption)
                 }
                 if let first = model.latestMetrics.firstInterpretation {
-                    Text("同传首段结束到译文：约 \(first.captionSeconds, specifier: "%.2f") 秒").font(.caption)
+                    Text("首段结束到译文：约 \(first.captionSeconds, specifier: "%.2f") 秒").font(.caption)
                     if let seconds = first.playbackSeconds {
                         Text("同一段结束到译音排队：约 \(seconds, specifier: "%.2f") 秒（不含耳机传输）").font(.caption)
                     }

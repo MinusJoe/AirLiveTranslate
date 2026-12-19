@@ -198,12 +198,6 @@ struct ModelCenterView: View {
         catalog.services.first { $0.id == selectedDefault?.serviceID }
     }
     private var mayChange: Bool { live.canChangeSharedModel && !preferences.travelLocalOnly }
-    private var currentSimultaneous: String {
-        if preferences.travelLocalOnly { return "本机 · 旅行离线" }
-        if live.translationMode == .local { return "本机极速" }
-        guard let connection = preferences.translationConnection(.simultaneous) else { return "Apple 本机翻译" }
-        return live.translationMode == .hybrid ? "混合 · " + connection.model : connection.model
-    }
 
     @ViewBuilder private var serviceSections: some View {
         if catalog.services.isEmpty {
@@ -216,6 +210,7 @@ struct ModelCenterView: View {
             }.surfaceRow()
         } else {
             defaultSection
+            InterpretationTranslationSettings(model: live, services: preferences, showServicesLink: false)
             providerSection
             assignments
         }
@@ -244,7 +239,7 @@ struct ModelCenterView: View {
         if !modelError.isEmpty { Text(modelError).font(.footnote).foregroundStyle(.red).surfaceRow() }
         if !live.readableMinutes.lines.isEmpty || !group.minutes.lines.isEmpty {
             Section {
-                if !live.readableMinutes.lines.isEmpty { Button("实时听译纪要") { minutes = live.minutesForReview } }
+                if !live.readableMinutes.lines.isEmpty { Button("听译纪要") { minutes = live.minutesForReview } }
                 if !group.minutes.lines.isEmpty { Button("面对面对话纪要") { minutes = group.minutesForReview } }
             } header: { AudioSectionTitle("当前记录") }.surfaceRow()
         }
@@ -263,36 +258,6 @@ struct ModelCenterView: View {
                     }
                     Spacer(minLength: 2)
                     defaultMenu
-                }
-                Divider()
-                Menu {
-                    Picker("同传翻译", selection: Binding(get: { live.translationMode }, set: live.selectTranslationMode)) {
-                        ForEach(LiveTranslationMode.allCases) { mode in Text(mode.label).tag(mode) }
-                    }.disabled(!live.canConfigure || preferences.translationConnection(.simultaneous) == nil)
-                    Section("同传模型") {
-                        Button("沿用实时听译") { setSimultaneous(.inherited) }
-                        Button("固定使用本机") { setSimultaneous(.local) }
-                        ForEach(catalog.services) { provider in
-                            Button(provider.title + " · " + provider.config.model) {
-                                setSimultaneous(.provider(ModelChoice(serviceID: provider.id, model: nil)))
-                            }
-                        }
-                        Button("选择其他模型或风格…") { showAssignments = true }
-                    }
-                } label: {
-                    LabeledContent("当前同传") {
-                        HStack {
-                            Text(verbatim: currentSimultaneous).lineLimit(2).truncationMode(.middle)
-                            Image(airLive: .speakerChoice).font(.caption)
-                        }.foregroundStyle(AudioTheme.accent)
-                    }.font(.subheadline).frame(minHeight: AudioTheme.touchTarget).contentShape(Rectangle())
-                }.disabled(!mayChange)
-                if live.interpretationMode == .simultaneous, live.isRunning, let notice = live.providerNotice {
-                    Text(notice).font(.footnote).foregroundStyle(AudioTheme.secondary)
-                } else if !preferences.travelLocalOnly, live.translationMode == .local,
-                          let saved = preferences.translationConnection(.simultaneous) {
-                    Text("已选 \(saved.model)，点「当前同传」可切换到模型流式。")
-                        .font(.footnote).foregroundStyle(AudioTheme.secondary)
                 }
             }
             .padding(.vertical, 4).buttonStyle(.borderless)
@@ -354,10 +319,10 @@ struct ModelCenterView: View {
     private var assignments: some View {
         Section {
             DisclosureGroup(isExpanded: $showAssignments) {
-                ForEach(TranslationTool.allCases) { tool in
+                ForEach(TranslationTool.allCases.filter { $0 != live.translationTool && $0 != .simultaneous }) { tool in
                     TranslationRouteMenu(services: preferences, tool: tool,
                                          enabled: tool.isDesk || live.canChangeSharedModel, showTitle: true,
-                                         localOnly: tool == .simultaneous ? live.translationMode == .local : (tool.isDesk && deskLocalOnly))
+                                         localOnly: tool.isDesk && deskLocalOnly)
                 }
                 NavigationLink { ModelUseSelection(use: .summary) } label: {
                     let saved = catalog.choices[.summary].map { catalog.label(for: $0) } ?? ModelUse.summary.localLabel
@@ -374,11 +339,6 @@ struct ModelCenterView: View {
             if deskLocalOnly { Text("翻译页仅用本机，可在翻译偏好中修改。") }
             else if !showAssignments { Text("切换默认模型不影响单独设置。") }
         }.surfaceRow()
-    }
-
-    private func setSimultaneous(_ route: TranslationModelRoute) {
-        guard mayChange else { return }
-        update { try preferences.configure(.simultaneous, route: route) }
     }
 
     private func update(_ action: () throws -> Void) {

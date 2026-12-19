@@ -113,13 +113,13 @@ final class RepairSelectionTests: XCTestCase {
         defer { defaults.removePersistentDomain(forName: suite) }
         let model = TranslationViewModel(defaults: defaults)
         XCTAssertEqual(model.interpretationSpeed, .balanced)
-        model.lowLatencyEnabled = false
+        model.selectTiming(.sentence)
         model.playbackStrategy = .complete
         model.replaySpeed = .slower
         model.selectInterpretationSpeed(.fast)
         let restored = TranslationViewModel(defaults: defaults)
         XCTAssertEqual(restored.interpretationSpeed, .fast)
-        XCTAssertFalse(restored.lowLatencyEnabled)
+        XCTAssertEqual(restored.listeningTiming, .sentence)
         XCTAssertEqual(restored.playbackStrategy, .complete)
         XCTAssertEqual(restored.replaySpeed, .slower)
         XCTAssertTrue(restored.reserveDialogueAudio())

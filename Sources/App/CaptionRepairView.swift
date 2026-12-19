@@ -46,7 +46,7 @@ struct CaptionRepairView: View {
 
     private static func restrictsRemote(_ tool: TranslationTool, _ workspace: TranslationWorkspace) -> Bool {
         workspace.listener.modelPreferences.travelLocalOnly || (tool.isDesk && workspace.preferLocal) ||
-            (tool == .simultaneous && workspace.listener.translationMode == .local)
+            (tool == workspace.listener.translationTool && workspace.listener.translationMode == .local)
     }
 
     private var localOnly: Bool { Self.restrictsRemote(selection.tool, workspace) }

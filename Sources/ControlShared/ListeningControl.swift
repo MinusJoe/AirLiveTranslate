@@ -44,7 +44,7 @@ struct ListeningActivityAttributes: ActivityAttributes {
             if let dialogueState { return dialogueState }
             guard phase == .listening else { return phase.title }
             if replaying == true { return "补听中 · 继续收音" }
-            return simultaneous == true ? "同声传译" : "实时听译"
+            return "听译"
         }
     }
     let sessionID: String

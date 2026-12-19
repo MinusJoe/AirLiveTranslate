@@ -4,30 +4,27 @@ struct InterpretationTranslationSettings: View {
     @ObservedObject var model: TranslationViewModel
     @ObservedObject var services: MeetingModelPreferences
 
+    var showServicesLink = true
+
     var body: some View {
         Section {
-            TranslationRouteMenu(services: services, tool: .live, enabled: model.canConfigure, showTitle: true)
-            TranslationRouteMenu(services: services, tool: .simultaneous, enabled: model.canConfigure, showTitle: true,
-                                 localOnly: model.translationMode == .local)
-            if services.translationConnection(.simultaneous) != nil {
-                Picker("同传翻译", selection: Binding(get: { model.translationMode }, set: model.selectTranslationMode)) {
+            TranslationRouteMenu(services: services, tool: model.translationTool,
+                                 enabled: model.canConfigure, showTitle: true,
+                                 localOnly: model.translationMode == .local, titleOverride: "听译模型")
+            if services.translationConnection(model.translationTool) != nil {
+                Picker("翻译方式", selection: Binding(get: { model.translationMode }, set: model.selectTranslationMode)) {
                     ForEach(LiveTranslationMode.allCases) { option in Text(option.label).tag(option) }
                 }.disabled(!model.canConfigure)
-            } else {
-                LabeledContent("同传翻译", value: LiveTranslationMode.local.label)
             }
-            NavigationLink("选择翻译服务") { ModelCenterDestination(showServices: true) }
-        } header: { AudioSectionTitle("同传翻译") } footer: {
-            if services.translationConnection(.simultaneous) == nil {
-                Text("选择提供商后可用流式或混合翻译。")
-            } else {
+            if showServicesLink { NavigationLink("管理翻译服务") { ModelCenterDestination(showServices: true) } }
+        } header: { AudioSectionTitle("翻译") } footer: {
+            if model.isRunning, let notice = model.providerNotice {
+                Text(notice)
+            } else if services.translationConnection(model.translationTool) != nil {
                 switch model.translationMode {
-                case .local:
-                    Text("仅同传用本机，不影响普通听译。")
-                case .provider:
-                    Text("分句发送，边译边显示，译完再播。")
-                case .hybrid:
-                    Text("本机先预译，模型再校正。只播完整译文。")
+                case .local: Text("只用本机，保留已选模型。")
+                case .provider: Text("模型边译边显示，译完再播。")
+                case .hybrid: Text("本机先预译，模型校正后播报。")
                 }
             }
         }.surfaceRow()
@@ -55,13 +52,13 @@ struct LiveRecognitionSettings: View {
                     .disabled(!model.canConfigure)
                     .accessibilityAddTraits(model.speechPreset == preset ? .isSelected : [])
                 }
-            } header: { Text("自动语种 · 听译与同传") } footer: {
+            } header: { Text("自动语种 · 听译") } footer: {
                 Text("自动识别选一个即可。Turbo 占用更多内存。固定语种使用 Apple 语音识别。")
             }.surfaceRow()
             Section {
                 ModelAssetRow(library: model.modelLibrary, kind: .whisper(model.speechPreset), name: model.speechPreset.label)
             } header: { Text("当前模型") } footer: {
-                Text("其他模型需手动下载。只影响听译和同传。")
+                Text("其他模型需手动下载。只影响自动识别。")
             }.surfaceRow()
         }.audioList().navigationTitle("识别模型").navigationBarTitleDisplayMode(.inline)
     }

@@ -1,10 +1,5 @@
 import Foundation
 
-enum InterpretationMode: String {
-    case live, simultaneous
-    var title: String { self == .simultaneous ? "同声传译" : "实时听译" }
-}
-
 struct TextAudioBoundary: Equatable, Sendable {
     let characterOffset: Int
     let audioEnd: Double
@@ -105,6 +100,11 @@ struct StreamingCommitter {
     private var recentPreviews: [RecognitionUpdate] = []
     private var priorPartial: RecognitionUpdate? { recentPreviews.last }
     var pendingIDs: [UUID] { committedIDs }
+
+    init(timing: ListeningTiming, language: AppLanguage, speed: InterpretationSpeed) {
+        let early = timing == .clause
+        self.init(lowLatencyEnabled: early, language: language, simultaneous: early, speed: speed)
+    }
 
     init(lowLatencyEnabled: Bool = true, language: AppLanguage = .english, simultaneous: Bool = false,
          speed: InterpretationSpeed = .balanced, stabilitySeconds: TimeInterval = 0.45, confirmations: Int = 3) {
@@ -247,8 +247,7 @@ struct StreamingCommitter {
             timedCandidate = nil
             return batch
         }
-        // Two hypotheses for the same phrase must agree on its audio endpoint and
-        // contain additional speech. Duplicate callbacks alone cannot advance it.
+        // Require advancing audio, not repeated callbacks at a single timestamp.
         var agreed = false
         if simultaneous {
             if let first = timedCandidate, abs(first.audioEnd - audioEnd) <= evidence.alignmentTolerance {
@@ -271,7 +270,10 @@ struct StreamingCommitter {
         } else {
             firstTimedObservation = nil
         }
-        if simultaneous, characters[boundary...].contains(where: \.isLetter) {
+        let tail = characters[boundary...]
+        let endsAtComma = simultaneous && language == .english && clause != nil &&
+            tail.contains(where: { ",，".contains($0) }) && tail.allSatisfy { $0.isWhitespace || ",，".contains($0) }
+        if simultaneous, (tail.contains(where: \.isLetter) || endsAtComma) {
             if precedingEnd != nil { agreed = true }
             else if !agreed, let earlier, update.end - earlier.end >= evidence.advance,
                     earlier.text.hasPrefix(String(characters[..<boundary])),
@@ -391,8 +393,11 @@ struct StreamingCommitter {
             guard boundary.characterOffset > 0,
                   boundary.characterOffset <= text.count, boundary.audioEnd.isFinite else { return false }
             if boundary.characterOffset > offset {
-                // Timed words may include following whitespace. Never borrow timing from the next word.
-                return text[offset..<boundary.characterOffset].allSatisfy(\.isWhitespace)
+                // Apple can time a word and its trailing comma as one run.
+                // Never borrow timing from the next spoken word.
+                return text[offset..<boundary.characterOffset].allSatisfy {
+                    $0.isWhitespace || (simultaneous && language == .english && ",，".contains($0))
+                }
             }
             return text[boundary.characterOffset..<offset].allSatisfy { $0.isWhitespace || $0.isPunctuation }
         }

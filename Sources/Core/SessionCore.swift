@@ -141,7 +141,7 @@ enum LiveDirection: Hashable, Sendable {
     static func restored(from defaults: UserDefaults) -> Self {
         let saved = defaults.stringArray(forKey: "live.languagePair")
         let pair = LiveLanguagePair.restore(saved)
-        let automatic = defaults.object(forKey: "live.automaticSource") as? Bool ?? (saved == nil)
+        let automatic = defaults.object(forKey: "live.automaticSource") as? Bool ?? false
         return automatic ? .automatic(pair.target, home: homeLanguage(from: defaults)) : .fixed(pair)
     }
 }

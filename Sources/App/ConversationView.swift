@@ -450,9 +450,9 @@ struct ConversationView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     if typeSize.isAccessibilitySize { conversationOptions }
-                    Text("\(listener.interpretationMode.title) · \(listener.sourceLabel) → \(listener.target.name)")
+                    Text("听译 · \(listener.sourceLabel) → \(listener.target.name)")
                         .font(.headline)
-                    Text("\(listener.interpretationMode.title)正在使用音频。停止后可以开始面对面对话。")
+                    Text("听译正在使用音频。停止后可以开始面对面对话。")
                         .font(.footnote).foregroundStyle(AudioTheme.secondary)
                     if readingLayout == .article {
                         if listener.hasEarlierReading { Button("完整记录") { notes = listener.minutesForReview } }
@@ -526,8 +526,8 @@ struct ConversationView: View {
     private var controls: some View {
         VStack(spacing: AudioTheme.sectionGap) {
             if coordinator.realtimeBusy {
-                Button { listener.stop(reason: listener.interpretationMode.title + "已手动停止。") } label: {
-                    AudioActionLabel(title: "停止" + listener.interpretationMode.title, symbol: .stop)
+                Button { listener.stop(reason: "听译已手动停止。") } label: {
+                    AudioActionLabel(title: "停止听译", symbol: .stop)
                 }.buttonStyle(.plain)
             } else {
                 if coordinator.undoID != nil {

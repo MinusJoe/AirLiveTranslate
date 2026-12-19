@@ -144,6 +144,7 @@ enum SimultaneousPlayback: String, CaseIterable, Identifiable {
     case concise = "AI 精简同传"
 
     var id: Self { self }
+    var title: String { self == .concise ? "AI 精简播报" : rawValue }
     var queue: SpeechPlaybackQueue {
         switch self {
         case .complete: return SpeechPlaybackQueue(capacity: 80, durationLimit: 90)

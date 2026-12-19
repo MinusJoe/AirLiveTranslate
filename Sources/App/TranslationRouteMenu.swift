@@ -10,6 +10,8 @@ struct TranslationRouteMenu: View {
     var showTitle = false
     var iconOnly = false
     var localOnly = false
+    var titleOverride: String? = nil
+    private var title: String { titleOverride ?? tool.title }
     var changed: (() -> Void)? = nil
     @State private var editWording = false
     @State private var searching: SavedModelService?
@@ -39,10 +41,10 @@ struct TranslationRouteMenu: View {
             } else if localOnly {
                 Section("当前仅限本机") {
                     Text("预设 · " + preset)
-                    Text(tool == .simultaneous ? "在模型服务的「当前同传」可更改翻译模式。" : "可在翻译偏好中关闭「翻译页只用本机翻译」。")
+                    Text(!tool.isDesk ? "请在听译设置中更改翻译方式。" : "可在翻译偏好中关闭「翻译页只用本机翻译」。")
                 }
             }
-            Section(restricted ? "更改预设" : tool.title) {
+            Section(restricted ? "更改预设" : title) {
                 if let use = tool.rootUse {
                     Button {
                         guard enabled else { return }
@@ -52,7 +54,7 @@ struct TranslationRouteMenu: View {
                         if catalog.followsDefault(use) { Label("跟随默认", systemImage: AirLiveSymbol.confirm.rawValue) }
                         else { Text("跟随默认") }
                     }
-                } else { option("沿用实时听译", .inherited) }
+                } else { option("沿用基础翻译", .inherited) }
                 option("Apple 本机翻译", .local)
                 ForEach(catalog.services) { provider in
                     Menu(provider.title) {
@@ -93,12 +95,12 @@ struct TranslationRouteMenu: View {
                     .frame(minWidth: 44, minHeight: 44)
             } else if showTitle {
                 HStack {
-                    Text(tool.title).foregroundStyle(AudioTheme.text).fixedSize(horizontal: true, vertical: false)
+                    Text(title).foregroundStyle(AudioTheme.text).fixedSize(horizontal: true, vertical: false)
                     Spacer()
                     if restricted {
                         Label(value, systemImage: "lock").font(.footnote.weight(.medium))
                     } else {
-                        Text((followsDefault ? "默认 · " : route == .inherited ? "随听译 · " : "") + value).lineLimit(1).truncationMode(.middle)
+                        Text((followsDefault ? "默认 · " : route == .inherited ? "随基础 · " : "") + value).lineLimit(1).truncationMode(.middle)
                     }
                     Image(systemName: "chevron.up.chevron.down").font(.caption2)
                 }.frame(minHeight: 44)
@@ -114,7 +116,7 @@ struct TranslationRouteMenu: View {
                 .frame(minHeight: 44)
             }
         }
-        .accessibilityLabel(tool.title + "模型")
+        .accessibilityLabel(titleOverride ?? (tool.title + "模型"))
         .accessibilityValue(localOnly ? value + "，预设为" + preset : value)
         .disabled(!enabled)
         .audioSheet(isPresented: $editWording) {

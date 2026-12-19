@@ -139,11 +139,11 @@ def package(app, destination, download_base=DEFAULT_DOWNLOAD_BASE):
         'sha256': hashlib.sha256(destination.read_bytes()).hexdigest(),
         'bytes': destination.stat().st_size,
     }
-    if summary['version'] == '0.1.26':
+    if summary['version'] == '0.1.27':
         summary['notes'] = (
-            'DuoWave is now VoxTranslate. Automatic listening filters more background noise. '
-            'Choose TingTing or Ink for the taller assistant, search saved chats, edit questions '
-            'and use local travel tools. Sign the IPA with your existing team and bundle ID, keeping both extensions.'
+            'The assistant opens at full height. Listening defaults to English to Chinese and preserves saved '
+            'language choices. Choose shorter clauses for earlier translation or wait for finalized speech. '
+            'Both options share the same model and playback settings. Keep both extensions when signing with your existing team and bundle ID.'
         )
     destination.with_suffix('.json').write_text(json.dumps(summary, indent=2) + '\n', encoding='utf-8')
     print(json.dumps(summary, indent=2))

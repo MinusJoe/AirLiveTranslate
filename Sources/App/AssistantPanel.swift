@@ -170,8 +170,7 @@ struct AssistantPanel: View {
     @State private var confirmClear = false
     @State private var history = false
     @State private var tools = false
-    private static let initialHeight = PresentationDetent.fraction(0.8)
-    @State private var height = AssistantPanel.initialHeight
+    @State private var height: PresentationDetent = .large
 
     private var needsText: Bool {
         session.chat.context.isEmpty && AssistantConversation.Suggestion.needsText(session.question, reference: session.reference)
@@ -226,7 +225,7 @@ struct AssistantPanel: View {
                         session.removeTurn(id, save: workspace.saveHistory)
                     })
                 }
-        }.presentationDetents([Self.initialHeight, .large], selection: $height)
+        }.presentationDetents([.fraction(0.8), .large], selection: $height)
             .onChange(of: editing) { _, active in if active { height = .large } }
     }
 

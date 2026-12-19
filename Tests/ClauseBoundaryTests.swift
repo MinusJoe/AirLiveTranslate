@@ -2,6 +2,81 @@ import XCTest
 @testable import AirPodsTranslator
 
 final class ClauseBoundaryTests: XCTestCase {
+    func testStableEnglishCommaPrecedesTheNextVerbAndFinalDoesNotRepeatIt() throws {
+        let left = "Your room is ready"
+        var early = StreamingCommitter(timing: .clause, language: .english, speed: .balanced)
+        var full = StreamingCommitter(timing: .sentence, language: .english, speed: .fast)
+        let boundary = TextAudioBoundary(characterOffset: left.count + 1, audioEnd: 1.2)
+        let a = RecognitionUpdate(text: left + ",", isFinal: false, start: 0, end: 1.45, boundaries: [boundary])
+        let b = RecognitionUpdate(text: left + ", you", isFinal: false, start: 0, end: 1.82, boundaries: [boundary])
+        for pass in [a, a] {
+            XCTAssertTrue(early.process(pass, now: pass.end).segments.isEmpty)
+            XCTAssertTrue(full.process(pass, now: pass.end).segments.isEmpty)
+        }
+        let result = early.process(b, now: b.end)
+        XCTAssertEqual(result.segments.map(\.segment.text), [left])
+        XCTAssertEqual(result.draft, "you")
+        XCTAssertTrue(full.process(b, now: b.end).segments.isEmpty)
+        let final = RecognitionUpdate(text: left + ", you can go upstairs.", isFinal: true, start: 0, end: 3)
+        let tail = early.process(final, now: 3)
+        XCTAssertEqual(tail.confirmedIDs, result.segments.map(\.segment.id))
+        XCTAssertEqual(tail.segments.map(\.segment.text), ["you can go upstairs."])
+        XCTAssertEqual(tail.segments.first?.segment.start, 1.2)
+        XCTAssertEqual(full.process(final, now: 3).segments.map(\.segment.text), [final.text])
+    }
+
+    func testStableClosedClauseCanFinishAtCommaWithoutFollowingWords() {
+        var engine = StreamingCommitter(timing: .clause, language: .english, speed: .balanced)
+        let text = "The work is complete,"
+        let first = partial(text, prefix: text, end: 2.3)
+        XCTAssertTrue(engine.process(first, now: 1).segments.isEmpty)
+        XCTAssertTrue(engine.process(first, now: 2).segments.isEmpty)
+        let advanced = partial(text, prefix: text, end: 2.7)
+        XCTAssertEqual(engine.process(advanced, now: 2.7).segments.map(\.segment.text), ["The work is complete"])
+    }
+
+    func testConsecutiveEnglishClausesCommitInOrderWithNoReplayAtFinal() {
+        let first = "The room is ready"
+        let second = "we have checked the keys"
+        let prefix = first + ", " + second
+        let full = prefix + ", you can go upstairs."
+        var engine = StreamingCommitter(timing: .clause, language: .english, speed: .fast)
+        func update(_ text: String, end: Double, final: Bool = false) -> RecognitionUpdate {
+            var times = [TextAudioBoundary(characterOffset: first.count + 1, audioEnd: 1)]
+            if text.count > prefix.count {
+                times.append(.init(characterOffset: prefix.count + 1, audioEnd: 2))
+            }
+            return .init(text: text, isFinal: final, start: 0, end: end, boundaries: times)
+        }
+        XCTAssertTrue(engine.process(update(first + ",", end: 1.2), now: 1.2).segments.isEmpty)
+        let a = engine.process(update(first + ", we", end: 1.5), now: 1.5)
+        XCTAssertEqual(a.segments.map(\.segment.text), [first])
+        _ = engine.process(update(prefix + ",", end: 2.2), now: 2.2)
+        let b = engine.process(update(prefix + ", you", end: 2.6), now: 2.6)
+        XCTAssertEqual(b.segments.map(\.segment.text), [second])
+        XCTAssertEqual(b.segments.first?.segment.start, 1)
+        let final = engine.process(update(full, end: 3.6, final: true), now: 3.6)
+        XCTAssertEqual(final.segments.map(\.segment.text), ["you can go upstairs."])
+        XCTAssertEqual(final.confirmedIDs, (a.segments + b.segments).map(\.segment.id))
+        XCTAssertTrue(final.revisedIDs.isEmpty)
+    }
+
+    func testAutomaticEnglishCommaWithoutWordTimesAndUnsafeCommas() {
+        let left = "We have finished the presentation"
+        var stream = AutomaticInterpretationStream()
+        let a = RecognitionUpdate(text: left + ",", isFinal: false, start: 0, end: 1.5)
+        XCTAssertTrue(stream.process(a, source: .english, target: .chinese, now: 1.5).segments.isEmpty)
+        let b = RecognitionUpdate(text: left + ", now you", isFinal: false, start: 0, end: 2.1)
+        let segment = stream.process(b, source: .english, target: .chinese, now: 2.1)
+        XCTAssertEqual(segment.segments.map(\.segment.text), [left])
+        for unsafe in ["We ordered tea, coffee and milk", "If your room is ready, we",
+                       "The price is 1,200 dollars, you", "We are waiting for, you",
+                       "The room is not ready, please", "We need apples, oranges, and pears"] {
+            XCTAssertTrue(ClauseBoundary.candidates(in: Array(unsafe), after: 0, language: .english,
+                                                    simultaneous: true).isEmpty, unsafe)
+        }
+    }
+
     private func partial(_ text: String, prefix: String, end: Double = 3) -> RecognitionUpdate {
         RecognitionUpdate(text: text, isFinal: false, start: 0, end: end,
                           boundaries: [TextAudioBoundary(characterOffset: prefix.count, audioEnd: 2)])
