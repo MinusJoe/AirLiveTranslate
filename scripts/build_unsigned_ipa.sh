@@ -18,4 +18,4 @@ xcodebuild archive \
   2>&1 | tee build/unsigned-archive.log
 python3 scripts/package_unsigned_ipa.py \
   build/ios/AirPodsTranslator-unsigned.xcarchive/Products/Applications/AirPodsTranslator.app \
-  build/ios/ipa/AirLiveTranslate-unsigned.ipa
+  build/ios/ipa/VoxTranslate-unsigned.ipa

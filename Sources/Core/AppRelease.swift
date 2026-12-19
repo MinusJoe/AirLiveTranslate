@@ -40,7 +40,7 @@ struct AppRelease: Codable, Equatable, Sendable {
     }
 
     func validate() throws {
-        guard artifact == "AirLiveTranslate-unsigned.ipa", platform == "iPhoneOS", architecture == "arm64", !signedForInstallation,
+        guard ["VoxTranslate-unsigned.ipa", "AirLiveTranslate-unsigned.ipa"].contains(artifact), platform == "iPhoneOS", architecture == "arm64", !signedForInstallation,
               Self.allows(downloadURL), bytes > 0, sha256.utf8.count == 64,
               sha256.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }),
               [version, build, minimumIOS].allSatisfy({ ReleaseNumber($0) != nil }) else {

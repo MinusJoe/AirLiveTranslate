@@ -165,13 +165,13 @@ VoxTranslate 不按耳机品牌筛选。普通蓝牙耳机建议用「自动（�
 
 发布者使用以下步骤上架一个可更新版本：
 
-1. 用 Codemagic 的 `ios-unsigned-ipa` 工作流构建版本号或构建号更高的真机包。取出同次构建的 `AirLiveTranslate-unsigned.ipa` 和 `AirLiveTranslate-unsigned.json`（清单可能在构建附带的 artifacts ZIP 内）。
+1. 用 Codemagic 的 `ios-unsigned-ipa` 工作流构建版本号或构建号更高的真机包。取出同次构建的 `VoxTranslate-unsigned.ipa` 和 `VoxTranslate-unsigned.json`（清单可能在构建附带的 artifacts ZIP 内）。
 2. 在 `MinusJoe/AirLiveTranslate` 创建正式 GitHub Release，标签使用 JSON 的 `release_tag`（例如 `v0.1.17-build22`）。上传上述两个原名文件，将该 Release 发布为 Latest。可在 JSON 中加 `notes` 字符串作为更新说明。
 3. 在已装旧版且含更新器的 iPhone 上点「检查更新」。App 通过 HTTPS 读取 Latest 的 JSON，并从其中的版本专属 `download_url` 直接下载 IPA。开发分支构建和 PR 不会自动发布到这个渠道。
 
 若使用自有 HTTPS 站点，将 `Resources/Info.plist` 中的 `AirLiveUpdateFeedURL` 指向该站点固定的 JSON 地址，在 Codemagic 配置 `AIRLIVE_UPDATE_DOWNLOAD_BASE` 为版本目录的父 URL。先把 IPA 上传到清单指定的版本 URL，再替换固定地址的清单。所有文件应允许手机直接下载。
 
-已有自己的签名证书、只需要IPA时，在功能分支选择 `ios-unsigned-ipa`。它使用 iPhoneOS SDK 生成 arm64 Release archive，验证平台后打包 `Payload/*.app` 为 `AirLiveTranslate-unsigned.ipa`。这是真机应用包，需由你另行签名后安装；流程不会读取或上传你的证书。不要把 `ios-verify` 的模拟器 `.app.zip` 改后缀当作真机IPA。
+已有自己的签名证书、只需要IPA时，在功能分支选择 `ios-unsigned-ipa`。它使用 iPhoneOS SDK 生成 arm64 Release archive，验证平台后打包 `Payload/*.app` 为 `VoxTranslate-unsigned.ipa`。这是真机应用包，需由你另行签名后安装；流程不会读取或上传你的证书。不要把 `ios-verify` 的模拟器 `.app.zip` 改后缀当作真机IPA。
 
 ### 1. 使用独立仓库根目录
 
