@@ -15,9 +15,11 @@ final class ControlRecordingActivity {
     var sessionID: String? { activity?.attributes.sessionID }
 
     var permitsCapture: Bool {
-        guard startedFromControl else { return false }
-        guard let activity else { return true }
-        return activity.activityState == .active || activity.activityState == .stale
+        // The Live Activity is presentation state. Swiping it away, letting it
+        // expire, or losing authorization must not stop an audio session that
+        // was started from the Control Center tile. Explicit pause/stop calls
+        // finish, which clears startedFromControl.
+        return startedFromControl
     }
 
     static func endOrphansAtProcessLaunch() {

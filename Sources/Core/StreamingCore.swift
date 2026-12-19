@@ -480,7 +480,7 @@ struct SpeechJob: Identifiable, Sendable {
     let estimatedSeconds: Double
     /// Normalized source speech pace. One is ordinary conversational speed.
     /// This stays internal and never changes captions or status messages.
-    let sourcePace: Double? = nil
+    let sourcePace: Double?
 
     init(id: UUID, captionID: UUID?, language: AppLanguage, text: String,
          committedAtUptime: TimeInterval, queuedAtUptime: TimeInterval,
