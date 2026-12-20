@@ -454,6 +454,10 @@ struct StreamingCommitter {
 
     private func sentenceBoundary(in text: [Character], after start: Int, usable: (Int) -> Bool) -> Int? {
         guard start < text.count else { return nil }
+        if simultaneous, language == .english {
+            let lower = String(text[start...]).lowercased()
+            if lower.hasPrefix("if ") || lower.contains(" not") || lower.contains(" yet ") { return nil }
+        }
         let abbreviations: Set<String> = ["mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "e.g", "i.e"]
         for index in start..<text.count where ".!?。！？".contains(text[index]) {
             if text[index] == "." {
