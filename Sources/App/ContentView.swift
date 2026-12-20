@@ -17,7 +17,7 @@ struct ListeningTabs: View {
 }
 
 private enum AirLiveSection: Hashable {
-    case listen, translate, tools, models
+    case listen, translate, tools, models, settings
 }
 
 /// A tap starts only the selected route, even when preparation takes time.
@@ -40,6 +40,7 @@ struct ContentView: View {
     @StateObject private var workspace = TranslationWorkspace(listener: .shared)
     @State private var section = AirLiveSection.listen
     @State private var showSettings = false
+    @State private var showModel = false
     @AppStorage("captions.showOriginal") private var showOriginal = true
     @AppStorage("captions.highlightInformation") private var highlightInformation = true
     @State private var showCatchUp = false
@@ -87,6 +88,9 @@ struct ContentView: View {
             .navigationDestination(isPresented: $showSettings) {
                 SettingsView(model: model, showOriginal: $showOriginal, highlightInformation: $highlightInformation)
             }
+            .navigationDestination(isPresented: $showModel) {
+                ModelCenterDestination(showServices: true)
+            }
             .audioSheet(isPresented: $showCatchUp) {
                 CatchUpView(model: model, highlightInformation: highlightInformation,
                             requestReplay: { requestReplay($0) })
@@ -132,8 +136,11 @@ struct ContentView: View {
             Tab("工具", systemImage: AirLiveSymbol.tools.rawValue, value: AirLiveSection.tools) {
                 NavigationStack { TravelToolsView(workspace: workspace) }
             }
-            Tab("模型", systemImage: AirLiveSymbol.models.rawValue, value: AirLiveSection.models) {
-                NavigationStack { ModelCenterDestination(showServices: true) }
+            Tab("设置", systemImage: AirLiveSymbol.settings.rawValue, value: AirLiveSection.settings) {
+                NavigationStack {
+                    SettingsView(model: model, showOriginal: $showOriginal,
+                                 highlightInformation: $highlightInformation)
+                }
             }
         }
         .tint(AudioTheme.accent)
@@ -205,14 +212,14 @@ struct ContentView: View {
                 Menu {
                     Button { showNotebook = true } label: { Label("带着问题听", systemImage: "questionmark.bubble") }
                     Button { meetingSheet = model.minutesForReview } label: { Label("会议纪要", systemImage: AirLiveSymbol.minutes.rawValue) }
-                    Button { showSettings = true } label: { Label("设置", systemImage: AirLiveSymbol.settings.rawValue) }
+                    Button { showModel = true } label: { Label("模型", systemImage: AirLiveSymbol.models.rawValue) }
                 } label: { headerIcon(.more) }.accessibilityLabel("更多工具")
             } else {
                 GlassEffectContainer(spacing: 4) {
                     HStack(spacing: AudioTheme.itemGap) {
                         ListeningNotesMenu(notebook: model.notebook, showQuestions: { showNotebook = true },
                                            showMinutes: { meetingSheet = model.minutesForReview }) { headerIcon(.minutes) }
-                        Button { showSettings = true } label: { headerIcon(.settings) }.accessibilityLabel("打开设置")
+                        Button { showModel = true } label: { headerIcon(.models) }.accessibilityLabel("打开模型中心")
                     }
                 }
             }
