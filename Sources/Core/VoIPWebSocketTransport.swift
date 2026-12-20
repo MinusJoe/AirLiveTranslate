@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
 
 /// Signaling and PCM media fallback used until the project adds a native
 /// WebRTC package. The wire format is intentionally close to the WebRTC
