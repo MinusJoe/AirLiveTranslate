@@ -64,6 +64,10 @@ private enum PrefixAlignment {
         guard !old.isEmpty, current.starts(with: old, by: { $0.key == $1.key }) else { return nil }
         if current.count == old.count { return text.endIndex }
         let following = current[old.count]
+        if let terminal = prefix.last, ".!?。！？".contains(terminal) {
+            let observed = text[..<following.start].last(where: { ".!?。！？".contains($0) })
+            guard observed == terminal else { return nil }
+        }
         guard !["?", "？", "!", "！", "'", "’", "%", "％"].contains(following.key) else { return nil }
         return following.start
     }
@@ -250,7 +254,10 @@ struct StreamingCommitter {
                     ?? previousCompletePrefix(at: offset) else {
                 return canEstimateBoundary(offset) || rollingBoundary(offset)
             }
-            return time > max(update.start, committedThrough) && update.end - time >= evidence.sentenceTail
+            let short = ClauseBoundary.isShortStandalone(
+                String(characters[committedCount..<offset]), language: language)
+            let requiredTail = short ? min(evidence.sentenceTail, evidence.clauseTail) : evidence.sentenceTail
+            return time > max(update.start, committedThrough) && update.end - time >= requiredTail
         }
         let rollingOffset: Int? = {
             guard simultaneous, speed != .accurate, let earlier,
@@ -305,8 +312,11 @@ struct StreamingCommitter {
         let estimatedAudioEnd = measuredAudioEnd == nil && (canEstimateBoundary(boundary) || rollingBoundary(boundary))
             ? update.end - (rollingBoundary(boundary) ? evidence.clauseTail : evidence.sentenceTail) : nil
         let isEstimated = measuredAudioEnd == nil && estimatedAudioEnd != nil
+        let shortBoundary = ClauseBoundary.isShortStandalone(
+            String(characters[committedCount..<boundary]), language: language)
+        let requiredTail = shortBoundary ? min(evidence.sentenceTail, evidence.clauseTail) : evidence.sentenceTail
         guard let audioEnd = measuredAudioEnd ?? estimatedAudioEnd,
-              audioEnd > max(update.start, committedThrough), update.end - audioEnd >= evidence.sentenceTail else {
+              audioEnd > max(update.start, committedThrough), update.end - audioEnd >= requiredTail else {
             firstTimedObservation = nil
             timedCandidate = nil
             return batch
@@ -441,6 +451,8 @@ struct StreamingCommitter {
             }
             let candidate = String(text[start...index])
             if simultaneous && ClauseBoundary.needsMoreContext(String(candidate.dropLast()), language: language) { continue }
+            if simultaneous, language == .english,
+               WhisperLivePolicy.sensitive(String(candidate.dropLast())) { continue }
             let letters = candidate.filter(\.isLetter).count
             let cjk = candidate.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value) }
             let words = candidate.split(whereSeparator: { $0.isWhitespace }).count

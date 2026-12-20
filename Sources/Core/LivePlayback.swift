@@ -182,9 +182,21 @@ struct StreamSpeechLead {
     }
 
     mutating func next(original: String, language: AppLanguage) -> String? {
-        guard offered == nil, !interrupted, !original.isEmpty, latest.hasPrefix(previous),
-              previous.hasPrefix(sent), previous.count > sent.count,
+        guard offered == nil, !interrupted, !original.isEmpty, latest.hasPrefix(sent),
               !original.contains(where: { "?!？！".contains($0) }) else { return nil }
+        let cumulative = latest.hasPrefix(previous) && previous.hasPrefix(sent) && previous.count > sent.count
+        if !cumulative {
+            let body = latest.dropFirst(sent.count)
+            guard let punctuation = body.firstIndex(where: { ".!?。！？".contains($0) }),
+                  punctuation > body.startIndex else { return nil }
+            let end = body.index(after: punctuation)
+            let head = String(body[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard sourceAllows(head, original: original, language: language) else { return nil }
+            offered = String(latest.prefix(sent.count + body.distance(from: body.startIndex, to: end)))
+            target = language
+            modelBoundary = false
+            return head
+        }
         let remaining = latest.dropFirst(sent.count)
         let body = remaining.drop { $0.isWhitespace || ",，;；、".contains($0) }
         let offset = latest.distance(from: latest.startIndex, to: body.startIndex)
@@ -212,6 +224,7 @@ struct StreamSpeechLead {
                   !head.contains(where: \.isNewline),
                   !SpeechBrief.protected(bare),
                   !ClauseBoundary.needsMoreContext(bare, language: language),
+                  sourceAllows(head, original: original, language: language),
                   !head.dropLast().contains(where: { ".…?!。！？".contains($0) }) else { continue }
             if language == .english,
                bare.split(whereSeparator: \.isWhitespace).count < 3,
@@ -238,6 +251,16 @@ struct StreamSpeechLead {
         if let first = normalized.dropFirst(prefix.count).first, first.isLetter, prefix.last?.isLetter == true,
            first.isASCII || prefix.last?.isASCII == true { return false }
         return true
+    }
+
+    private func sourceAllows(_ head: String, original: String, language: AppLanguage) -> Bool {
+        guard language == .english,
+              original.contains(where: \.isLetter),
+              head.contains(where: \.isLetter) else { return true }
+        func normalized(_ value: String) -> String {
+            value.lowercased().filter { $0.isLetter || $0.isNumber }
+        }
+        return normalized(original).hasPrefix(normalized(head))
     }
 
     func stillMatches(_ value: String) -> Bool {
