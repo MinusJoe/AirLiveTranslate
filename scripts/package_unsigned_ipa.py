@@ -49,7 +49,7 @@ def validate_app(app):
     return info
 
 
-DEFAULT_DOWNLOAD_BASE = 'https://github.com/MinusJoe/AirLiveTranslate/releases/download'
+DEFAULT_DOWNLOAD_BASE = 'https://github.com/MinusJoe/VoxTranslate/releases/download'
 
 
 def release_asset_url(base, tag, filename):

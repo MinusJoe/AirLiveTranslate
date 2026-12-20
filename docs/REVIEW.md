@@ -8,7 +8,7 @@
 
 已新增独立 `ReplayAdversarialTests.swift`（8 项）与 `HighlightAdversarialTests.swift`（7 项）。覆盖原语言快照、修订旧项/空白/超长拒绝、补听成功历史、整条预算、Unicode 分块、同一条目不同回放代次、UTF-16/组合 emoji/keycap、否定词边界和金额日期重叠。
 
-最终代码候选 `6470cf06b9a7f480ad7833fc98dbce18ab248796`，对应 [GitHub Actions run 44159071571](https://github.com/MinusJoe/AirLiveTranslate/actions/runs/44159071571)。协调 agent 读取的真实 CI 结果如下：
+最终代码候选 `6470cf06b9a7f480ad7833fc98dbce18ab248796`，对应 [GitHub Actions run 44159071571](https://github.com/MinusJoe/VoxTranslate/actions/runs/44159071571)。协调 agent 读取的真实 CI 结果如下：
 
 - Linux：61 个核心测试全部通过。
 - macOS：61 个核心测试全部通过。
@@ -43,7 +43,7 @@
 
 - 首轮候选 `f641eac`，GitHub Actions run `44147603126`：协调 agent 读取日志确认 Linux 与 macOS 的核心 Swift 代码真实编译成功；27 个核心测试中，更正提示拥塞测试失败。
 - 失败位置是独立测试 `testCongestionCannotSilentlyEvictTheOnlyCorrectionNotice`：普通译音会挤掉唯一更正提示。该提交早于队列优先级修复。修复保留测试断言，优先保留/合并更正提示并剔除普通积压。
-- 最终代码候选：`c3d8e6ef7b9b91879443a290780e3340a9c12105`，对应 [GitHub Actions run 44148400819](https://github.com/MinusJoe/AirLiveTranslate/actions/runs/44148400819)。以下结果由协调 agent 读取该次 CI 日志后交付核查记录。
+- 最终代码候选：`c3d8e6ef7b9b91879443a290780e3340a9c12105`，对应 [GitHub Actions run 44148400819](https://github.com/MinusJoe/VoxTranslate/actions/runs/44148400819)。以下结果由协调 agent 读取该次 CI 日志后交付核查记录。
 - Linux：28 个核心测试全部通过，包括原失败的更正提示拥塞用例和新增活跃字幕保留用例。
 - macOS / Xcode 26.6：28 个核心测试全部通过。
 - iOS hosted XCTest：34 个测试、0 失败（28 核心 + 6 PCM），日志 `TEST SUCCEEDED`，记录时间 18:35:23 UTC。

@@ -108,4 +108,4 @@
 
 已提前提交的文字被修订后，若旧内容未排入播放缓冲，最终正确整句正常播放一次；若已排入缓冲，保守视为可能入耳，给短更正提示并仅更新最终整句字幕。评估时分别记录这两类，不把未排入缓冲与已听见混为一谈。
 
-Linux 核心测试在 [运行 44148400819](https://github.com/MinusJoe/AirLiveTranslate/actions/runs/44148400819) 中 28 项通过，前一轮存在更正提示优先失败并已修复。该包只验证 Foundation 核心逻辑，**不证明** iOS 编译、真实模型口音质量、录放音硬件或声学延迟。详细状态见 `ACCEPTANCE.md` 第 9 节。
+Linux 核心测试在 [运行 44148400819](https://github.com/MinusJoe/VoxTranslate/actions/runs/44148400819) 中 28 项通过，前一轮存在更正提示优先失败并已修复。该包只验证 Foundation 核心逻辑，**不证明** iOS 编译、真实模型口音质量、录放音硬件或声学延迟。详细状态见 `ACCEPTANCE.md` 第 9 节。

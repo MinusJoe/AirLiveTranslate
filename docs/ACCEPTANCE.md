@@ -152,7 +152,7 @@
 | 范围 | 状态 | 证据与准确含义 |
 | --- | --- | --- |
 | 首轮 Linux 核心测试 | 发现失败 | `f641` 开头的首轮提交运行 27 项，1 项更正提示优先相关测试失败；不是全通过。随后修复提示保留逻辑并增加回归覆盖。 |
-| 修复后 Linux 核心测试 | **28 项通过** | [GitHub Actions 运行 44148400819](https://github.com/MinusJoe/AirLiveTranslate/actions/runs/44148400819)，冻结应用提交 `c3d8e6ef7b9b91879443a290780e3340a9c12105`。`Package.swift` 仅构建 `Sources/Core`；该结果不包含 SwiftUI/Speech/Translation/AVAudio 集成。 |
+| 修复后 Linux 核心测试 | **28 项通过** | [GitHub Actions 运行 44148400819](https://github.com/MinusJoe/VoxTranslate/actions/runs/44148400819)，冻结应用提交 `c3d8e6ef7b9b91879443a290780e3340a9c12105`。`Package.swift` 仅构建 `Sources/Core`；该结果不包含 SwiftUI/Speech/Translation/AVAudio 集成。 |
 | macOS/iOS SDK 编译与测试 | **通过** | 同一运行44148400819，Xcode26.6：macOS核心28项通过；iOS hosted XCTest共34项零失败，`TEST SUCCEEDED`；Release真机架构无签名`BUILD SUCCEEDED`。 |
 | PCM/AVAudio 平台测试 | **6 项通过** | 包含在iOS 34项测试中：左右PCM隔离、mono拒绝、复制独立、重采样和单声道上混。它们不证明AirPods物理耳侧、收音或出声延迟。 |
 | 签名安装、AirPods、锁屏、口音、声学延迟 | **未执行** | 需要目标设备与人工语料；无真实测量数据。 |
@@ -215,7 +215,7 @@
 | 范围 | 当前结论 | 说明 |
 | --- | --- | --- |
 | 需求↔源码 | 已完成静态对照 | 未发现尚未处理的本轮 P0 功能遗漏；不是完整验收通过声明 |
-| Linux 核心测试 | **61 项通过** | [本轮 CI 运行 44159071571](https://github.com/MinusJoe/AirLiveTranslate/actions/runs/44159071571)，对应代码 `6470cf06b9a7f480ad7833fc98dbce18ab248796`；只覆盖 Foundation 核心逻辑及规则，不等于设备声音通过 |
+| Linux 核心测试 | **61 项通过** | [本轮 CI 运行 44159071571](https://github.com/MinusJoe/VoxTranslate/actions/runs/44159071571)，对应代码 `6470cf06b9a7f480ad7833fc98dbce18ab248796`；只覆盖 Foundation 核心逻辑及规则，不等于设备声音通过 |
 | macOS 核心测试 | **61 项通过** | 同一本轮运行已完成；结果与本轮代码关联，不复用上一轮成绩 |
 | iOS hosted XCTest | **67 项通过，0 失败** | 同一运行记录 `TEST SUCCEEDED`，覆盖本轮核心测试和 Apple 平台 PCM 测试；不等于 UI 交互或 AirPods 硬件验证 |
 | Release 真机架构构建 | **无签名构建通过** | 同一运行记录 `BUILD SUCCEEDED`；未签名构建不是可安装 IPA，也不证明已在用户设备运行 |

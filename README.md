@@ -82,11 +82,11 @@ VoxTranslate 不按耳机品牌筛选。普通蓝牙耳机建议用「自动（�
 
 在电脑浏览器中打开 [IPA 离线检查页](scripts/airlive-ipa-check.html)，选择签名工具导出的最终 IPA。页面在本机核对扩展标识、类型、版本、听译指令与 ZIP 权限，不上传文件。可另存副本修复不完整的 ZIP 权限标记。检查结果不能证明签名有效或系统已允许启动扩展。
 
-项目仓库：[MinusJoe/AirLiveTranslate](https://github.com/MinusJoe/AirLiveTranslate)。Xcode 工程及 target 名保持 `AirPodsTranslator`。
+项目仓库：[MinusJoe/VoxTranslate](https://github.com/MinusJoe/VoxTranslate)。Xcode 工程及 target 名保持 `AirPodsTranslator`。
 
 原生 iPhone 实验版。本机识别语音并区分发言者，自动模式使用 Whisper Base 的 99 个语种标签，固定识别及本机翻译的可用语种由设备提供。文字翻译可用本机翻译包或自定义服务。生成式 AI 使用你选定的服务，没配置也可记录和导出。
 
-历史 [GitHub Actions 验证记录](https://github.com/MinusJoe/AirLiveTranslate/actions/runs/44159071571) 对应早期提交 6470cf06。本地后续改动未包含在该次验证中。实际界面交互、AirPods 播音、声学延迟及口音质量仍待实测。
+历史 [GitHub Actions 验证记录](https://github.com/MinusJoe/VoxTranslate/actions/runs/44159071571) 对应早期提交 6470cf06。本地后续改动未包含在该次验证中。实际界面交互、AirPods 播音、声学延迟及口音质量仍待实测。
 
 用户目标设备为 iPhone 17 / iOS 27.0.1 / AirPods Pro 3。编译需要 iOS 27 或更高版本的 SDK，最低部署版本为 iOS 26.0。耳机远场收音需要 iOS 26.2 或更新版本及相应硬件。
 
@@ -135,7 +135,7 @@ VoxTranslate 不按耳机品牌筛选。普通蓝牙耳机建议用「自动（�
 
 ## GitHub 自动验证
 
-`.github/workflows/ios-ci.yml` 在 `main`、`codex/**` 推送和 PR 时运行：Linux 执行纯 Swift 核心测试，macOS 执行核心与 iOS hosted 测试、真机架构无签名编译。测试结果以 [Actions](https://github.com/MinusJoe/AirLiveTranslate/actions) 的对应提交记录为准；工作流文件存在不等于运行已通过。签名 IPA 仍使用下方 Codemagic 流程。
+`.github/workflows/ios-ci.yml` 在 `main`、`codex/**` 推送和 PR 时运行：Linux 执行纯 Swift 核心测试，macOS 执行核心与 iOS hosted 测试、真机架构无签名编译。测试结果以 [Actions](https://github.com/MinusJoe/VoxTranslate/actions) 的对应提交记录为准；工作流文件存在不等于运行已通过。签名 IPA 仍使用下方 Codemagic 流程。
 
 固定左/右麦克风须由用户在 iOS 的 AirPods 设置里操作；App 不声称能控制每个物理麦克风。固定侧与远场算法的组合没有真机证据。单耳不播放译文也不代表该耳被独立设成通透模式。
 
@@ -166,7 +166,7 @@ VoxTranslate 不按耳机品牌筛选。普通蓝牙耳机建议用「自动（�
 发布者使用以下步骤上架一个可更新版本：
 
 1. 用 Codemagic 的 `ios-unsigned-ipa` 工作流构建版本号或构建号更高的真机包。取出同次构建的 `VoxTranslate-unsigned.ipa` 和 `VoxTranslate-unsigned.json`（清单可能在构建附带的 artifacts ZIP 内）。
-2. 在 `MinusJoe/AirLiveTranslate` 创建正式 GitHub Release，标签使用 JSON 的 `release_tag`（例如 `v0.1.17-build22`）。上传上述两个原名文件，将该 Release 发布为 Latest。可在 JSON 中加 `notes` 字符串作为更新说明。
+2. 在 `MinusJoe/VoxTranslate` 创建正式 GitHub Release，标签使用 JSON 的 `release_tag`（例如 `v0.1.17-build22`）。上传上述两个原名文件，将该 Release 发布为 Latest。可在 JSON 中加 `notes` 字符串作为更新说明。
 3. 在已装旧版且含更新器的 iPhone 上点「检查更新」。App 通过 HTTPS 读取 Latest 的 JSON，并从其中的版本专属 `download_url` 直接下载 IPA。开发分支构建和 PR 不会自动发布到这个渠道。
 
 若使用自有 HTTPS 站点，将 `Resources/Info.plist` 中的 `AirLiveUpdateFeedURL` 指向该站点固定的 JSON 地址，在 Codemagic 配置 `AIRLIVE_UPDATE_DOWNLOAD_BASE` 为版本目录的父 URL。先把 IPA 上传到清单指定的版本 URL，再替换固定地址的清单。所有文件应允许手机直接下载。
@@ -175,7 +175,7 @@ VoxTranslate 不按耳机品牌筛选。普通蓝牙耳机建议用「自动（�
 
 ### 1. 使用独立仓库根目录
 
-本仓库已按独立 App 布局组织，`codemagic.yaml` 位于仓库根目录。在 Codemagic 中连接 `MinusJoe/AirLiveTranslate`。PR #1 尚未合并时，请选择 `codex/low-latency-ui` 分支测试本版本；合并后再选择 `main`。源码压缩包按相同根目录结构打包。
+本仓库已按独立 App 布局组织，`codemagic.yaml` 位于仓库根目录。在 Codemagic 中连接 `MinusJoe/VoxTranslate`。PR #1 尚未合并时，请选择 `codex/low-latency-ui` 分支测试本版本；合并后再选择 `main`。源码压缩包按相同根目录结构打包。
 
 提交源码不会自动触发本项目的 Codemagic 工作流。构建需要在 Codemagic 中手动启动；签名私钥只配置在平台的安全签名设置里。
 

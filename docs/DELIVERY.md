@@ -2,7 +2,7 @@
 
 交付日期：2026-11-18（Asia/Tokyo）。总体状态：**Partially verified / 部分验证**。
 
-本版本位于 [PR #1](https://github.com/MinusJoe/AirLiveTranslate/pull/1) 的 `codex/low-latency-ui` 分支，按用户要求保留 PR，暂不合并。最低 iOS 26.0，远场能力需 iOS 26.2+ 和实际设备支持。
+本版本位于 [PR #1](https://github.com/MinusJoe/VoxTranslate/pull/1) 的 `codex/low-latency-ui` 分支，按用户要求保留 PR，暂不合并。最低 iOS 26.0，远场能力需 iOS 26.2+ 和实际设备支持。
 
 ## 本轮功能
 
@@ -26,7 +26,7 @@
 
 验证代码：`6470cf06b9a7f480ad7833fc98dbce18ab248796`。
 
-[GitHub Actions 44159071571](https://github.com/MinusJoe/AirLiveTranslate/actions/runs/44159071571)：
+[GitHub Actions 44159071571](https://github.com/MinusJoe/VoxTranslate/actions/runs/44159071571)：
 
 | 检查 | 结果 |
 | --- | --- |
