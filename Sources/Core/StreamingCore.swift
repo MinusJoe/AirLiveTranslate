@@ -205,6 +205,9 @@ struct StreamingCommitter {
             for observation in observations.reversed() {
                 guard observation.end > max(update.start, committedThrough),
                       let cut = PrefixAlignment.matchingEnd(of: prefix, in: observation.text) else { break }
+                let oldPunctuation = observation.text[..<cut].last(where: { ".!?。！？".contains($0) })
+                let newPunctuation = characters[offset...].first(where: { ".!?。！？".contains($0) })
+                if oldPunctuation != nil && newPunctuation != oldPunctuation { break }
                 if let timed {
                     // Prefer the two word timestamps when available. A partial
                     // that ended exactly here still provides independent evidence.
@@ -223,7 +226,7 @@ struct StreamingCommitter {
         batch.draft = ClauseBoundary.fragment(String(characters.dropFirst(committedCount)))
         func canEstimateBoundary(_ offset: Int) -> Bool {
             guard simultaneous, speed != .accurate, let earlier,
-                  update.end - earlier.end >= evidence.advance,
+                  update.end - earlier.end >= max(evidence.advance, speed.preview.secondGap),
                   PrefixAlignment.matchingEnd(of: String(characters[..<offset]), in: earlier.text) != nil else { return false }
             let phrase = String(characters[committedCount..<offset])
             let bare = phrase.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
@@ -234,7 +237,7 @@ struct StreamingCommitter {
         }
         func rollingBoundary(_ offset: Int) -> Bool {
             guard simultaneous, speed != .accurate, let earlier,
-                  update.end - earlier.end >= evidence.advance,
+                  update.end - earlier.end >= max(evidence.advance, speed.preview.secondGap),
                   offset > committedCount + 6 else { return false }
             let prior = Array(earlier.text)
             guard offset <= prior.count, offset <= characters.count,
@@ -350,7 +353,9 @@ struct StreamingCommitter {
         let endsAtComma = simultaneous && language == .english && clause != nil &&
             tail.contains(where: { ",，".contains($0) }) && tail.allSatisfy { $0.isWhitespace || ",，".contains($0) }
         if simultaneous, (tail.contains(where: \.isLetter) || endsAtComma) {
-            if precedingEnd != nil, let earlier {
+            if shortBoundary {
+                agreed = true
+            } else if precedingEnd != nil, let earlier {
                 let minimumAdvance = max(evidence.advance, speed.preview.secondGap)
                 agreed = update.end - earlier.end >= minimumAdvance
             }
