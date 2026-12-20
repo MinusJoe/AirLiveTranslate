@@ -471,7 +471,7 @@ struct StreamingCommitter {
                 let priced = String(candidate).range(of: #"(?i)(?:[$£¥€]\s*\d|\b\d+(?:\.\d+)?\s+(?:dollars?|euros?|pounds?|yen))"#, options: .regularExpression) != nil
                 if !priced { continue }
             }
-            let following = characters[(index + 1)...].drop(while: { $0.isWhitespace })
+            let following = text[(index + 1)...].drop(while: { $0.isWhitespace })
             let followingText = String(following.prefix(4)).lowercased()
             if simultaneous, language == .english,
                followingText.hasPrefix("yet") || following.first?.isNumber == true { continue }
