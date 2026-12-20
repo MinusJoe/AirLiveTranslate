@@ -2,18 +2,23 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>CFBundleDevelopmentRegion</key><string>zh-Hans</string>
-  <key>CFBundleDisplayName</key><string>耳边译</string>
+  <key>CFBundleDisplayName</key><string>VoxTranslate</string>
+  <key>AirLiveUpdateFeedURL</key><string>https://github.com/MinusJoe/VoxTranslate/releases/latest/download/VoxTranslate-unsigned.json</string>
   <key>CFBundleExecutable</key><string>$(EXECUTABLE_NAME)</string>
   <key>CFBundleIdentifier</key><string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
-  <key>CFBundleName</key><string>$(PRODUCT_NAME)</string>
+  <key>CFBundleName</key><string>VoxTranslate</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
   <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
   <key>LSRequiresIPhoneOS</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>在你主动开启听译后采集讲话，供本机识别和翻译。音频不会保存。</string>
-  <key>NSSpeechRecognitionUsageDescription</key><string>将讲话转成文字供本机翻译。本应用要求设备端识别，不会自动切换云端识别。</string>
-  <key>UIBackgroundModes</key><array><string>audio</string></array>
+  <key>NSLocalNetworkUsageDescription</key><string>双机对话时查找附近配对的 iPhone，仅交换文字。</string>
+  <key>NSBonjourServices</key><array><string>_duowave-talk._tcp</string></array>
+  <key>NSCameraUsageDescription</key><string>扫描双机对话配对码，在本机识别菜单、路牌、文件、价签和小票，用于翻译、价格换算与记账。选择在线翻译时会发送待译文字。</string>
+  <key>NSSupportsLiveActivities</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>开始听译或登记声纹时，在本机处理麦克风音频。选择自定义翻译服务后只发送待译文字。</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>在设备上把讲话转成字幕，再按你选择的模型翻译文字。</string>
+  <key>UIBackgroundModes</key><array><string>audio</string><string>screen-capture</string></array>
   <key>UILaunchScreen</key><dict/>
   <key>UISupportedInterfaceOrientations</key><array><string>UIInterfaceOrientationPortrait</string></array>
 </dict></plist>
