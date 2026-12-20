@@ -192,10 +192,10 @@ final class VoIPCallManager: NSObject, ObservableObject, CXProviderDelegate {
     }
 
     private func requestTransaction(_ transaction: CXTransaction) async throws {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             controller.request(transaction) { error in
                 if let error { continuation.resume(throwing: error) }
-                else { continuation.resume() }
+                else { continuation.resume(returning: ()) }
             }
         }
     }
