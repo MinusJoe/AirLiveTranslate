@@ -855,6 +855,46 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "9A70B4A92D0999B095BB742F";
 		};
+		"D8D1E896D201FA754C319128" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/App/VoIPCallManager.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"26726630D224FE33B3B01933" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "D8D1E896D201FA754C319128";
+		};
+		"A6AD8DCA67CD472CADDD9108" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/App/VoIPCallView.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"7AE400FBD1F3E5EEB41C40EB" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "A6AD8DCA67CD472CADDD9108";
+		};
+		"2B3689CFFC80BD27E1DE2983" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/App/VoIPDuplexAudio.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"B9054C64056A3948B3DAE1B5" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "2B3689CFFC80BD27E1DE2983";
+		};
+		"62DD551B3C5E003BD383B8D4" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/App/VoIPWebRTCAdapter.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"0BD7BABA18C2E70BD75470A7" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "62DD551B3C5E003BD383B8D4";
+		};
 		"776EEB7D829BE1FD8A5362BC" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -1518,6 +1558,36 @@
 		"223BEFE1B92656B48247B70B" = {
 			"isa" = "PBXBuildFile";
 			"fileRef" = "A43923114DF946D3E751F50A";
+		};
+		"04974B7C8CE5159EAF82D290" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/Core/VoIPCall.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"58A65EAF441B660AEFE65AF5" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "04974B7C8CE5159EAF82D290";
+		};
+		"CB643EBF314BB695AB7FD86A" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/Core/VoIPMockTransport.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"C9E4B68090F5E522D2089623" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "CB643EBF314BB695AB7FD86A";
+		};
+		"CDEB922758B6E7FE91FDF54B" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/Core/VoIPWebSocketTransport.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"E96A95B30DA08158DD91FEC5" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "CDEB922758B6E7FE91FDF54B";
 		};
 		"7D434265D3CB44B223FAADF9" = {
 			"isa" = "PBXFileReference";
@@ -2279,6 +2349,26 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "A8A97C58DFBEC373BDABADF4";
 		};
+		"85FC1CA9E04C296C35D22C8E" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Tests/VoIPCallTests.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"E80429F44B35CC4ED88915D9" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "85FC1CA9E04C296C35D22C8E";
+		};
+		"921CC85C7C9559137D37C9BE" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Tests/VoIPMockTransportTests.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"16AC70E3157C012C13374D6C" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "921CC85C7C9559137D37C9BE";
+		};
 		"3038BA50C446799E065B9345" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -2494,6 +2584,10 @@
 				"CCC44125B8698CBD7DA876B3",
 				"AE14C2D4EE29995684E061E3",
 				"9A70B4A92D0999B095BB742F",
+				"D8D1E896D201FA754C319128",
+				"A6AD8DCA67CD472CADDD9108",
+				"2B3689CFFC80BD27E1DE2983",
+				"62DD551B3C5E003BD383B8D4",
 				"776EEB7D829BE1FD8A5362BC",
 				"886773D6786C780443935140",
 				"4F84BB61021F39567A4AF376",
@@ -2560,6 +2654,9 @@
 				"61963AEE3353181F12E900F9",
 				"5C3D741C60966102D8BDC2C6",
 				"A43923114DF946D3E751F50A",
+				"04974B7C8CE5159EAF82D290",
+				"CB643EBF314BB695AB7FD86A",
+				"CDEB922758B6E7FE91FDF54B",
 				"7D434265D3CB44B223FAADF9",
 				"7F2DA8E58F5B0EC902465858",
 				"F0873BB1E621B6C50C3ED779",
@@ -2643,6 +2740,8 @@
 				"C66EDCB8203DCF3CB363FA5B",
 				"A9D0C68BE62879F38EECF2E8",
 				"A8A97C58DFBEC373BDABADF4",
+				"85FC1CA9E04C296C35D22C8E",
+				"921CC85C7C9559137D37C9BE",
 				"3038BA50C446799E065B9345",
 			);
 			"name" = "Tests";
@@ -2741,6 +2840,23 @@
 			"isa" = "PBXBuildFile";
 			"productRef" = "0C951C91FB9552E65222D700";
 		};
+		"D52EDB194D736D7F4BE73078" = {
+			"isa" = "XCRemoteSwiftPackageReference";
+			"repositoryURL" = "https://github.com/stasel/WebRTC.git";
+			"requirement" = {
+				"kind" = "exactVersion";
+				"version" = "154.0.0";
+			};
+		};
+		"874D0426335A142EA5E5273C" = {
+			"isa" = "XCSwiftPackageProductDependency";
+			"package" = "D52EDB194D736D7F4BE73078";
+			"productName" = "WebRTC";
+		};
+		"DB416A2DAFAF12B4F255795D" = {
+			"isa" = "PBXBuildFile";
+			"productRef" = "874D0426335A142EA5E5273C";
+		};
 		"AFF87A50730392B6633ACECE" = {
 			"isa" = "PBXSourcesBuildPhase";
 			"buildActionMask" = 2147483647;
@@ -2830,6 +2946,10 @@
 				"6D1FE0C2DE8F86147D94A94B",
 				"708C700FD981B92072798EC5",
 				"27CBB7205B8E16C642949CCE",
+				"26726630D224FE33B3B01933",
+				"7AE400FBD1F3E5EEB41C40EB",
+				"B9054C64056A3948B3DAE1B5",
+				"0BD7BABA18C2E70BD75470A7",
 				"757EEC1E8DAF027604349562",
 				"9795F20BF246E90AD6E2DD8B",
 				"431301AC372EBC517749CEFB",
@@ -2896,6 +3016,9 @@
 				"9811ED73549388F6CC7A268F",
 				"FF8CA268B2CCA1479BDA1958",
 				"223BEFE1B92656B48247B70B",
+				"58A65EAF441B660AEFE65AF5",
+				"C9E4B68090F5E522D2089623",
+				"E96A95B30DA08158DD91FEC5",
 				"7CAF2BBC0CC779F23B5A37AB",
 				"8A8B6C88C85E6C4BD6751B6B",
 				"0E8AA63CB2C7097DBB98E177",
@@ -2913,6 +3036,7 @@
 				"60FB29021DDCFFA5DB380D05",
 				"C5084E1B5BAA694DD7EBEC4E",
 				"A6D5CD85CABB59A82FB62080",
+				"DB416A2DAFAF12B4F255795D",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
 		};
@@ -3085,6 +3209,8 @@
 				"FA5E93802730CF8CA541A540",
 				"762534D591D624B7AFE5D0AD",
 				"23CF58043BFEAD44E8B8D681",
+				"E80429F44B35CC4ED88915D9",
+				"16AC70E3157C012C13374D6C",
 				"6BF5E3BF3EC99FE93B1F1DC9",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
@@ -3519,3 +3645,4 @@
 	};
 	"rootObject" = "244210E48437B6556980A702";
 }
+

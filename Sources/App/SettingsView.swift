@@ -5,9 +5,6 @@ struct SettingsView: View {
     @ObservedObject var model: TranslationViewModel
     @Binding var showOriginal: Bool
     @Binding var highlightInformation: Bool
-    @AppStorage(CaptionSize.key) private var captionPoints = CaptionSize.standard
-    @Environment(\.airLiveTypeface) private var typeface
-    @AppStorage(AssistantHost.enabledKey) private var assistantEnabled = true
 
     var body: some View {
         List {
@@ -17,12 +14,13 @@ struct SettingsView: View {
                                    ? model.homeLanguage.localizedName + " ⇄ " + model.target.localizedName
                                    : model.sourceLabel + " → " + model.target.localizedName)
                 }.disabled(!model.canConfigure)
-                if LiveAudioInput.supportsAppPlayback {
-                    Picker("听译来源", selection: $model.liveInput) {
-                        Text("周围讲话").tag(LiveAudioInput.microphone)
+                Picker("听译来源", selection: $model.liveInput) {
+                    Text("周围讲话").tag(LiveAudioInput.microphone)
+                    Text("通话免提收音").tag(LiveAudioInput.handsFreeCall)
+                    if LiveAudioInput.supportsAppPlayback {
                         Text("其他 App 播放声音").tag(LiveAudioInput.appPlayback)
-                    }.disabled(!model.canConfigure)
-                }
+                    }
+                }.disabled(!model.canConfigure)
                 NavigationLink { ListeningReplaySettings(model: model) } label: {
                     LabeledContent("听译与回听", value: model.listeningTiming.title)
                 }
@@ -30,28 +28,11 @@ struct SettingsView: View {
                 if !model.canConfigure { Text("暂停后可修改。") }
             }.surfaceRow()
             Section {
-                NavigationLink {
-                    TypographySettings(pair: model.languagePair, showOriginal: showOriginal, highlight: highlightInformation)
-                } label: {
-                    LabeledContent("字体与字号", value: "\(typeface.name) · \(captionPoints) pt")
-                }
                 Toggle("显示原文", isOn: $showOriginal)
-            } header: { AudioSectionTitle("字幕") }
-            .surfaceRow()
-            Section {
-                Toggle(isOn: $assistantEnabled) {
-                    Label { Text("AI 助手悬浮球") } icon: { AssistantGlyph() }
-                }
-                AssistantIconPicker()
-                if model.liveInput == .microphone && (model.inputActive || model.captureSource == .headset) {
-                    NavigationLink { ListeningDeviceStatus(model: model) } label: {
-                        LabeledContent("收音状态", value: model.inputActive ? model.snapshot.inputModeLabel : "检查设备")
-                    }
-                }
                 NavigationLink("更多设置") {
-                    AdvancedListeningSettings(model: model, highlightInformation: $highlightInformation)
+                    AdvancedListeningSettings(model: model, showOriginal: $showOriginal,
+                                              highlightInformation: $highlightInformation)
                 }
-                NavigationLink("软件更新") { SoftwareUpdateView() }
             }.surfaceRow()
         }
         .settingsList()
@@ -141,7 +122,7 @@ private struct ListeningReplaySettings: View {
     }
 
     private var originalHint: String {
-        if model.liveInput != .microphone { return "切换到「周围讲话」后可启用原声缓存。" }
+        if !model.liveInput.usesMicrophone { return "切换到麦克风收音后可启用原声缓存。" }
         if model.originalReplayEnabled { return "暂停后仍可回听。结束会话、清空字幕或关闭缓存会清除原声。" }
         if !model.canConfigure { return "暂停听译后可以开启本次会话的原声缓存。" }
         return "开启后，从 App 手动开始的麦克风听译可回听最近 3 分钟原声。"
@@ -155,19 +136,17 @@ private struct ListeningReplaySettings: View {
                 Picker("识别精度", selection: Binding(get: { model.recognitionQuality }, set: model.selectRecognitionQuality)) {
                     ForEach(ListeningQuality.allCases) { Text($0.title).tag($0) }
                 }.disabled(!model.canConfigure)
-                if model.liveInput == .microphone {
+                if model.liveInput.usesMicrophone {
                     Picker("环境降噪", selection: Binding(get: { model.noiseFilter }, set: model.selectNoiseFilter)) {
                         ForEach(ListeningNoise.allCases) { Text($0.title).tag($0) }
                     }.disabled(!model.canConfigure)
                 }
             } header: { AudioSectionTitle("识别与翻译") } footer: {
                 Text(model.canConfigure ? model.listeningTiming.hint : "暂停后可修改。")
-                if model.liveInput == .microphone && model.noiseFilter == .strong {
+                if model.liveInput.usesMicrophone && model.noiseFilter == .strong {
                     Text("远处或轻声讲话容易漏听时，改用标准。")
                 }
             }.surfaceRow()
-            InterpretationTranslationSettings(model: model, services: model.modelPreferences)
-            ListeningAssistSection().disabled(!model.canConfigure)
             Section {
                 Picker("播报策略", selection: $model.playbackStrategy) {
                     ForEach(SimultaneousPlayback.allCases) { strategy in
@@ -194,7 +173,7 @@ private struct ListeningReplaySettings: View {
                     get: { model.originalReplayEnabled },
                     set: { if $0 { askCapture = true } else { askClear = true } }
                 ))
-                .disabled(!model.originalReplayEnabled && (!model.canConfigure || model.liveInput != .microphone))
+                .disabled(!model.originalReplayEnabled && (!model.canConfigure || !model.liveInput.usesMicrophone))
                 if model.originalReplayEnabled {
                     Button("关闭并清空原声", role: .destructive) { askClear = true }
                 }
@@ -225,12 +204,32 @@ private struct ListeningReplaySettings: View {
 
 private struct AdvancedListeningSettings: View {
     @ObservedObject var model: TranslationViewModel
+    @Binding var showOriginal: Bool
     @Binding var highlightInformation: Bool
+    @AppStorage(AssistantHost.enabledKey) private var assistantEnabled = true
 
     var body: some View {
         List {
             Section {
-                if model.liveInput == .microphone {
+                NavigationLink { TypographySettings(pair: model.languagePair, showOriginal: showOriginal,
+                                                     highlight: highlightInformation) } label: {
+                    Text("字体与字号")
+                }
+            } header: { AudioSectionTitle("个性化") }.surfaceRow()
+            ListeningAssistSection().disabled(!model.canConfigure)
+            Section {
+                Toggle(isOn: $assistantEnabled) {
+                    Label { Text("AI 助手悬浮球") } icon: { AssistantGlyph() }
+                }
+                AssistantIconPicker()
+                NavigationLink("VoIP 通话") {
+                    VoIPCallView(manager: model.voip, source: model.homeLanguage, target: model.target)
+                }
+                NavigationLink("模型中心") { ModelCenterDestination(showServices: true) }
+                NavigationLink("软件更新") { SoftwareUpdateView() }
+            } header: { AudioSectionTitle("功能") }.surfaceRow()
+            Section {
+                if model.liveInput.usesMicrophone {
                     Picker("识别麦克风", selection: Binding(get: { model.captureSource }, set: model.selectMicrophone)) {
                         ForEach(CaptureSource.allCases) { Text($0.name).tag($0) }
                     }.disabled(!model.canSelectMicrophone)
@@ -242,26 +241,7 @@ private struct AdvancedListeningSettings: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }
-                if model.automaticSource {
-                    NavigationLink {
-                        LiveRecognitionSettings(model: model)
-                    } label: { LabeledContent("识别模型", value: model.speechPreset.label) }
-                } else if model.availableVariants.isEmpty {
-                    LabeledContent("识别地区", value: "暂无可选地区")
-                } else {
-                    NavigationLink { SpeechRegionChooser(model: model) } label: {
-                        LabeledContent("识别地区", value: model.sourceVariant.name)
-                    }.disabled(!model.canConfigure)
-                }
                 Toggle("口音与语境复核", isOn: $model.accentAssist).disabled(!model.canConfigure)
-                Button(model.resourcesReady ? "重新检查语言资源" : "准备离线语言") { model.requestPreparation() }
-                    .disabled(!model.canConfigure)
-                if model.state == .preparing || model.state == .failed {
-                    Text(model.message).font(.footnote).foregroundStyle(AudioTheme.secondary)
-                    ModelPreparationStatus(library: model.modelLibrary, resources: model.preparationResources)
-                } else if model.resourcesReady {
-                    Label("模型已就绪", systemImage: AirLiveSymbol.ready.rawValue).font(.footnote)
-                }
             } header: { AudioSectionTitle("识别") }.surfaceRow()
             Section {
                 Picker("播放耳侧", selection: $model.outputSide) {
@@ -272,7 +252,6 @@ private struct AdvancedListeningSettings: View {
             } header: { AudioSectionTitle("耳机") }.surfaceRow()
             Section {
                 Toggle("关键信息高亮与核对", isOn: $highlightInformation)
-                NavigationLink("汇率与单位换算") { ConversionSettingsView() }
             } header: { AudioSectionTitle("字幕") }.surfaceRow()
             Section {
                 Picker("锁屏与灵动岛", selection: Binding(get: { model.lockScreenCaptions }, set: model.selectLockDisplay)) {
@@ -309,7 +288,7 @@ struct ListeningDeviceStatus: View {
                     Spacer()
                     AudioRoutePicker().frame(width: AudioTheme.touchTarget, height: AudioTheme.touchTarget).accessibilityLabel("选择系统音频输出")
                 }
-                if model.liveInput == .microphone {
+                if model.liveInput.usesMicrophone {
                     if let seconds = model.probeSeconds {
                         Button(seconds == 0 ? "取消连接" : "停止远场测试 · \(seconds) 秒") { model.cancelProbe() }
                     } else {
@@ -318,7 +297,7 @@ struct ListeningDeviceStatus: View {
                 }
             }.surfaceRow()
             Section {
-                if model.liveInput == .microphone {
+                if model.liveInput.usesMicrophone {
                     LabeledContent("麦克风权限", value: model.microphonePermission)
                     ListeningMicrophoneDetails(model: model)
                 }
@@ -417,7 +396,7 @@ private struct ListeningPerformance: View {
                 LabeledContent("增量预译", value: "\(metrics.incrementalDrafts) 次")
                 LabeledContent("流式预播", value: "\(metrics.streamedLeads) 段")
                 LabeledContent("模型语义分段", value: "\(metrics.modelBreaks) 次")
-                if model.liveInput == .microphone {
+                if model.liveInput.usesMicrophone {
                     LabeledContent("人声检测", value: metrics.voiceDetector)
                     LabeledContent("过滤环境声", value: "\(metrics.rejectedNoise) 段")
                 }
@@ -515,3 +494,4 @@ struct AudioRoutePicker: UIViewRepresentable {
     }
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
 }
+

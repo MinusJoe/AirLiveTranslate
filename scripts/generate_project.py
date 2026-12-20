@@ -100,7 +100,11 @@ def generate(bundle_id: str, team: str, build_number: str):
                       requirement={"kind": "exactVersion", "version": "0.9.21"})
     zip_product = add("zip-product", "XCSwiftPackageProductDependency", package=zip_package, productName="ZIPFoundation")
     zip_link = add("zip-framework", "PBXBuildFile", productRef=zip_product)
-    app_phases = [phase("app-sources", "PBXSourcesBuildPhase", source_builds), phase("app-frameworks", "PBXFrameworksBuildPhase", [audio_link, whisper_link, zip_link]), phase("app-resources", "PBXResourcesBuildPhase", resource_builds)]
+    webrtc_package = add("webrtc-package", "XCRemoteSwiftPackageReference", repositoryURL="https://github.com/stasel/WebRTC.git",
+                         requirement={"kind": "exactVersion", "version": "154.0.0"})
+    webrtc_product = add("webrtc-product", "XCSwiftPackageProductDependency", package=webrtc_package, productName="WebRTC")
+    webrtc_link = add("webrtc-framework", "PBXBuildFile", productRef=webrtc_product)
+    app_phases = [phase("app-sources", "PBXSourcesBuildPhase", source_builds), phase("app-frameworks", "PBXFrameworksBuildPhase", [audio_link, whisper_link, zip_link, webrtc_link]), phase("app-resources", "PBXResourcesBuildPhase", resource_builds)]
     embedded = add("embed-widget", "PBXBuildFile", fileRef=widget_product, settings={"ATTRIBUTES": ["RemoveHeadersOnCopy"]})
     share_embedded = add("embed-share", "PBXBuildFile", fileRef=share_product, settings={"ATTRIBUTES": ["RemoveHeadersOnCopy"]})
     app_phases.append(add("embed-extensions", "PBXCopyFilesBuildPhase", name="Embed App Extensions", dstPath="",
@@ -202,3 +206,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     generate(args.bundle_id, args.team, args.build_number)
     print(f"Generated {PROJECT.name} (iOS 26.0+, build SDK 27+)")
+
