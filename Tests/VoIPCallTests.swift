@@ -10,7 +10,7 @@ final class VoIPCallTests: XCTestCase {
         XCTAssertEqual(configuration.source, .chinese)
         XCTAssertEqual(configuration.target, .english)
         let signal = VoIPSignal(kind: .offer, callID: UUID(), payload: "sdp",
-                                source: .chinese.rawValue, target: .english.rawValue)
+                                source: AppLanguage.chinese.rawValue, target: AppLanguage.english.rawValue)
         let restored = try JSONDecoder().decode(VoIPSignal.self,
                                                 from: JSONEncoder().encode(signal))
         XCTAssertEqual(restored, signal)
