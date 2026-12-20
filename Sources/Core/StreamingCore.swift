@@ -290,6 +290,10 @@ struct StreamingCommitter {
             candidates.append(rollingOffset)
         }
         let clause = candidates.first { offset in
+            if simultaneous, let earlier,
+               PrefixAlignment.matchingEnd(of: String(characters[..<offset]), in: earlier.text) == nil {
+                return false
+            }
             guard offset < (sentence ?? Int.max),
                   let time = reliableEnd(at: offset, text: characters, boundaries: update.boundaries) ?? previousCompletePrefix(at: offset)
             else { return rollingBoundary(offset) }
@@ -467,6 +471,10 @@ struct StreamingCommitter {
                 let priced = String(candidate).range(of: #"(?i)(?:[$£¥€]\s*\d|\b\d+(?:\.\d+)?\s+(?:dollars?|euros?|pounds?|yen))"#, options: .regularExpression) != nil
                 if !priced { continue }
             }
+            let following = characters[(index + 1)...].drop(while: { $0.isWhitespace })
+            let followingText = String(following.prefix(4)).lowercased()
+            if simultaneous, language == .english,
+               followingText.hasPrefix("yet") || following.first?.isNumber == true { continue }
             let letters = candidate.filter(\.isLetter).count
             let cjk = candidate.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value) }
             let words = candidate.split(whereSeparator: { $0.isWhitespace }).count
