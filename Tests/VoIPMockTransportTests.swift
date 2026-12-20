@@ -13,7 +13,7 @@ final class VoIPMockTransportTests: XCTestCase {
         var received: [VoIPCallEvent] = []
         for await event in events {
             received.append(event)
-            if received.count == 5 { break }
+            if received.count == 6 { break }
         }
         XCTAssertTrue(received.contains { if case .connected = $0 { return true }; return false })
         XCTAssertEqual(received.compactMap { event -> VoIPSignal.Kind? in
@@ -22,7 +22,7 @@ final class VoIPMockTransportTests: XCTestCase {
         }, [.offer, .ice, .answer])
         XCTAssertTrue(received.contains { if case .translationText = $0 { return true }; return false })
         XCTAssertTrue(received.contains { if case .translatedAudio = $0 { return true }; return false })
-        XCTAssertEqual(signaling.history().map(\.kind), [.offer, .answer])
+        XCTAssertEqual(signaling.history().map(\.kind), [.offer, .ice, .answer])
     }
 }
 
