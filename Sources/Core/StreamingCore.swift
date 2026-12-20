@@ -468,6 +468,8 @@ struct StreamingCommitter {
             if simultaneous && ClauseBoundary.needsMoreContext(String(candidate.dropLast()), language: language) { continue }
             if simultaneous, language == .english,
                WhisperLivePolicy.sensitive(String(candidate.dropLast())) {
+                let lower = candidate.lowercased()
+                if lower.hasPrefix("if ") || lower.contains(" not") { continue }
                 let priced = String(candidate).range(of: #"(?i)(?:[$£¥€]\s*\d|\b\d+(?:\.\d+)?\s+(?:dollars?|euros?|pounds?|yen))"#, options: .regularExpression) != nil
                 if !priced { continue }
             }
