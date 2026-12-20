@@ -332,13 +332,3 @@ final class VoIPCallManager: NSObject, ObservableObject, CXProviderDelegate {
     }
 }
 
-enum VoIPCallError: LocalizedError {
-    case busy, noIncomingCall, peerConnectionUnavailable
-    var errorDescription: String? {
-        switch self {
-        case .busy: "当前已有通话会话。"
-        case .noIncomingCall: "当前没有等待接听的模拟来电。"
-        case .peerConnectionUnavailable: "WebRTC 连接未能建立。"
-        }
-    }
-}
