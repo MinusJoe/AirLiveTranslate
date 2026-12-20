@@ -383,6 +383,7 @@ struct StreamingCommitter {
         }
         let segment = SpeechSegment(text: ClauseBoundary.fragment(prefix),
                                     start: max(update.start, committedThrough), end: audioEnd, committedAtUptime: now)
+        if simultaneous, language == .english { print("DBG clause", update.text, prefix) }
         batch.segments.append(CommittedSegment(segment: segment, isProvisional: true, subtitleOnly: false))
         committedIDs.append(segment.id)
         committedPrefix = String(characters.prefix(boundary))
