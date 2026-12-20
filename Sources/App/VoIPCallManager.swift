@@ -117,7 +117,7 @@ final class VoIPCallManager: NSObject, ObservableObject, CXProviderDelegate {
     }
 
     private func acceptIncomingCall(_ action: CXAnswerCallAction? = nil) async {
-        guard state == .requesting, let configuration, let transport else {
+        guard state == .requesting, let transport else {
             action?.fail(); return
         }
         incomingAccepted = true

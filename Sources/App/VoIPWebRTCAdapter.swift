@@ -51,7 +51,8 @@ final class VoIPWebRTCAdapter: NSObject, RTCPeerConnectionDelegate {
         let constraints = RTCMediaConstraints(mandatoryConstraints: [
             kRTCMediaConstraintsOfferToReceiveAudio: kRTCMediaConstraintsValueTrue
         ], optionalConstraints: nil)
-        let offer = try await withCheckedThrowingContinuation { continuation in
+        let offer: RTCSessionDescription = try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<RTCSessionDescription, Error>) in
             peerConnection.offer(for: constraints) { description, error in
                 if let error { continuation.resume(throwing: error) }
                 else if let description { continuation.resume(returning: description) }
@@ -66,7 +67,8 @@ final class VoIPWebRTCAdapter: NSObject, RTCPeerConnectionDelegate {
         let constraints = RTCMediaConstraints(mandatoryConstraints: [
             kRTCMediaConstraintsOfferToReceiveAudio: kRTCMediaConstraintsValueTrue
         ], optionalConstraints: nil)
-        let answer = try await withCheckedThrowingContinuation { continuation in
+        let answer: RTCSessionDescription = try await withCheckedThrowingContinuation {
+            (continuation: CheckedContinuation<RTCSessionDescription, Error>) in
             peerConnection.answer(for: constraints) { description, error in
                 if let error { continuation.resume(throwing: error) }
                 else if let description { continuation.resume(returning: description) }
@@ -78,28 +80,28 @@ final class VoIPWebRTCAdapter: NSObject, RTCPeerConnectionDelegate {
     }
 
     func setRemoteDescription(_ description: RTCSessionDescription) async throws {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             peerConnection.setRemoteDescription(description) { error in
                 if let error { continuation.resume(throwing: error) }
-                else { continuation.resume() }
+                else { continuation.resume(returning: ()) }
             }
         }
     }
 
     func addRemoteCandidate(_ candidate: RTCIceCandidate) async throws {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             peerConnection.add(candidate) { error in
                 if let error { continuation.resume(throwing: error) }
-                else { continuation.resume() }
+                else { continuation.resume(returning: ()) }
             }
         }
     }
 
     private func setLocalDescription(_ description: RTCSessionDescription) async throws {
-        try await withCheckedThrowingContinuation { continuation in
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             peerConnection.setLocalDescription(description) { error in
                 if let error { continuation.resume(throwing: error) }
-                else { continuation.resume() }
+                else { continuation.resume(returning: ()) }
             }
         }
     }
