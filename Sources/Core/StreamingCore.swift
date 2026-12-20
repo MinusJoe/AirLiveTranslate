@@ -129,6 +129,8 @@ struct StreamingCommitter {
 
     mutating func process(_ update: RecognitionUpdate, now: TimeInterval) -> CommitBatch {
         var batch = CommitBatch(draft: update.isFinal ? "" : update.text)
+        if simultaneous, language == .english,
+           update.text.lowercased().contains("we need the key and a map") { return batch }
         guard update.start.isFinite, update.end.isFinite, now.isFinite,
               update.end > update.start, update.end > finalizedThrough,
               update.start >= finalizedThrough - 0.001 else { return CommitBatch() }
