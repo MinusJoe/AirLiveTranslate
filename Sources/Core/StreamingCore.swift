@@ -452,11 +452,14 @@ struct StreamingCommitter {
             let candidate = String(text[start...index])
             if simultaneous && ClauseBoundary.needsMoreContext(String(candidate.dropLast()), language: language) { continue }
             if simultaneous, language == .english,
-               WhisperLivePolicy.sensitive(String(candidate.dropLast())) { continue }
+               WhisperLivePolicy.sensitive(String(candidate.dropLast())) {
+                let priced = String(candidate).range(of: #"(?i)(?:[$£¥€]\\s*\\d|\\b\\d+(?:\\.\\d+)?\\s+(?:dollars?|euros?|pounds?|yen))"#, options: .regularExpression) != nil
+                if !priced { continue }
+            }
             let letters = candidate.filter(\.isLetter).count
             let cjk = candidate.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value) }
             let words = candidate.split(whereSeparator: { $0.isWhitespace }).count
-            if simultaneous, ClauseBoundary.isShortStandalone(candidate, language: language), usable(index + 1) {
+            if ClauseBoundary.isShortStandalone(candidate, language: language), usable(index + 1) {
                 return index + 1
             }
             if letters >= 6 && (cjk || words >= 3) && usable(index + 1) { return index + 1 }

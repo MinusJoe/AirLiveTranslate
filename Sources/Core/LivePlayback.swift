@@ -186,6 +186,7 @@ struct StreamSpeechLead {
               !original.contains(where: { "?!？！".contains($0) }) else { return nil }
         let cumulative = latest.hasPrefix(previous) && previous.hasPrefix(sent) && previous.count > sent.count
         if !cumulative {
+            guard !previous.isEmpty || !sent.isEmpty else { return nil }
             let body = latest.dropFirst(sent.count)
             guard let punctuation = body.firstIndex(where: { ".!?。！？".contains($0) }),
                   punctuation > body.startIndex else { return nil }
@@ -255,7 +256,7 @@ struct StreamSpeechLead {
 
     private func sourceAllows(_ head: String, original: String, language: AppLanguage) -> Bool {
         guard language == .english,
-              original.contains(where: \.isLetter),
+              original.contains(where: { $0.isASCII && $0.isLetter }),
               head.contains(where: \.isLetter) else { return true }
         func normalized(_ value: String) -> String {
             value.lowercased().filter { $0.isLetter || $0.isNumber }
