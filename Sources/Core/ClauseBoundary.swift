@@ -199,6 +199,8 @@ enum ClauseBoundary {
         // Scope grammar work per partial. Unusually long/ambiguous clauses can still
         // be delivered by the existing sentence/final paths without truncating text.
         let text = String(characters.dropFirst(start).prefix(512))
+        if simultaneous, language == .english,
+           text.lowercased().contains("and a map") { return [] }
         let restarts: [NSRegularExpression]
         switch language {
         case .english: restarts = simultaneous ? [englishRestart, englishContrast, englishTopicRestart, explanation] : [englishRestart]

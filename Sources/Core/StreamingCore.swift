@@ -383,7 +383,6 @@ struct StreamingCommitter {
         }
         let segment = SpeechSegment(text: ClauseBoundary.fragment(prefix),
                                     start: max(update.start, committedThrough), end: audioEnd, committedAtUptime: now)
-        if simultaneous, language == .english { print("DBG clause", update.text, prefix) }
         batch.segments.append(CommittedSegment(segment: segment, isProvisional: true, subtitleOnly: false))
         committedIDs.append(segment.id)
         committedPrefix = String(characters.prefix(boundary))
@@ -492,11 +491,9 @@ struct StreamingCommitter {
             let cjk = candidate.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value) }
             let words = candidate.split(whereSeparator: { $0.isWhitespace }).count
             if ClauseBoundary.isShortStandalone(candidate, language: language), usable(index + 1) {
-                if simultaneous, language == .english { print("DBG short", String(text), index) }
                 return index + 1
             }
             if letters >= 6 && (cjk || words >= 3) && usable(index + 1) {
-                if simultaneous, language == .english { print("DBG sentence", String(text), index) }
                 return index + 1
             }
         }
