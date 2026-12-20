@@ -19,17 +19,29 @@ struct VoIPCallConfiguration: Sendable, Equatable {
     let token: String?
     let source: AppLanguage
     let target: AppLanguage
+    let iceServers: [String]
+    let callID: UUID?
+    /// Stable identifier understood by the signaling service. This can be a
+    /// username, room id, phone number, or any server-defined peer key.
+    let remotePeerID: String?
+    let enablesRemoteTranslation: Bool
 
-    init(endpoint: URL, token: String? = nil, source: AppLanguage, target: AppLanguage) {
+    init(endpoint: URL, token: String? = nil, source: AppLanguage, target: AppLanguage,
+         iceServers: [String] = [], callID: UUID? = nil, remotePeerID: String? = nil,
+         enablesRemoteTranslation: Bool = true) {
         self.endpoint = endpoint
         self.token = token
         self.source = source
         self.target = target
+        self.iceServers = iceServers
+        self.callID = callID
+        self.remotePeerID = remotePeerID
+        self.enablesRemoteTranslation = enablesRemoteTranslation
     }
 }
 
 struct VoIPSignal: Codable, Sendable, Equatable {
-    enum Kind: String, Codable, Sendable { case offer, answer, ice, hangup, ready }
+    enum Kind: String, Codable, Sendable { case offer, answer, ice, hangup, ready, incoming }
     let kind: Kind
     let callID: UUID
     let payload: String?
@@ -45,10 +57,28 @@ protocol VoIPMediaTransport: AnyObject, Sendable {
     func close() async
 }
 
+enum VoIPConnectionRole: String, Sendable {
+    case caller
+    case callee
+    case listener
+}
+
+/// A transport that can distinguish an outgoing connection from a listener
+/// waiting for a server-routed incoming call. The default keeps existing mock
+/// transports source-compatible.
+protocol VoIPRoleTransport: VoIPMediaTransport {
+    func connect(_ configuration: VoIPCallConfiguration, role: VoIPConnectionRole) async throws
+}
+
+extension VoIPMediaTransport {
+    func connect(_ configuration: VoIPCallConfiguration, role: VoIPConnectionRole) async throws {
+        try await connect(configuration)
+    }
+}
+
 /// A transport-neutral seam for WebRTC. The production adapter can use a
 /// native RTCPeerConnection while preserving CallKit and translation state.
 protocol WebRTCMediaTransport: VoIPMediaTransport {
     func createOffer(callID: UUID) async throws -> VoIPSignal
     func acceptRemoteSignal(_ signal: VoIPSignal) async throws
 }
-

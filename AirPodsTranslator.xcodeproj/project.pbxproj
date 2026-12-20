@@ -1579,6 +1579,26 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "CB643EBF314BB695AB7FD86A";
 		};
+		"3CE53F04FC260C3C43690115" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/Core/VoIPRemoteProtocol.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"6F11C344A0284E8772FFCB5A" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "3CE53F04FC260C3C43690115";
+		};
+		"32E48666AC183C52704C0513" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Sources/Core/VoIPWebRTCTransport.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"8983C69367437E86405E8E0B" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "32E48666AC183C52704C0513";
+		};
 		"CDEB922758B6E7FE91FDF54B" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -2369,6 +2389,16 @@
 			"isa" = "PBXBuildFile";
 			"fileRef" = "921CC85C7C9559137D37C9BE";
 		};
+		"189F978DF80542AF0339C7CF" = {
+			"isa" = "PBXFileReference";
+			"lastKnownFileType" = "sourcecode.swift";
+			"path" = "Tests/VoIPRemoteProtocolTests.swift";
+			"sourceTree" = "SOURCE_ROOT";
+		};
+		"0D3E988F94E6699CBDE33289" = {
+			"isa" = "PBXBuildFile";
+			"fileRef" = "189F978DF80542AF0339C7CF";
+		};
 		"3038BA50C446799E065B9345" = {
 			"isa" = "PBXFileReference";
 			"lastKnownFileType" = "sourcecode.swift";
@@ -2656,6 +2686,8 @@
 				"A43923114DF946D3E751F50A",
 				"04974B7C8CE5159EAF82D290",
 				"CB643EBF314BB695AB7FD86A",
+				"3CE53F04FC260C3C43690115",
+				"32E48666AC183C52704C0513",
 				"CDEB922758B6E7FE91FDF54B",
 				"7D434265D3CB44B223FAADF9",
 				"7F2DA8E58F5B0EC902465858",
@@ -2742,6 +2774,7 @@
 				"A8A97C58DFBEC373BDABADF4",
 				"85FC1CA9E04C296C35D22C8E",
 				"921CC85C7C9559137D37C9BE",
+				"189F978DF80542AF0339C7CF",
 				"3038BA50C446799E065B9345",
 			);
 			"name" = "Tests";
@@ -2839,6 +2872,23 @@
 		"A6D5CD85CABB59A82FB62080" = {
 			"isa" = "PBXBuildFile";
 			"productRef" = "0C951C91FB9552E65222D700";
+		};
+		"D52EDB194D736D7F4BE73078" = {
+			"isa" = "XCRemoteSwiftPackageReference";
+			"repositoryURL" = "https://github.com/stasel/WebRTC.git";
+			"requirement" = {
+				"kind" = "exactVersion";
+				"version" = "154.0.0";
+			};
+		};
+		"874D0426335A142EA5E5273C" = {
+			"isa" = "XCSwiftPackageProductDependency";
+			"package" = "D52EDB194D736D7F4BE73078";
+			"productName" = "WebRTC";
+		};
+		"DB416A2DAFAF12B4F255795D" = {
+			"isa" = "PBXBuildFile";
+			"productRef" = "874D0426335A142EA5E5273C";
 		};
 		"AFF87A50730392B6633ACECE" = {
 			"isa" = "PBXSourcesBuildPhase";
@@ -3001,6 +3051,8 @@
 				"223BEFE1B92656B48247B70B",
 				"58A65EAF441B660AEFE65AF5",
 				"C9E4B68090F5E522D2089623",
+				"6F11C344A0284E8772FFCB5A",
+				"8983C69367437E86405E8E0B",
 				"E96A95B30DA08158DD91FEC5",
 				"7CAF2BBC0CC779F23B5A37AB",
 				"8A8B6C88C85E6C4BD6751B6B",
@@ -3019,6 +3071,7 @@
 				"60FB29021DDCFFA5DB380D05",
 				"C5084E1B5BAA694DD7EBEC4E",
 				"A6D5CD85CABB59A82FB62080",
+				"DB416A2DAFAF12B4F255795D",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
 		};
@@ -3193,6 +3246,7 @@
 				"23CF58043BFEAD44E8B8D681",
 				"E80429F44B35CC4ED88915D9",
 				"16AC70E3157C012C13374D6C",
+				"0D3E988F94E6699CBDE33289",
 				"6BF5E3BF3EC99FE93B1F1DC9",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
@@ -3278,7 +3332,7 @@
 					"-weak_framework",
 					"ScreenCaptureKit",
 				);
-				"PRODUCT_BUNDLE_IDENTIFIER" = "com.example.airpodstranslator";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "com.minusjoe.voxtranslate";
 				"PRODUCT_MODULE_NAME" = "AirPodsTranslator";
 				"INFOPLIST_FILE" = "Resources/Info.plist";
 				"GENERATE_INFOPLIST_FILE" = "NO";
@@ -3307,7 +3361,7 @@
 					"-weak_framework",
 					"ScreenCaptureKit",
 				);
-				"PRODUCT_BUNDLE_IDENTIFIER" = "com.example.airpodstranslator";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "com.minusjoe.voxtranslate";
 				"PRODUCT_MODULE_NAME" = "AirPodsTranslator";
 				"INFOPLIST_FILE" = "Resources/Info.plist";
 				"GENERATE_INFOPLIST_FILE" = "NO";
@@ -3345,7 +3399,7 @@
 					"-weak_framework",
 					"ScreenCaptureKit",
 				);
-				"PRODUCT_BUNDLE_IDENTIFIER" = "com.example.airpodstranslator.tests";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "com.minusjoe.voxtranslate.tests";
 				"GENERATE_INFOPLIST_FILE" = "YES";
 				"TEST_HOST" = "$(BUILT_PRODUCTS_DIR)/AirPodsTranslator.app/AirPodsTranslator";
 				"BUNDLE_LOADER" = "$(TEST_HOST)";
@@ -3372,7 +3426,7 @@
 					"-weak_framework",
 					"ScreenCaptureKit",
 				);
-				"PRODUCT_BUNDLE_IDENTIFIER" = "com.example.airpodstranslator.tests";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "com.minusjoe.voxtranslate.tests";
 				"GENERATE_INFOPLIST_FILE" = "YES";
 				"TEST_HOST" = "$(BUILT_PRODUCTS_DIR)/AirPodsTranslator.app/AirPodsTranslator";
 				"BUNDLE_LOADER" = "$(TEST_HOST)";
@@ -3404,7 +3458,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				"PRODUCT_BUNDLE_IDENTIFIER" = "com.example.airpodstranslator.control";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "com.minusjoe.voxtranslate.control";
 				"INFOPLIST_FILE" = "Widgets/Info.plist";
 				"GENERATE_INFOPLIST_FILE" = "NO";
 				"APPLICATION_EXTENSION_API_ONLY" = "YES";
@@ -3429,7 +3483,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				"PRODUCT_BUNDLE_IDENTIFIER" = "com.example.airpodstranslator.control";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "com.minusjoe.voxtranslate.control";
 				"INFOPLIST_FILE" = "Widgets/Info.plist";
 				"GENERATE_INFOPLIST_FILE" = "NO";
 				"APPLICATION_EXTENSION_API_ONLY" = "YES";
@@ -3479,7 +3533,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				"PRODUCT_BUNDLE_IDENTIFIER" = "com.example.airpodstranslator.share";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "com.minusjoe.voxtranslate.share";
 				"INFOPLIST_FILE" = "Share/Info.plist";
 				"GENERATE_INFOPLIST_FILE" = "NO";
 				"APPLICATION_EXTENSION_API_ONLY" = "YES";
@@ -3503,7 +3557,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				"PRODUCT_BUNDLE_IDENTIFIER" = "com.example.airpodstranslator.share";
+				"PRODUCT_BUNDLE_IDENTIFIER" = "com.minusjoe.voxtranslate.share";
 				"INFOPLIST_FILE" = "Share/Info.plist";
 				"GENERATE_INFOPLIST_FILE" = "NO";
 				"APPLICATION_EXTENSION_API_ONLY" = "YES";
@@ -3555,6 +3609,7 @@
 				"E79D1E0380FD03A52BF596AA",
 				"117E8F30FAD3D7442A03A10A",
 				"0C951C91FB9552E65222D700",
+				"874D0426335A142EA5E5273C",
 			);
 			"name" = "AirPodsTranslator";
 			"productName" = "AirPodsTranslator";
@@ -3622,9 +3677,9 @@
 				"83498A33D176B1D99220FA6B",
 				"90B44D2CE860D0DAF95F4114",
 				"366DCC387D08F80D2CE79A44",
+				"D52EDB194D736D7F4BE73078",
 			);
 		};
 	};
 	"rootObject" = "244210E48437B6556980A702";
 }
-

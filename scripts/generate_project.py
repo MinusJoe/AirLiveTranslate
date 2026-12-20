@@ -100,7 +100,17 @@ def generate(bundle_id: str, team: str, build_number: str):
                       requirement={"kind": "exactVersion", "version": "0.9.21"})
     zip_product = add("zip-product", "XCSwiftPackageProductDependency", package=zip_package, productName="ZIPFoundation")
     zip_link = add("zip-framework", "PBXBuildFile", productRef=zip_product)
-    app_phases = [phase("app-sources", "PBXSourcesBuildPhase", source_builds), phase("app-frameworks", "PBXFrameworksBuildPhase", [audio_link, whisper_link, zip_link]), phase("app-resources", "PBXResourcesBuildPhase", resource_builds)]
+    # Native RTCPeerConnection support is optional at source level, but the
+    # production target bundles the maintained WebRTC binary so canImport(WebRTC)
+    # selects the real media transport on iOS. The fallback remains useful for
+    # unit tests and platforms that cannot resolve binary packages.
+    webrtc_package = add("webrtc-package", "XCRemoteSwiftPackageReference",
+                         repositoryURL="https://github.com/stasel/WebRTC.git",
+                         requirement={"kind": "exactVersion", "version": "154.0.0"})
+    webrtc_product = add("webrtc-product", "XCSwiftPackageProductDependency",
+                         package=webrtc_package, productName="WebRTC")
+    webrtc_link = add("webrtc-framework", "PBXBuildFile", productRef=webrtc_product)
+    app_phases = [phase("app-sources", "PBXSourcesBuildPhase", source_builds), phase("app-frameworks", "PBXFrameworksBuildPhase", [audio_link, whisper_link, zip_link, webrtc_link]), phase("app-resources", "PBXResourcesBuildPhase", resource_builds)]
     embedded = add("embed-widget", "PBXBuildFile", fileRef=widget_product, settings={"ATTRIBUTES": ["RemoveHeadersOnCopy"]})
     share_embedded = add("embed-share", "PBXBuildFile", fileRef=share_product, settings={"ATTRIBUTES": ["RemoveHeadersOnCopy"]})
     app_phases.append(add("embed-extensions", "PBXCopyFilesBuildPhase", name="Embed App Extensions", dstPath="",
@@ -161,13 +171,13 @@ def generate(bundle_id: str, team: str, build_number: str):
     add("share", "PBXNativeTarget", buildConfigurationList=configurations("share"), buildPhases=share_phases,
         buildRules=[], dependencies=[], name="AirLiveShare", productName="AirLiveShare", productReference=share_product,
         productType="com.apple.product-type.app-extension")
-    add("app", "PBXNativeTarget", buildConfigurationList=app_configs, buildPhases=app_phases, buildRules=[], dependencies=[widget_dependency, share_dependency], packageProductDependencies=[audio_product, whisper_product, zip_product], name=APP, productName=APP, productReference=app_product, productType="com.apple.product-type.application")
+    add("app", "PBXNativeTarget", buildConfigurationList=app_configs, buildPhases=app_phases, buildRules=[], dependencies=[widget_dependency, share_dependency], packageProductDependencies=[audio_product, whisper_product, zip_product, webrtc_product], name=APP, productName=APP, productReference=app_product, productType="com.apple.product-type.application")
     add("test", "PBXNativeTarget", buildConfigurationList=test_configs, buildPhases=test_phases, buildRules=[], dependencies=[dependency], name=APP + "Tests", productName=APP + "Tests", productReference=test_product, productType="com.apple.product-type.bundle.unit-test")
     add("project", "PBXProject", attributes={"BuildIndependentTargetsInParallel": "YES", "LastUpgradeCheck": "2620", "TargetAttributes": {app_id: {"CreatedOnToolsVersion": "26.2"}, test_id: {"CreatedOnToolsVersion": "26.2", "TestTargetID": app_id}, widget_id: {"CreatedOnToolsVersion": "26.2"}}}, buildConfigurationList=project_configs, compatibilityVersion="Xcode 14.0", developmentRegion="zh-Hans", hasScannedForEncodings=0, knownRegions=["zh-Hans", "en", "Base"], mainGroup=main_group, productRefGroup=product_group, projectDirPath="", projectRoot="", targets=[app_id, test_id, widget_id])
     content = {"archiveVersion": 1, "classes": {}, "objectVersion": 56, "objects": objects, "rootObject": project_id}
     objects[project_id]["attributes"]["TargetAttributes"][share_id] = {"CreatedOnToolsVersion": "26.2"}
     objects[project_id]["targets"].append(share_id)
-    objects[project_id]["packageReferences"] = [audio_package, whisper_package, zip_package]
+    objects[project_id]["packageReferences"] = [audio_package, whisper_package, zip_package, webrtc_package]
     PROJECT.mkdir(parents=True, exist_ok=True)
     (PROJECT / "project.pbxproj").write_text("// !$*UTF8*$!\n" + serialize(content) + "\n", encoding="utf-8")
 
@@ -202,4 +212,3 @@ if __name__ == "__main__":
     args = parser.parse_args()
     generate(args.bundle_id, args.team, args.build_number)
     print(f"Generated {PROJECT.name} (iOS 26.0+, build SDK 27+)")
-

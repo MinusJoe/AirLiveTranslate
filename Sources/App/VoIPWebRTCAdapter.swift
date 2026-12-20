@@ -6,6 +6,7 @@ import WebRTC
 protocol VoIPWebRTCAdapterDelegate: AnyObject {
     func webRTCAdapter(_ adapter: VoIPWebRTCAdapter, didGenerate candidate: RTCIceCandidate)
     func webRTCAdapter(_ adapter: VoIPWebRTCAdapter, didChange state: RTCIceConnectionState)
+    func webRTCAdapter(_ adapter: VoIPWebRTCAdapter, didAddRemoteAudio track: RTCAudioTrack)
 }
 
 /// Thin RTCPeerConnection wrapper. Signaling remains outside this class so it
@@ -19,6 +20,8 @@ final class VoIPWebRTCAdapter: NSObject, RTCPeerConnectionDelegate {
 
     let peerConnection: RTCPeerConnection
     weak var delegate: VoIPWebRTCAdapterDelegate?
+    private(set) var localAudioTrack: RTCAudioTrack?
+    private(set) var remoteAudioTrack: RTCAudioTrack?
 
     init(iceServers: [String]) throws {
         let configuration = RTCConfiguration()
@@ -40,6 +43,7 @@ final class VoIPWebRTCAdapter: NSObject, RTCPeerConnectionDelegate {
         let audioConstraints = RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)
         let audioSource = Self.factory.audioSource(with: audioConstraints)
         let audioTrack = Self.factory.audioTrack(with: audioSource, trackId: "voip-audio-0")
+        localAudioTrack = audioTrack
         peerConnection.add(audioTrack, streamIds: ["voip-stream"])
     }
 
@@ -101,7 +105,11 @@ final class VoIPWebRTCAdapter: NSObject, RTCPeerConnectionDelegate {
     }
 
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange stateChanged: RTCSignalingState) {}
-    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {}
+    func peerConnection(_ peerConnection: RTCPeerConnection, didAdd stream: RTCMediaStream) {
+        guard let track = stream.audioTracks.first else { return }
+        remoteAudioTrack = track
+        delegate?.webRTCAdapter(self, didAddRemoteAudio: track)
+    }
     func peerConnection(_ peerConnection: RTCPeerConnection, didRemove stream: RTCMediaStream) {}
     func peerConnectionShouldNegotiate(_ peerConnection: RTCPeerConnection) {}
     func peerConnection(_ peerConnection: RTCPeerConnection, didChange newState: RTCIceConnectionState) {
@@ -115,4 +123,3 @@ final class VoIPWebRTCAdapter: NSObject, RTCPeerConnectionDelegate {
     func peerConnection(_ peerConnection: RTCPeerConnection, didOpen dataChannel: RTCDataChannel) {}
 }
 #endif
-

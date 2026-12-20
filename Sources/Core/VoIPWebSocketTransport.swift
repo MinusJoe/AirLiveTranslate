@@ -6,12 +6,16 @@ import FoundationNetworking
 /// Signaling and PCM media fallback used until the project adds a native
 /// WebRTC package. The wire format is intentionally close to the WebRTC
 /// adapter seam so a relay can be swapped without changing the app layer.
-final class VoIPWebSocketTransport: @unchecked Sendable, VoIPMediaTransport {
+final class VoIPWebSocketTransport: @unchecked Sendable, VoIPRoleTransport {
     private let lock = NSLock()
     private var socket: URLSessionWebSocketTask?
     private var receiveTask: Task<Void, Never>?
     private let stream: AsyncStream<VoIPCallEvent>
     private let continuation: AsyncStream<VoIPCallEvent>.Continuation
+    private var callID = UUID()
+    private var role: VoIPConnectionRole = .caller
+    private var sourceLanguage = ""
+    private var targetLanguage = ""
 
     init() {
         let pair = AsyncStream<VoIPCallEvent>.makeStream(bufferingPolicy: .bufferingNewest(32))
@@ -21,7 +25,19 @@ final class VoIPWebSocketTransport: @unchecked Sendable, VoIPMediaTransport {
 
     var events: AsyncStream<VoIPCallEvent> { stream }
 
+    func adoptCallID(_ id: UUID) {
+        callID = id
+    }
+
     func connect(_ configuration: VoIPCallConfiguration) async throws {
+        try await connect(configuration, role: .caller)
+    }
+
+    func connect(_ configuration: VoIPCallConfiguration, role: VoIPConnectionRole) async throws {
+        callID = configuration.callID ?? UUID()
+        self.role = role
+        sourceLanguage = configuration.source.rawValue
+        targetLanguage = configuration.target.rawValue
         var request = URLRequest(url: configuration.endpoint)
         request.timeoutInterval = 15
         if let token = configuration.token, !token.isEmpty {
@@ -30,15 +46,34 @@ final class VoIPWebSocketTransport: @unchecked Sendable, VoIPMediaTransport {
         let task = URLSession.shared.webSocketTask(with: request)
         lock.withLock { socket = task }
         task.resume()
-        let ready = VoIPSignal(kind: .ready, callID: UUID(), payload: nil,
-                               source: configuration.source.rawValue, target: configuration.target.rawValue)
-        try await sendSignal(ready)
         receiveTask?.cancel()
         receiveTask = Task { [weak self] in await self?.receiveLoop() }
+        let ready = VoIPRemoteMessage(type: "ready", callID: callID,
+                                      source: configuration.source.rawValue,
+                                      target: configuration.target.rawValue,
+                                      peerID: configuration.remotePeerID,
+                                      role: role.rawValue,
+                                      translate: configuration.enablesRemoteTranslation)
+        try await sendMessage(ready)
+        if role == .caller, configuration.remotePeerID != nil {
+            try await sendMessage(VoIPRemoteMessage(type: "dial", callID: callID,
+                                                    source: configuration.source.rawValue,
+                                                    target: configuration.target.rawValue,
+                                                    peerID: configuration.remotePeerID,
+                                                    role: role.rawValue,
+                                                    translate: configuration.enablesRemoteTranslation))
+        }
     }
 
     func sendAudio(_ data: Data, sampleRate: Int, channels: Int) async throws {
-        let header: [String: Any] = ["type": "audio", "sampleRate": sampleRate, "channels": channels]
+        let header: [String: Any] = [
+            "type": "audio",
+            "callID": callID.uuidString,
+            "source": sourceLanguage,
+            "target": targetLanguage,
+            "sampleRate": sampleRate,
+            "channels": channels
+        ]
         let metadata = try JSONSerialization.data(withJSONObject: header)
         var packet = Data()
         packet.append(contentsOf: UInt32(metadata.count).bigEndianBytes)
@@ -49,8 +84,12 @@ final class VoIPWebSocketTransport: @unchecked Sendable, VoIPMediaTransport {
     }
 
     func sendSignal(_ signal: VoIPSignal) async throws {
+        try await sendMessage(VoIPRemoteMessage(signal: signal))
+    }
+
+    private func sendMessage(_ message: VoIPRemoteMessage) async throws {
         guard let socket = lock.withLock({ socket }) else { throw URLError(.notConnectedToInternet) }
-        let data = try JSONEncoder().encode(signal)
+        let data = try JSONEncoder().encode(message)
         try await socket.send(.string(String(decoding: data, as: UTF8.self)))
     }
 
@@ -84,15 +123,18 @@ final class VoIPWebSocketTransport: @unchecked Sendable, VoIPMediaTransport {
     }
 
     private func handleSignal(_ data: Data) throws {
-        let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
-        switch object["type"] as? String {
+        let message = try JSONDecoder().decode(VoIPRemoteMessage.self, from: data)
+        switch message.type {
         case "connected": continuation.yield(.connected)
-        case "ended": continuation.yield(.ended(object["reason"] as? String))
+        case "ended", "hangup": continuation.yield(.ended(message.reason))
+        case "failure", "error": continuation.yield(.failure(message.reason ?? "远端通话服务失败"))
         case "translation":
-            guard let text = object["text"] as? String,
-                  let code = object["language"] as? String,
+            guard let text = message.text,
+                  let code = message.language,
                   let language = AppLanguage(rawValue: code) else { return }
-            continuation.yield(.translationText(text, language: language, final: object["final"] as? Bool ?? false))
+            continuation.yield(.translationText(text, language: language, final: message.final ?? false))
+        case "offer", "answer", "ice", "ready", "incoming":
+            if let signal = message.signal() { continuation.yield(.signal(signal)) }
         default: break
         }
     }
@@ -123,4 +165,3 @@ private extension UInt32 {
         return withUnsafeBytes(of: value) { Array($0) }
     }
 }
-

@@ -4,6 +4,9 @@ struct VoIPCallView: View {
     @ObservedObject var manager: VoIPCallManager
     @State private var handle = "demo"
     @State private var endpoint = "wss://voip.example.invalid/ws"
+    @State private var token = ""
+    @State private var iceServers = "stun:stun.l.google.com:19302"
+    @State private var isListening = false
     let source: AppLanguage
     let target: AppLanguage
 
@@ -12,6 +15,10 @@ struct VoIPCallView: View {
             Section {
                 TextField("对方标识", text: $handle)
                 TextField("信令地址", text: $endpoint)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+                SecureField("访问令牌（可选）", text: $token)
+                TextField("STUN/TURN（逗号或换行分隔）", text: $iceServers, axis: .vertical)
                     .textInputAutocapitalization(.never)
                     .keyboardType(.URL)
                 LabeledContent("状态", value: manager.state.rawValue)
@@ -44,16 +51,27 @@ struct VoIPCallView: View {
                     manager.simulateIncomingCall(configuration: .init(endpoint: url,
                                                                       source: target, target: source))
                 }
+                Button(isListening ? "停止监听来电" : "监听来电") {
+                    if isListening {
+                        Task { await manager.end(); isListening = false }
+                    } else {
+                        Task {
+                            guard let configuration = makeConfiguration() else { return }
+                            try? await manager.listenForIncoming(configuration: configuration)
+                            isListening = true
+                        }
+                    }
+                }
                 if manager.state == .requesting {
                     Button("接听模拟来电") { Task { try? await manager.acceptMockIncoming() } }
+                    Button("接听来电") { Task { await manager.acceptIncoming() } }
                     Button("拒绝模拟来电", role: .destructive) { manager.rejectMockIncoming() }
+                    Button("拒绝来电", role: .destructive) { Task { await manager.rejectIncoming() } }
                 }
                 Button("拨打 VoIP") {
                     Task {
-                        guard let url = URL(string: endpoint) else { return }
-                        try? await manager.startOutgoing(to: handle,
-                                                         configuration: .init(endpoint: url,
-                                                                              source: source, target: target))
+                        guard let configuration = makeConfiguration() else { return }
+                        try? await manager.startOutgoing(to: handle, configuration: configuration)
                     }
                 }
                 Button("结束通话", role: .destructive) { Task { await manager.end() } }
@@ -62,5 +80,16 @@ struct VoIPCallView: View {
         .navigationTitle("VoIP 通话")
         .navigationBarTitleDisplayMode(.inline)
     }
-}
 
+    private func makeConfiguration() -> VoIPCallConfiguration? {
+        guard let url = URL(string: endpoint),
+              let scheme = url.scheme?.lowercased(), scheme == "wss" || scheme == "ws" else { return nil }
+        let servers = iceServers
+            .split(whereSeparator: { $0 == "," || $0 == "\n" || $0 == " " })
+            .map(String.init)
+            .filter { !$0.isEmpty }
+        return .init(endpoint: url, token: token.isEmpty ? nil : token,
+                     source: source, target: target, iceServers: servers,
+                     remotePeerID: handle.isEmpty ? nil : handle)
+    }
+}
