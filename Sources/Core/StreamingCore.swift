@@ -207,7 +207,9 @@ struct StreamingCommitter {
                       let cut = PrefixAlignment.matchingEnd(of: prefix, in: observation.text) else { break }
                 let oldPunctuation = observation.text[..<cut].last(where: { ".!?。！？".contains($0) })
                 let newPunctuation = characters[offset...].first(where: { ".!?。！？".contains($0) })
-                if oldPunctuation != nil && newPunctuation != oldPunctuation { break }
+                if let oldPunctuation,
+                   (newPunctuation != nil && newPunctuation != oldPunctuation
+                    || newPunctuation == nil && ".!?。！？".contains(oldPunctuation) && oldPunctuation != ".") { break }
                 if let timed {
                     // Prefer the two word timestamps when available. A partial
                     // that ended exactly here still provides independent evidence.
@@ -357,7 +359,8 @@ struct StreamingCommitter {
                 agreed = true
             } else if precedingEnd != nil, let earlier {
                 let minimumAdvance = max(evidence.advance, speed.preview.secondGap)
-                agreed = update.end - earlier.end >= minimumAdvance
+                let reference = precedingEnd ?? earlier.end
+                agreed = update.end - reference >= minimumAdvance
             }
             else if !agreed, let earlier, update.end - earlier.end >= evidence.advance,
                     earlier.text.hasPrefix(String(characters[..<boundary])),
