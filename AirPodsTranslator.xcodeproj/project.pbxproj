@@ -2840,23 +2840,6 @@
 			"isa" = "PBXBuildFile";
 			"productRef" = "0C951C91FB9552E65222D700";
 		};
-		"D52EDB194D736D7F4BE73078" = {
-			"isa" = "XCRemoteSwiftPackageReference";
-			"repositoryURL" = "https://github.com/stasel/WebRTC.git";
-			"requirement" = {
-				"kind" = "exactVersion";
-				"version" = "154.0.0";
-			};
-		};
-		"874D0426335A142EA5E5273C" = {
-			"isa" = "XCSwiftPackageProductDependency";
-			"package" = "D52EDB194D736D7F4BE73078";
-			"productName" = "WebRTC";
-		};
-		"DB416A2DAFAF12B4F255795D" = {
-			"isa" = "PBXBuildFile";
-			"productRef" = "874D0426335A142EA5E5273C";
-		};
 		"AFF87A50730392B6633ACECE" = {
 			"isa" = "PBXSourcesBuildPhase";
 			"buildActionMask" = 2147483647;
@@ -3036,7 +3019,6 @@
 				"60FB29021DDCFFA5DB380D05",
 				"C5084E1B5BAA694DD7EBEC4E",
 				"A6D5CD85CABB59A82FB62080",
-				"DB416A2DAFAF12B4F255795D",
 			);
 			"runOnlyForDeploymentPostprocessing" = 0;
 		};
