@@ -32,17 +32,20 @@ struct ListeningActivityAttributes: ActivityAttributes {
         var original: String?
         var translated: String?
         var simultaneous: Bool?
+        var handsFree: Bool? = nil
         var dialogueState: String?
         var recognitionMode: String?
         var speakerLocked: Bool?
         var icon: String {
             if dialogueState != nil { return speakerLocked == true ? "person.crop.circle.badge.checkmark" : "person.2.fill" }
+            if handsFree == true { return "phone.fill" }
             return replaying == true ? "headphones" : "waveform"
         }
 
         var label: String {
             if let dialogueState { return dialogueState }
             guard phase == .listening else { return phase.title }
+            if handsFree == true { return "通话免提翻译" }
             if replaying == true { return "补听中 · 继续收音" }
             return "听译"
         }
@@ -119,3 +122,4 @@ struct PauseListeningIntent: LiveActivityIntent {
         #endif
     }
 }
+

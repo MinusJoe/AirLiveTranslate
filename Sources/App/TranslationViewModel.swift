@@ -39,6 +39,7 @@ final class TranslationViewModel: ObservableObject {
     let modelPreferences: MeetingModelPreferences
     private let defaults: UserDefaults
     let modelLibrary = ModelLibrary()
+    let voip = VoIPCallManager()
     @Published private(set) var languagePair: LiveLanguagePair
     @Published private(set) var automaticSource: Bool
     @Published private(set) var listeningTiming: ListeningTiming
@@ -161,7 +162,8 @@ final class TranslationViewModel: ObservableObject {
         interpretationSpeed = defaults.string(forKey: "live.interpretationSpeed").flatMap(InterpretationSpeed.init(rawValue:)) ?? .balanced
         sourceVariant = Self.preferredVariant(for: pair.source, in: defaults)
         captureSource = CaptureSource(rawValue: defaults.string(forKey: "live.microphone") ?? "") ?? .automatic
-        liveInput = LiveAudioInput.supportsAppPlayback && defaults.string(forKey: "live.input") == LiveAudioInput.appPlayback.rawValue ? .appPlayback : .microphone
+        let savedInput = LiveAudioInput(rawValue: defaults.string(forKey: "live.input") ?? "") ?? .microphone
+        liveInput = savedInput == .appPlayback && !LiveAudioInput.supportsAppPlayback ? .microphone : savedInput
         outputSide = OutputSide(rawValue: defaults.string(forKey: "live.outputSide") ?? "") ?? .both
         adaptiveRateEnabled = defaults.object(forKey: "live.adaptiveRate") as? Bool ?? true
         if let data = defaults.data(forKey: "live.briefingService") {
@@ -567,7 +569,7 @@ final class TranslationViewModel: ObservableObject {
     var isBusy: Bool { [.preparing, .checking, .starting, .buffering].contains(state) }
     var canConfigure: Bool { !dialogueOwnsAudio && !isBusy && !isRunning && !isReplaying }
     var canChangeSharedModel: Bool { !dialogueOwnsAudio && !isBusy && !isRunning }
-    var canSelectMicrophone: Bool { liveInput == .microphone && (canConfigure || inputActive) }
+    var canSelectMicrophone: Bool { liveInput.usesMicrophone && (canConfigure || inputActive) }
     var microphoneLabel: String {
         if inputActive, let mic = snapshot.microphone {
             if !snapshot.output.isHeadphones { return "iPhone · 仅字幕" }
@@ -585,7 +587,7 @@ final class TranslationViewModel: ObservableObject {
     }
 
     private func restartMicrophone() {
-        guard liveInput == .microphone, isRunning || state == .buffering || state == .starting else { return }
+        guard liveInput.usesMicrophone, isRunning || state == .buffering || state == .starting else { return }
         guard activeLiveConnection == liveConnection else {
             stop(reason: "翻译服务已变更，请点继续听译确认。")
             return
@@ -620,13 +622,13 @@ final class TranslationViewModel: ObservableObject {
         minutes.discardUnconfirmed()
     }
     var unheardCaptions: [Caption] { captions.filter(ReplayPolicy.needsCatchUp) }
-    var listeningWithoutHeadphones: Bool { inputActive && liveInput == .microphone && !snapshot.output.isHeadphones }
+    var listeningWithoutHeadphones: Bool { inputActive && liveInput.usesMicrophone && !snapshot.output.isHeadphones }
 
     func canReplay(_ caption: Caption) -> Bool { ReplayPolicy.canReplay(caption) }
 
     func setOriginalReplayEnabled(_ enabled: Bool) {
         if enabled {
-            guard canConfigure, liveInput == .microphone else { return }
+            guard canConfigure, liveInput.usesMicrophone else { return }
             originalReplayEnabled = true
         } else {
             if let replayMode, replayMode != .translation { stopReplay(reason: "原声缓存已清除。") }
@@ -636,7 +638,7 @@ final class TranslationViewModel: ObservableObject {
     }
 
     func hasOriginal(_ caption: Caption) -> Bool {
-        originalReplayEnabled && (!inputActive || (liveInput == .microphone && activeControlReceipt == nil))
+        originalReplayEnabled && (!inputActive || (liveInput.usesMicrophone && activeControlReceipt == nil))
             && !caption.isProvisional && caption.status != .superseded
             && caption.status != .unconfirmed && originals.contains(caption.id)
     }
@@ -799,7 +801,7 @@ final class TranslationViewModel: ObservableObject {
     /// Explicit foreground-only level check. No recognizer, archive, model
     /// request or playback is started; the user's input preference is unchanged.
     func checkHeadsetSignal() {
-        guard canConfigure, controlRequest == nil, liveInput == .microphone else { return }
+        guard canConfigure, controlRequest == nil, liveInput.usesMicrophone else { return }
         let token = epoch.advance()
         let cleanup = cleanupTask
         state = .checking
@@ -972,7 +974,8 @@ final class TranslationViewModel: ObservableObject {
         let to = preview?.target ?? target
         controlActivity.show(.listening, direction: from + " → " + to.name,
                              pending: pendingCount + pendingSpeechCount, replaying: replayingWhileListening,
-                             simultaneous: listeningTiming == .clause, preview: preview)
+                             simultaneous: listeningTiming == .clause, preview: preview,
+                             handsFree: liveInput == .handsFreeCall)
     }
 
     @discardableResult
@@ -986,6 +989,16 @@ final class TranslationViewModel: ObservableObject {
 
     func recordOpenControl() {
         recordControl(.openApp, status: "已收到打开请求，未改变听译状态")
+    }
+
+    func startHandsFreeCallFromControl(confirm: @escaping @MainActor (MeetingConnection) async throws -> Void) async throws {
+        if inputActive || state == .starting {
+            stop(reason: "已从快捷指令暂停听译。")
+            return
+        }
+        liveInput = .handsFreeCall
+        defaults.set(LiveAudioInput.handsFreeCall.rawValue, forKey: "live.input")
+        try await toggleFromControl(origin: .shortcut, confirm: confirm)
     }
 
     private func updateControlReceipt(_ id: UUID, status: String) {
@@ -1021,7 +1034,7 @@ final class TranslationViewModel: ObservableObject {
     private func handleControlTap(receiptID: UUID, foreground: Bool, confirm: @MainActor (MeetingConnection) async throws -> Void,
                                   report: (String) -> Void) async throws {
         guard !dialogueOwnsAudio, !isReplaying || replayingWhileListening else { throw ControlReadinessError("请先结束当前对话或重播。") }
-        guard liveInput == .microphone else { throw ControlReadinessError("控制中心用于周围讲话。其他 App 音频需要在 VoxTranslate 中确认系统共享。") }
+        guard liveInput.usesMicrophone else { throw ControlReadinessError("控制中心用于麦克风听译。其他 App 音频需要在 VoxTranslate 中确认系统共享。") }
         if inputActive || state == .starting {
             stop(reason: "已从控制中心暂停听译。")
             report("已暂停听译")
@@ -1041,7 +1054,7 @@ final class TranslationViewModel: ObservableObject {
         let remote = profile.connection
         func validateRequest() throws {
             try Task.checkCancellation()
-            guard controlRequest == request, epoch.accepts(previousEpoch), canConfigure, liveInput == .microphone,
+            guard controlRequest == request, epoch.accepts(previousEpoch), canConfigure, liveInput.usesMicrophone,
                   listeningTiming == mode, languageKey == key, liveProfile == profile else { throw CancellationError() }
         }
         guard automaticSource || sourceVariant.language == source else { throw ControlReadinessError("请先在 VoxTranslate 中选择识别地区。") }
@@ -1121,7 +1134,7 @@ final class TranslationViewModel: ObservableObject {
         let simultaneous = listeningTiming == .clause
         let speed: InterpretationSpeed = simultaneous ? interpretationSpeed : .balanced
         let quality = recognitionQuality
-        let noise: ListeningNoise = liveInput == .microphone ? noiseFilter : .off
+        let noise: ListeningNoise = liveInput.usesMicrophone ? noiseFilter : .off
         let pace = ListeningPace()
         listeningPace = pace
         languageLock = ListeningLanguageLock()
@@ -1147,7 +1160,13 @@ final class TranslationViewModel: ObservableObject {
         controlActivity.show(.connecting)
         if switchingMicrophone { reportControlStage("正在切换音频设备") }
         if switchingMicrophone { message = "正在切换音频设备…" }
-        else { message = requestedInput == .appPlayback ? "正在连接耳机，稍后请在系统窗口确认共享。" : "正在连接麦克风。看到“已收音”后即可讲话。" }
+        else {
+            switch requestedInput {
+            case .appPlayback: message = "正在连接耳机，稍后请在系统窗口确认共享。"
+            case .handsFreeCall: message = "正在准备通话免提收音。请先在系统通话中打开免提。"
+            case .microphone: message = "正在连接麦克风。看到“已收音”后即可讲话。"
+            }
+        }
         draft = ""
         previewTranslator.clear(release: true)
         nextSystemPreview = nil
@@ -1181,11 +1200,11 @@ final class TranslationViewModel: ObservableObject {
                 guard self.epoch.accepts(token), self.captureGeneration == generation else { return }
                 let capturedSeconds = capture.capturedSeconds
                 self.monitoredCapture = capture
-                let headsetInput = requestedInput == .microphone && self.snapshot.microphone == .headset
+                let headsetInput = requestedInput.usesMicrophone && self.snapshot.microphone == .headset
                 let amplify = headsetInput && self.enhanceHeadset
                 capture.configureNoise(noise)
                 self.latestMetrics.voiceDetector = "基础检测"
-                if requestedInput == .microphone, noise != .off,
+                if requestedInput.usesMicrophone, noise != .off,
                    let detector = LiveVoiceMonitor(mode: noise, report: { [weak self] status in
                        guard let self, self.epoch.accepts(token), self.captureGeneration == generation else { return }
                        self.latestMetrics.voiceDetector = status
@@ -1195,7 +1214,7 @@ final class TranslationViewModel: ObservableObject {
                     detector.start(library: self.modelLibrary, offline: self.modelPreferences.travelLocalOnly)
                 }
                 if amplify { capture.enableHeadsetEnhancement() }
-                if self.originalReplayEnabled, requestedInput == .microphone, self.activeControlReceipt == nil,
+                if self.originalReplayEnabled, requestedInput.usesMicrophone, self.activeControlReceipt == nil,
                    self.captureGeneration == generation,
                    let recorder = LivePlaybackRecorder(archive: self.originals, generation: generation) {
                     capture.enableOriginalPlayback(recorder)
@@ -1251,7 +1270,7 @@ final class TranslationViewModel: ObservableObject {
                     self.message = self.snapshot.detail
                     try await recognizer.listen(to: capture, fast: requestedLowLatency, simultaneous: simultaneous, speed: speed,
                                                 farField: amplify, accentAssist: useAccentAssist,
-                                                quality: quality, noiseMode: requestedInput == .microphone ? noise : .standard,
+                                                quality: quality, noiseMode: requestedInput.usesMicrophone ? noise : .standard,
                                                 pace: simultaneous ? pace : nil,
                                                 canSplit: { [weak self] in
                         guard let self, self.epoch.accepts(token), self.captureGeneration == generation else { return false }
@@ -1405,7 +1424,7 @@ final class TranslationViewModel: ObservableObject {
             self.stop(reason: reason, failed: failed)
         }
         switch input {
-        case .microphone:
+        case .microphone, .handsFreeCall:
             let fromControl = controlActivity.startedFromControl
             if fromControl {
                 guard controlActivity.permitsCapture else { throw PipelineError.message("实时活动已结束，请重新点按听译控件。") }
@@ -1413,6 +1432,25 @@ final class TranslationViewModel: ObservableObject {
             } else { try await requireMicrophonePermission() }
             try Task.checkCancellation()
             let requireForeground = activeControlReceipt != nil && !fromControl && !switchingLiveRoute
+            if input == .handsFreeCall {
+                let capture = try await audio.startPhoneHandsFree(side: side, beforeStart: { [weak self] in
+                    guard let self, self.epoch.accepts(token), self.captureGeneration == generation else { throw CancellationError() }
+                    if requireForeground, UIApplication.shared.applicationState != .active {
+                        throw ControlReadinessError("前台快捷指令需保持 VoxTranslate 打开至收音开始。")
+                    }
+                    if fromControl, !self.controlActivity.permitsCapture {
+                        throw ControlReadinessError("实时活动已结束，请重新点按听译控件。")
+                    }
+                }, onInputStatus: { [weak self] current in
+                    guard let self, self.epoch.accepts(token), self.captureGeneration == generation else { return }
+                    self.snapshot = current
+                    if self.inputActive { self.message = current.detail }
+                }, onDeviceChange: { [weak self] in self?.restartMicrophone() }, onLevel: level,
+                onRouteFailure: { [weak self] reason in self?.stop(reason: reason, failed: true) })
+                try Task.checkCancellation()
+                snapshot = audio.snapshot
+                return capture
+            }
             let capture = try await audio.startListening(source: microphone, side: side, mixWithOthers: fromControl,
                                                          beforeStart: { [weak self] in
                 guard let self, self.epoch.accepts(token), self.captureGeneration == generation else { throw CancellationError() }
@@ -2197,7 +2235,7 @@ final class TranslationViewModel: ObservableObject {
             } catch {
                 guard self.speechEpoch.accepts(playback), self.epoch.accepts(token) else { return }
                 self.interruptStreamLead()
-                if self.audio.needsDeviceSwitch && self.liveInput == .microphone {
+                if self.audio.needsDeviceSwitch && self.liveInput.usesMicrophone {
                     self.restartMicrophone()
                     return
                 }
@@ -2614,3 +2652,4 @@ final class TranslationViewModel: ObservableObject {
         mutate(&captions[index])
     }
 }
+

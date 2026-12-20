@@ -38,6 +38,20 @@ struct ForegroundListeningIntent: AppIntent {
     }
 }
 
+struct HandsFreeCallListeningIntent: AudioRecordingIntent, LiveActivityIntent {
+    static let title: LocalizedStringResource = "开始通话免提翻译"
+    static let supportedModes: IntentModes = .background
+    @available(iOS 27.0, *)
+    static var allowedExecutionTargets: IntentExecutionTargets { .main }
+
+    @MainActor func perform() async throws -> some IntentResult {
+        try await TranslationViewModel.shared.startHandsFreeCallFromControl { remote in
+            try await requestConfirmation(dialog: ToggleListeningIntent.confirmation(for: remote))
+        }
+        return .result()
+    }
+}
+
 struct AirLiveShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: ToggleListeningIntent(),
@@ -46,6 +60,9 @@ struct AirLiveShortcuts: AppShortcutsProvider {
         AppShortcut(intent: ForegroundListeningIntent(),
                     phrases: ["打开 \(.applicationName) 并切换听译"],
                     shortTitle: "打开并切换听译", systemImageName: "waveform")
+        AppShortcut(intent: HandsFreeCallListeningIntent(),
+                    phrases: ["用 \(.applicationName) 开始通话免提翻译"],
+                    shortTitle: "通话免提翻译", systemImageName: "phone.fill")
     }
 }
 
@@ -74,3 +91,4 @@ struct AirPodsTranslatorApp: App {
         }
     }
 }
+

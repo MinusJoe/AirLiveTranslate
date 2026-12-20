@@ -9,6 +9,16 @@ import CoreMedia
 
 enum LiveAudioInput: String {
     case microphone, appPlayback
+    case handsFreeCall
+
+    var usesMicrophone: Bool { self != .appPlayback }
+    var title: String {
+        switch self {
+        case .microphone: return "周围讲话"
+        case .appPlayback: return "其他 App 播放声音"
+        case .handsFreeCall: return "通话免提收音"
+        }
+    }
 
     static var supportsAppPlayback: Bool {
         #if canImport(ScreenCaptureKit)
@@ -219,3 +229,4 @@ enum PlaybackPCM {
         return buffer
     }
 }
+

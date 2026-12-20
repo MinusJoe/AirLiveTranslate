@@ -63,6 +63,7 @@ final class AudioController {
     private var captureRequired = false
     private var mixingSourcePlayback = false
     private var phoneInputOnly = false
+    private var handsFreeSpeaker = false
     private var followsDevices = false
     private var automaticInput = false
     private var inputRetry = HeadsetInputRetry()
@@ -321,6 +322,116 @@ final class AudioController {
         throw PipelineError.message("未能启用 iPhone 内置麦克风，请检查输入设备后重试。" + routeSummary())
     }
 
+    /// Hands-free capture for a phone call companion. This keeps the iPhone
+    /// microphone and built-in speaker in one play-and-record session so the
+    /// translated reply can be heard without AirPods. It never captures the
+    /// native Phone app's remote audio. The caller still receives nearby sound
+    /// through the microphone, typically from speakerphone.
+    func startPhoneHandsFree(side: OutputSide,
+                             beforeStart: @MainActor () throws -> Void = {},
+                             onInputStatus: (@MainActor (AudioSnapshot) -> Void)? = nil,
+                             onDeviceChange: @escaping @MainActor () -> Void,
+                             onLevel: @escaping @MainActor (Float) -> Void,
+                             onRouteFailure: @escaping @MainActor (String) -> Void) async throws -> BufferedMicrophoneAudio {
+        try Task.checkCancellation()
+        try checkSession()
+        stop()
+        snapshot = AudioSnapshot()
+        selectedSource = .phone
+        selectedSide = side
+        fieldPolicy = .off
+        captureRequired = true
+        phoneInputOnly = false
+        handsFreeSpeaker = true
+        followsDevices = true
+        automaticInput = false
+        observeSession()
+        try session.setCategory(.playAndRecord, mode: .default, options: [.allowBluetoothHFP])
+        try session.setActive(true)
+        ownsActiveSession = true
+        try session.overrideOutputAudioPort(.speaker)
+        var seenInput: String?
+        var stableSince: TimeInterval = 0
+        for _ in 0..<40 {
+            try Task.checkCancellation()
+            try checkSession()
+            let now = ProcessInfo.processInfo.systemUptime
+            let route = session.currentRoute
+            guard route.inputs.count == 1, let input = route.inputs.first,
+                  input.portType == .builtInMic,
+                  route.outputs.count == 1, let output = route.outputs.first,
+                  output.portType == .builtInSpeaker else {
+                try await Task.sleep(for: .milliseconds(100))
+                continue
+            }
+            if seenInput != input.uid { seenInput = input.uid; stableSince = now }
+            if now - stableSince >= 0.15 {
+                expectedInputUID = input.uid
+                expectedOutputUID = output.uid
+                snapshot = inspectRoute()
+                snapshot.microphone = .phone
+                snapshot.outputName = output.portName
+                snapshot.detail = "免提收音，译文从 iPhone 扬声器播放。"
+                try configureOutputGraph()
+                try validateRoute()
+                try beforeStart()
+                return try start(side: side, onInputStatus: onInputStatus,
+                                 onDeviceChange: onDeviceChange, onLevel: onLevel,
+                                 onRouteFailure: onRouteFailure)
+            }
+        }
+        throw PipelineError.message("未能启用免提收音，请打开系统免提并重试。" + routeSummary())
+    }
+
+    /// Capture the iPhone microphone while keeping the loudspeaker route for
+    /// a user-initiated hands-free call. This does not access Phone.app audio.
+    func configureHandsFreeCallMicrophone() async throws {
+        try Task.checkCancellation()
+        try checkSession()
+        stop()
+        snapshot = AudioSnapshot()
+        selectedSource = .phone
+        observeSession()
+        selectedSide = .both
+        fieldPolicy = .off
+        captureRequired = true
+        phoneInputOnly = false
+        try session.setCategory(.playAndRecord, mode: .voiceChat,
+                                options: [.defaultToSpeaker, .allowBluetoothHFP, .allowBluetoothA2DP])
+        try session.setActive(true)
+        ownsActiveSession = true
+        try? session.overrideOutputAudioPort(.speaker)
+        var observedMic: String?
+        var observedSince: TimeInterval = 0
+        for _ in 0..<40 {
+            try Task.checkCancellation()
+            try checkSession()
+            let now = ProcessInfo.processInfo.systemUptime
+            let route = session.currentRoute
+            if route.inputs.count == 1, let mic = route.inputs.first, mic.portType == .builtInMic {
+                if observedMic != mic.uid { observedMic = mic.uid; observedSince = now }
+                if now - observedSince >= 0.15 {
+                    expectedInputUID = mic.uid
+                    expectedOutputUID = route.outputs.first?.uid
+                    snapshot.hasBeenChecked = true
+                    snapshot.inputName = mic.portName
+                    snapshot.microphone = .phone
+                    snapshot.hardwareSampleRate = session.sampleRate
+                    snapshot.inputChannelCount = session.inputNumberOfChannels
+                    snapshot.outputName = route.outputs.first?.portName ?? "iPhone 扬声器"
+                    snapshot.detail = "通话免提收音已开启。请保持通话使用免提，VoxTranslate 只处理附近麦克风声音。"
+                    return
+                }
+            } else { observedMic = nil }
+            if now >= observedSince + 1, let mic = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                try? session.setPreferredInput(mic)
+                observedSince = now
+            }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        throw PipelineError.message("未能启用通话免提收音，请先在系统通话中打开免提。" + routeSummary())
+    }
+
     /// Private listening and conversation replies have separate routing policies.
     /// For standalone pronunciation, respect the system's active media output.
     func configurePronunciation(requestedHeadphones: Bool,
@@ -417,7 +528,7 @@ final class AudioController {
         throws -> BufferedMicrophoneAudio {
         try Task.checkCancellation()
         try checkSession()
-        if !phoneInputOnly && playbackFormat != nil {
+        if !phoneInputOnly && !handsFreeSpeaker && playbackFormat != nil {
             guard inspectRoute().output.permits(side) else {
                 throw PipelineError.message("当前路由不能保证指定耳播放。请主动选择双耳，或更换支持左右声道的路由。")
             }
@@ -885,6 +996,7 @@ final class AudioController {
         captureRequired = false
         mixingSourcePlayback = false
         phoneInputOnly = false
+        handsFreeSpeaker = false
         followsDevices = false
         automaticInput = false
         fieldPolicy = .off
@@ -1107,6 +1219,15 @@ final class AudioController {
             }
             return
         }
+        if handsFreeSpeaker {
+            guard captureRequired, session.category == .playAndRecord, route.inputs.count == 1,
+                  let input = route.inputs.first, input.portType == .builtInMic, input.uid == expectedInputUID,
+                  route.outputs.count == 1, let output = route.outputs.first,
+                  output.portType == .builtInSpeaker, output.uid == expectedOutputUID else {
+                throw PipelineError.message("通话免提音频路由已变化，请重新打开系统免提。")
+            }
+            return
+        }
         if captureRequired {
             guard session.category == .playAndRecord, route.inputs.count == 1, let input = route.inputs.first,
                   input.uid == expectedInputUID, Self.accepts(input, source: selectedSource) else {
@@ -1282,3 +1403,4 @@ final class InputLevelMeter: @unchecked Sendable {
         return window.append(squareSum: sum, frameCount: frames, channelCount: count, sampleRate: buffer.format.sampleRate)
     }
 }
+
