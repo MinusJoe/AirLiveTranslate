@@ -193,6 +193,11 @@ struct StreamSpeechLead {
             let end = body.index(after: punctuation)
             let head = String(body[..<end]).trimmingCharacters(in: .whitespacesAndNewlines)
             guard sourceAllows(head, original: original, language: language) else { return nil }
+            if !previous.isEmpty {
+                let old = normalized(previous)
+                let new = normalized(head)
+                guard old.hasPrefix(new) || new.hasPrefix(old) else { return nil }
+            }
             offered = String(latest.prefix(sent.count + body.distance(from: body.startIndex, to: end)))
             target = language
             modelBoundary = false
@@ -258,10 +263,11 @@ struct StreamSpeechLead {
         guard language == .english,
               original.contains(where: { $0.isASCII && $0.isLetter }),
               head.contains(where: \.isLetter) else { return true }
-        func normalized(_ value: String) -> String {
-            value.lowercased().filter { $0.isLetter || $0.isNumber }
-        }
         return normalized(original).hasPrefix(normalized(head))
+    }
+
+    private func normalized(_ value: String) -> String {
+        value.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
     func stillMatches(_ value: String) -> Bool {

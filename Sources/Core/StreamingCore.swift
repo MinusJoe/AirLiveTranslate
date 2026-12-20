@@ -224,7 +224,7 @@ struct StreamingCommitter {
         func canEstimateBoundary(_ offset: Int) -> Bool {
             guard simultaneous, speed != .accurate, let earlier,
                   update.end - earlier.end >= evidence.advance,
-                  earlier.text.hasPrefix(String(characters[..<offset])) else { return false }
+                  PrefixAlignment.matchingEnd(of: String(characters[..<offset]), in: earlier.text) != nil else { return false }
             let phrase = String(characters[committedCount..<offset])
             let bare = phrase.trimmingCharacters(in: .punctuationCharacters.union(.whitespacesAndNewlines))
             guard (bare.filter(\.isLetter).count >= 6 || ClauseBoundary.isShortStandalone(phrase, language: language)),
@@ -350,7 +350,10 @@ struct StreamingCommitter {
         let endsAtComma = simultaneous && language == .english && clause != nil &&
             tail.contains(where: { ",，".contains($0) }) && tail.allSatisfy { $0.isWhitespace || ",，".contains($0) }
         if simultaneous, (tail.contains(where: \.isLetter) || endsAtComma) {
-            if precedingEnd != nil { agreed = true }
+            if precedingEnd != nil, let earlier {
+                let minimumAdvance = max(evidence.advance, speed.preview.secondGap)
+                agreed = update.end - earlier.end >= minimumAdvance
+            }
             else if !agreed, let earlier, update.end - earlier.end >= evidence.advance,
                     earlier.text.hasPrefix(String(characters[..<boundary])),
                     let firstEnd = reliableEnd(at: boundary, text: Array(earlier.text), boundaries: earlier.boundaries),
@@ -453,7 +456,7 @@ struct StreamingCommitter {
             if simultaneous && ClauseBoundary.needsMoreContext(String(candidate.dropLast()), language: language) { continue }
             if simultaneous, language == .english,
                WhisperLivePolicy.sensitive(String(candidate.dropLast())) {
-                let priced = String(candidate).range(of: #"(?i)(?:[$£¥€]\\s*\\d|\\b\\d+(?:\\.\\d+)?\\s+(?:dollars?|euros?|pounds?|yen))"#, options: .regularExpression) != nil
+                let priced = String(candidate).range(of: #"(?i)(?:[$£¥€]\s*\d|\b\d+(?:\.\d+)?\s+(?:dollars?|euros?|pounds?|yen))"#, options: .regularExpression) != nil
                 if !priced { continue }
             }
             let letters = candidate.filter(\.isLetter).count
