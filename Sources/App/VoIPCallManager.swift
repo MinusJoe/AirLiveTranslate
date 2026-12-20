@@ -38,7 +38,7 @@ final class VoIPCallManager: NSObject, ObservableObject, CXProviderDelegate {
         self.transport = transport
         state = .requesting
         let action = CXStartCallAction(call: id, handle: CXHandle(type: .generic, value: handle))
-        try await controller.requestTransaction(with: CXTransaction(action: action))
+        try await requestTransaction(CXTransaction(action: action))
     }
 
     /// Local-only validation path. It exercises the audio and translation
@@ -96,7 +96,7 @@ final class VoIPCallManager: NSObject, ObservableObject, CXProviderDelegate {
     func end() async {
         guard let id = callID else { return }
         state = .ending
-        try? await controller.requestTransaction(with: CXTransaction(action: CXEndCallAction(call: id)))
+        try? await requestTransaction(CXTransaction(action: CXEndCallAction(call: id)))
     }
 
     func reportIncoming(callID: UUID = UUID(), handle: String) {
@@ -189,6 +189,15 @@ final class VoIPCallManager: NSObject, ObservableObject, CXProviderDelegate {
         state = .failed
         duplex?.stop(); duplex = nil
         Task { await transport?.close() }
+    }
+
+    private func requestTransaction(_ transaction: CXTransaction) async throws {
+        try await withCheckedThrowingContinuation { continuation in
+            controller.request(transaction) { error in
+                if let error { continuation.resume(throwing: error) }
+                else { continuation.resume() }
+            }
+        }
     }
 }
 

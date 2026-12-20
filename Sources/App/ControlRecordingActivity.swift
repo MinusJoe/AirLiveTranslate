@@ -18,7 +18,7 @@ final class ControlRecordingActivity {
         // The Live Activity is presentation state. Swiping it away, letting it
         // expire, or losing authorization must not stop an audio session that
         // was started from the Control Center tile. Explicit pause/stop calls
-        // finish, which clears startedFromControl.
+        // `finish`, which clears `startedFromControl`.
         return startedFromControl
     }
 
@@ -44,8 +44,8 @@ final class ControlRecordingActivity {
         lastState = nil
         observer = Task {
             guard !Task.isCancelled else { return }
-            // Dismissing the island changes only its presentation. A control-started
-            // audio session keeps running until the user pauses it.
+            // Dismissing the island changes only its presentation. A control-
+            // started audio session must keep running until the user pauses it.
             if item.activityState == .dismissed || item.activityState == .ended { return }
             for await state in item.activityStateUpdates {
                 guard !Task.isCancelled else { return }
@@ -65,7 +65,8 @@ final class ControlRecordingActivity {
 
     func show(_ phase: ListeningActivityAttributes.Phase, direction: String? = nil, pending: Int = 0,
               replaying: Bool = false, simultaneous: Bool = false, preview: LockCaptionPreview? = nil,
-              dialogueState: String? = nil, recognitionMode: String? = nil, speakerLocked: Bool? = nil) {
+              dialogueState: String? = nil, recognitionMode: String? = nil, speakerLocked: Bool? = nil,
+              handsFree: Bool = false) {
         guard let activity else { return }
         let visible = phase == .listening ? preview : nil
         let changed = lastPreview != visible
@@ -77,6 +78,7 @@ final class ControlRecordingActivity {
         state.pending = max(0, min(pending, 99))
         state.replaying = replaying
         state.simultaneous = simultaneous
+        state.handsFree = handsFree
         state.dialogueState = dialogueState
         state.recognitionMode = recognitionMode
         state.speakerLocked = speakerLocked
@@ -119,3 +121,4 @@ final class ControlRecordingActivity {
         }
     }
 }
+
