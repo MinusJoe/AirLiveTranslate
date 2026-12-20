@@ -491,9 +491,13 @@ struct StreamingCommitter {
             let cjk = candidate.unicodeScalars.contains { (0x3040...0x30FF).contains($0.value) || (0x3400...0x9FFF).contains($0.value) }
             let words = candidate.split(whereSeparator: { $0.isWhitespace }).count
             if ClauseBoundary.isShortStandalone(candidate, language: language), usable(index + 1) {
+                if simultaneous, language == .english { print("DBG short", String(text), index) }
                 return index + 1
             }
-            if letters >= 6 && (cjk || words >= 3) && usable(index + 1) { return index + 1 }
+            if letters >= 6 && (cjk || words >= 3) && usable(index + 1) {
+                if simultaneous, language == .english { print("DBG sentence", String(text), index) }
+                return index + 1
+            }
         }
         return nil
     }
